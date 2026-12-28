@@ -321,10 +321,22 @@ The plugin separates four distinct safety layers:
 - **Hub shortcut does not respond or conflicts:** check the `session_start` warning, adjust `hubShortcut` in `/settings` -> Plugins -> `omp-augment`, and restart OMP.
 - **Changes not visible after install, upgrade, or feature toggle:** restart running OMP sessions and verify with `omp plugin list --json`, `omp plugin config list omp-augment`, and `omp plugin config validate`.
 
-## Development
+## Development & releasing
 
 ```bash
 npm test
 ```
 
-*Last reviewed: 2026-12-27*
+OMP's `/marketplace upgrade` only reinstalls when the catalog `version` advances (`omp plugin upgrade --force` reinstalls the same version). Before tagging or pushing a release, bump the version in all four fields (verified by `npm test`):
+
+1. `package.json` (`version` and `omp.version`)
+2. `.omp-plugin/marketplace.json` (`metadata.version` and `plugins[0].version`)
+
+Then refresh and upgrade in OMP:
+
+```bash
+omp plugin marketplace update omp-augment
+omp plugin upgrade omp-augment@omp-augment
+```
+
+*Last reviewed: 2026-12-28*

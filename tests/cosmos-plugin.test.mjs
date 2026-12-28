@@ -2785,7 +2785,9 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
 test("package.json#omp, marketplace manifest & provider-only manifest: both features default true, zero secret settings, provider models pure", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "package.json"), "utf8"));
   const mkt = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, ".omp-plugin/marketplace.json"), "utf8"));
+  assert.equal(pkg.omp.version, pkg.version);
   assert.equal(mkt.name, pkg.name);
+  assert.equal(mkt.metadata?.version, pkg.version);
   assert.equal(mkt.plugins.length, 1);
   assert.equal(mkt.plugins[0].name, pkg.name);
   assert.equal(mkt.plugins[0].version, pkg.version);
