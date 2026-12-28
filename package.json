@@ -1,0 +1,146 @@
+{
+  "name": "omp-augment",
+  "version": "3.0.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Unified Augment Code direct-HTTP provider and Cosmos v3 integration (native agent:// subagents, Sessions, VFS, Knowledge Base, Experts, Residents, Automation, Environments, Tunnels, Private Networks, Organization, and approval-gated uploads) for Oh My Pi",
+  "homepage": "https://github.com/rouing/omp-augment#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rouing/omp-augment.git"
+  },
+  "bugs": {
+    "url": "https://github.com/rouing/omp-augment/issues"
+  },
+  "keywords": [
+    "oh-my-pi",
+    "omp",
+    "omp-plugin",
+    "augment",
+    "augmentcode",
+    "cosmos"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "files": [
+    "provider/",
+    "cosmos/",
+    "shared/",
+    ".omp-plugin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs tests/cosmos/*.test.mjs"
+  },
+  "omp": {
+    "name": "Augment Code",
+    "version": "3.0.0",
+    "description": "Direct-HTTP Augment Code model provider plus Cosmos v3: interactive /cosmos TUI, native agent:// subagents, Sessions, VFS, Knowledge Base, Experts, Residents, Automation (Workflows, Webhooks, Integrations, Skills, Triggers, Events), Environments, Tunnels, Private Networks, Organization, and approval-gated uploads.",
+    "features": {
+      "provider": {
+        "description": "Direct-HTTP Augment Code chat provider (omp login augment + dynamic models)",
+        "default": true,
+        "extensions": [
+          "./provider/index.ts"
+        ]
+      },
+      "cosmos": {
+        "description": "Augment Cosmos v3 /cosmos TUI, 46 tiered LLM tools, 11 read-only cosmos: link inspectors, native agent:// subagents, VFS, KB, Experts, Residents, Automation, Environments, Tunnels, Private Networks, Organization, and approval-gated uploads",
+        "default": true,
+        "extensions": [
+          "./cosmos/index.ts"
+        ]
+      }
+    },
+    "settings": {
+      "defaultSpaceId": {
+        "type": "string",
+        "default": "",
+        "description": "Optional default Cosmos Space ID used to filter Experts, Sessions, and Residents (empty = all spaces).",
+        "env": "OMP_COSMOS_SPACE_ID"
+      },
+      "defaultListLimit": {
+        "type": "number",
+        "default": 25,
+        "min": 5,
+        "max": 100,
+        "step": 5,
+        "description": "Default number of sessions or messages fetched per list/transcript request."
+      },
+      "pollIntervalSeconds": {
+        "type": "number",
+        "default": 3,
+        "min": 1,
+        "max": 30,
+        "step": 1,
+        "description": "Polling interval in seconds when waiting on a Cosmos cloud agent turn."
+      },
+      "pollTimeoutSeconds": {
+        "type": "number",
+        "default": 300,
+        "min": 15,
+        "max": 1800,
+        "step": 15,
+        "description": "Maximum seconds to wait for a Cosmos cloud agent turn before returning current status."
+      },
+      "requestTimeoutMs": {
+        "type": "number",
+        "default": 30000,
+        "min": 5000,
+        "max": 120000,
+        "step": 5000,
+        "description": "Per-request HTTP timeout in milliseconds for Cosmos API calls."
+      },
+      "defaultWaitForCompletion": {
+        "type": "boolean",
+        "default": true,
+        "description": "When launching or messaging a cloud agent, wait and poll until it settles instead of returning immediately."
+      },
+      "enableResidentLifecycleTools": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in: expose approval-gated Resident lifecycle LLM tools (cosmos_start_resident, cosmos_stop_resident, cosmos_manage_resident) and /cosmos Resident start/stop actions. Interactive /cosmos Resident create, edit, delete, and restore are always available with one-shot approval."
+      },
+      "enableDestructiveSessionTools": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in: expose approval-gated cosmos_delete_session LLM tool."
+      },
+      "enableDestructiveAdminTools": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in: expose approval-gated cosmos_delete_resource LLM tool for deletion of VFS files, VFS comments, integration disconnects, Experts, Residents, Event Sources, Workflows, Webhooks, Spaces, Projects, Groups, Base Images, Pools, and Network archiving. Experts and Residents are soft-deleted (restorable) unless hardDelete: true is set for a Resident; treat all other types as irreversible."
+      },
+      "enableInfraNetworkTools": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in: expose approval-gated infrastructure, tunnel, private network, and local KB sync LLM tools."
+      },
+      "enableLocalFileUploadTool": {
+        "type": "boolean",
+        "default": false,
+        "description": "Opt-in: expose approval-gated CWD-confined local file upload LLM tool (cosmos_upload_local_file)."
+      },
+      "hubShortcut": {
+        "type": "string",
+        "default": "alt+shift+a",
+        "description": "Keyboard shortcut to open /cosmos hub (empty string disables; restart OMP to apply)."
+      },
+      "showStatusBar": {
+        "type": "boolean",
+        "default": true,
+        "description": "Show attached Cosmos session and active polling state in the OMP footer status bar."
+      },
+      "transcriptMaxCharsPerBlock": {
+        "type": "number",
+        "default": 4000,
+        "min": 500,
+        "max": 20000,
+        "step": 500,
+        "description": "Maximum characters kept per tool_result/text block when returning cloud session transcripts to the model."
+      }
+    }
+  }
+}

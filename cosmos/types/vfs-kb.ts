@@ -1,0 +1,234 @@
+// Leaf VFS and Knowledge Base domain types and limits (Node 26 erasableSyntaxOnly; zero runtime imports).
+
+export const MAX_VFS_PATH_CHARS = 1_024;
+export const MAX_VFS_FRAME_BYTES = 262_400;
+export const VFS_UPLOAD_CHUNK_BYTES = 256 * 1024;
+export const VFS_TRANSFER_TIMEOUT_MS = 600_000;
+export const MAX_VFS_LLM_READ_CHARS = 32_000;
+export const MAX_VFS_BINARY_READ_BYTES = 10 * 1024 * 1024;
+export const MAX_KB_SYNC_TOTAL_BYTES = 50 * 1024 * 1024;
+export const MAX_KB_SYNC_FILES = 2_000;
+
+export const VFS_COMMENT_KIND = {
+  CREATED: 1,
+  EDITED: 2,
+  RESOLVED: 3,
+  DELETED: 4,
+  REANCHORED: 5,
+  REOPENED: 6,
+  REACTION: 7,
+} as const;
+
+export const VFS_REACTION_OP = {
+  ADD: 1,
+  REMOVE: 2,
+} as const;
+
+export type CosmosVfsCommentKind = (typeof VFS_COMMENT_KIND)[keyof typeof VFS_COMMENT_KIND];
+export type CosmosVfsReactionOp = (typeof VFS_REACTION_OP)[keyof typeof VFS_REACTION_OP];
+
+export type CosmosVfsFilesystemId = "user" | "org" | "space";
+
+export interface CosmosVfsScope {
+  filesystemId: CosmosVfsFilesystemId;
+  spaceId: string;
+}
+
+export interface CosmosVfsChange {
+  path: string;
+  seq: number;
+  size: number;
+  mtime?: string;
+  deleted?: boolean;
+}
+
+export interface CosmosVfsFetchChangesResult {
+  latestSeq: number;
+  changes: CosmosVfsChange[];
+}
+
+export interface CosmosVfsFileContent {
+  path: string;
+  content: Uint8Array;
+  seq?: number;
+  size?: number;
+  fileId?: string;
+  mtime?: string;
+}
+
+export interface CosmosVfsVersionedFile {
+  path: string;
+  versionCount: number;
+  latestTimestamp: string;
+  deleted?: boolean;
+}
+
+export interface CosmosVfsFileVersion {
+  timestamp: string;
+  seq: number;
+  size: number;
+  deleted?: boolean;
+  modifiedBy?: string;
+  modifiedByUserId?: string;
+  modifiedByUserName?: string;
+  agentId?: string;
+}
+
+export interface CosmosVfsReadVersionResult {
+  content: Uint8Array;
+  seq: number;
+  size: number;
+  modifiedBy?: string;
+  path?: string;
+  fileId?: string;
+  mtime?: string;
+  modifiedAt?: string;
+}
+
+export interface CosmosVfsFileChangeInput {
+  path: string;
+  content?: Uint8Array;
+  deleted?: boolean;
+  baseSeq: number;
+}
+
+export interface CosmosVfsCommitResult {
+  newSeq?: number;
+}
+
+export interface ResolvedVfsTarget {
+  readonly mode: "file_id" | "path" | "scope_only";
+  readonly filesystemId: string;
+  readonly spaceId: string;
+  readonly fileId?: string;
+  readonly path?: string;
+  readonly scopeLabel: string;
+}
+
+export interface CosmosVfsFileIdentity {
+  fileId: string;
+  currentPath: string;
+  webAppBaseUrl?: string;
+  appPathPrefix?: string;
+}
+
+export interface CosmosVfsResolvedIdentity {
+  filesystemId: string;
+  spaceId: string;
+  ownerUserId: string;
+  currentPath: string;
+  deleted: boolean;
+  callerUserId: string;
+}
+
+export interface CosmosVfsCommentEvent {
+  eventId?: string;
+  commentId?: string;
+  parentId?: string;
+  fileId?: string;
+  path?: string;
+  kind: CosmosVfsCommentKind;
+  body?: string;
+  authorId?: string;
+  authorDisplayName?: string;
+  agentId?: string;
+  createdAt?: string;
+  anchor?: Record<string, unknown>;
+  reactionEmoji?: string;
+  reactionOp?: CosmosVfsReactionOp;
+}
+
+export interface CosmosVfsCommentInput {
+  kind: CosmosVfsCommentKind;
+  commentId?: string;
+  parentId?: string;
+  body?: string;
+  anchor?: Record<string, unknown>;
+  reactionEmoji?: string;
+  reactionOp?: CosmosVfsReactionOp;
+}
+
+export interface CosmosVfsListCommentsParams {
+  filesystemId?: string;
+  spaceId?: string;
+  path?: string;
+  fileId?: string;
+  pageToken?: string;
+  signal?: AbortSignal;
+}
+
+export interface CosmosVfsAppendCommentParams {
+  filesystemId?: string;
+  spaceId?: string;
+  path?: string;
+  fileId?: string;
+  event: CosmosVfsCommentInput;
+  signal?: AbortSignal;
+}
+
+export type CosmosVfsFetchContentParams =
+  | { fileId: string; signal?: AbortSignal }
+  | { filesystemId: string; spaceId?: string; paths: readonly string[]; signal?: AbortSignal };
+
+export type CosmosVfsDownloadSelector =
+  | { path: string; seq?: number; timestamp?: string }
+  | { fileId: string };
+
+export interface CosmosVfsDownloadedFile {
+  fileIndex: number;
+  path?: string;
+  fileId?: string;
+  seq: number;
+  size: number;
+  sha256Hex: string;
+  content: Uint8Array;
+}
+
+export interface CosmosVfsUploadResult {
+  fileId: string;
+  seq: number;
+  size: number;
+  sha256Hex: string;
+}
+
+export interface CosmosKbManifest {
+  version: string;
+  sha256: string;
+}
+
+export interface CosmosKbFileEntry {
+  path: string;
+  deleted: boolean;
+  content: Uint8Array;
+  sizeBytes: number;
+}
+
+export interface CosmosKbSnapshot {
+  version: string;
+  files: CosmosKbFileEntry[];
+  nonDeletedCount: number;
+  totalBytes: number;
+}
+
+export interface ApplyKbSnapshotParams {
+  targetDir: string;
+  snapshot: CosmosKbSnapshot;
+  approvedRemovals: readonly string[];
+  allowedRoot?: string;
+  restrictToRoot?: boolean;
+}
+
+export type CosmosKbLocalSyncResult =
+  | {
+      published: false;
+      reason: string;
+      filesWritten: 0;
+      localFilesRemoved: 0;
+    }
+  | {
+      published: true;
+      version: string;
+      targetDir: string;
+      filesWritten: number;
+      localFilesRemoved: number;
+    };

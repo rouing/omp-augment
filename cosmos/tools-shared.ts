@@ -1,0 +1,1206 @@
+// Leaf module: shared Cosmos tool validators, result helpers, attachment persistence, and runtime resolution.
+
+import { randomUUID } from "node:crypto";
+import type { CosmosClient } from "./client.ts";
+import {
+  CosmosApiError,
+  MAX_AGENT_NAME_CHARS,
+  sanitizeErrorSnippet,
+  SINGLE_LINE_DISALLOWED_RE,
+  stripControlChars,
+} from "./client-core.ts";
+import {
+  cleanOneLine,
+  clipTextToBudget,
+  formatExpertTarget,
+  MAX_TRANSCRIPT_TOTAL_CHARS,
+  neutralizeUntrustedMarkers,
+  UNTRUSTED_ERROR_LABEL,
+  UNTRUSTED_EXPERT_LABEL,
+  UNTRUSTED_RESIDENT_LABEL,
+} from "./format.ts";
+import type { CosmosExtensionApiLike, CosmosExtensionContextLike } from "./guards.ts";
+import { loadCosmosSettings, type CosmosSettings } from "./settings.ts";
+import type { CosmosStartAgentContextLike, CosmosSubagentTracker } from "./subagent.ts";
+import {
+  isRecord,
+  type CosmosAgent,
+  type CosmosAttachmentEntry,
+  type CosmosCloneRepo,
+  type CosmosCloudEnvironment,
+  type CosmosExpert,
+  type CosmosResident,
+  type CosmosResidentOverrides,
+  type CosmosResidentPresence,
+  type CosmosResidentSession,
+  type CosmosRoutingTarget,
+  type CosmosSpace,
+} from "./types.ts";
+
+export { MAX_AGENT_NAME_CHARS };
+export const MAX_TAGS = 20;
+export const MAX_TAG_CHARS = 64;
+export const MAX_METADATA_FIELD_CHARS = 500;
+export const MIN_POLL_TIMEOUT_SECONDS = 15;
+export const MAX_POLL_TIMEOUT_SECONDS = 1800;
+export const MAX_LIST_LIMIT = 100;
+export const SINGLE_LINE_SCHEMA_PATTERN = "^[^\\r\\n\\t\\x00-\\x1f\\x7f\\u2028\\u2029]+$";
+export const MAX_RESOURCE_ID_CHARS = 2_048;
+export const MAX_OUTPUT_URL_CHARS = 4_096;
+export const OVERSIZED_URL_MARKER = "[URL_OMITTED: exceeds output limit]";
+
+export interface CosmosTypeBoxBuilderLike<TSchema = unknown, TObject extends TSchema = TSchema> {
+  Object: (
+    props: Record<string, TSchema>,
+    opts?: { description?: string; additionalProperties?: boolean | TSchema },
+  ) => TObject;
+  String: (opts?: {
+    description?: string;
+    minLength?: number;
+    maxLength?: number;
+    pattern?: string;
+  }) => TSchema;
+  Number: (opts?: {
+    description?: string;
+    minimum?: number;
+    maximum?: number;
+  }) => TSchema;
+  Boolean: (opts?: { description?: string }) => TSchema;
+  Array: (
+    schema: TSchema,
+    opts?: { description?: string; minItems?: number; maxItems?: number },
+  ) => TSchema;
+  Optional: (schema: TSchema) => TSchema;
+  Nullable: (schema: TSchema, opts?: { description?: string }) => TSchema;
+  Union: (schemas: TSchema[], opts?: { description?: string }) => TSchema;
+  Literal: (value: string | number | boolean) => TSchema;
+}
+
+export interface CosmosToolUpdatePayload {
+  content: Array<{ type: "text"; text: string }>;
+  details: unknown;
+}
+
+export interface CosmosToolResult {
+  content: Array<{ type: "text"; text: string }>;
+  details: unknown;
+  isError?: boolean;
+}
+
+export interface CosmosToolDefinitionLike<TSchema = unknown> {
+  name: string;
+  label: string;
+  description: string;
+  parameters: TSchema;
+  approval: "read" | "exec";
+  defaultInactive: true;
+  loadMode: "discoverable" | "essential";
+  execute: (
+    toolCallId: string,
+    params: unknown,
+    signal: AbortSignal | undefined,
+    onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined,
+    ctx: CosmosExtensionContextLike,
+  ) => Promise<CosmosToolResult>;
+}
+
+export interface CosmosToolsApiLike<TSchema = unknown, TObject extends TSchema = TSchema> extends CosmosExtensionApiLike {
+  typebox: { Type: CosmosTypeBoxBuilderLike<TSchema, TObject> };
+  registerTool: (tool: CosmosToolDefinitionLike<TObject>) => void;
+  appendEntry?: <T = unknown>(customType: string, data?: T) => void;
+}
+
+type OptionalCosmosClientMethod =
+  | "getModels"
+  | "updateSessionConfig"
+  | "listWorkerSessions"
+  | "renameAgent"
+  | "archiveAgent"
+  | "unarchiveAgent"
+  | "deleteAgent"
+  | "pinSession"
+  | "unpinSession"
+  | "getPinnedSessions"
+  | "listCloudEnvironments"
+  | "getEnvironment"
+  | "listPoolDaemons"
+  | "createStandaloneAgent"
+  | "createArtifactUpload"
+  | "finalizeHostedArtifact"
+  | "deleteHostedArtifact"
+  | "createExpert"
+  | "deleteExperts"
+  | "restoreExpert"
+  | "patchExpert"
+  | "listExpertVersions"
+  | "getExpertVersion"
+  | "createResident"
+  | "updateResident"
+  | "deleteResidents"
+  | "restoreResident"
+  | "listResidentVersions"
+  | "getResidentVersion"
+  | "listSkills"
+  | "getSkill"
+  | "createSkill"
+  | "previewSkillImport"
+  | "importSkills"
+  | "proposeSkillVersion"
+  | "listEventSources"
+  | "getEventSource"
+  | "createEventSource"
+  | "patchEventSource"
+  | "deleteEventSources"
+  | "listEvents"
+  | "updateSessionTag"
+  | "requestSessionMcpServer"
+  | "refreshGitCredentials"
+  | "fetchVfsChanges"
+  | "fetchVfsContent"
+  | "listVfsVersionedFiles"
+  | "listVfsFileVersions"
+  | "readVfsFileVersion"
+  | "commitVfsChanges"
+  | "ensureVfsFileIdentity"
+  | "resolveVfsFileIdentity"
+  | "listVfsComments"
+  | "appendVfsComment"
+  | "downloadVfsFiles"
+  | "uploadVfsFile"
+  | "getKbManifest"
+  | "fetchKbSyncSnapshot"
+  | "listWorkflows"
+  | "getWorkflow"
+  | "createWorkflow"
+  | "updateWorkflow"
+  | "deleteWorkflows"
+  | "listWebhooks"
+  | "getWebhook"
+  | "getWebhookWithSetup"
+  | "createWebhook"
+  | "updateWebhook"
+  | "deleteWebhooks"
+  | "setWebhookSecret"
+  | "getWebhookSetupInstructions"
+  | "listIntegrations"
+  | "invokeIntegrationAction"
+  | "listSlackChannels"
+  | "createBaseImage"
+  | "startCreateBaseImage"
+  | "updateBaseImage"
+  | "deleteBaseImage"
+  | "duplicateBaseImage"
+  | "restoreBaseImage"
+  | "rebuildBaseImage"
+  | "startRebuildBaseImage"
+  | "refreshBaseImage"
+  | "startRefreshBaseImage"
+  | "updateEnvironmentSnapshot"
+  | "startUpdateEnvironmentSnapshot"
+  | "startReconcileBaseImageRepositories"
+  | "listBaseImageBuilds"
+  | "listBaseImageVersions"
+  | "getBaseImageVersion"
+  | "createPool"
+  | "updatePool"
+  | "deletePool"
+  | "getEnvironmentOperation"
+  | "getActiveEnvironmentOperation"
+  | "cancelEnvironmentOperation"
+  | "openTunnel"
+  | "closeTunnel"
+  | "listTunnels"
+  | "listPrivateNetworks"
+  | "getPrivateNetwork"
+  | "getPrivateNetworkPolicy"
+  | "listPrivateNetworkReplicas"
+  | "listPrivateNetworkActivity"
+  | "listPrivateNetworkInstallTokens"
+  | "listPrivateNetworkRoutes"
+  | "createPrivateNetwork"
+  | "updatePrivateNetwork"
+  | "archivePrivateNetwork"
+  | "setPrivateNetworkSourceCidrs"
+  | "revokePrivateNetworkInstallToken"
+  | "registerPrivateNetworkCa"
+  | "approvePrivateNetworkCa"
+  | "revokePrivateNetworkCa"
+  | "revokePrivateNetworkServerCert"
+  | "createPrivateNetworkFederationRule"
+  | "deletePrivateNetworkFederationRule"
+  | "grantPrivateNetworkRoute"
+  | "setPrivateNetworkDefaultGrants"
+  | "createPrivateNetworkInstallToken"
+  | "createSpace"
+  | "updateSpace"
+  | "deleteSpace"
+  | "listProjects"
+  | "getProject"
+  | "createProject"
+  | "deleteProject"
+  | "addProjectAgent"
+  | "removeProjectAgent"
+  | "listGroups"
+  | "createGroup"
+  | "updateGroup"
+  | "deleteGroup"
+  | "listGroupMembers"
+  | "addGroupMembers"
+  | "removeGroupMembers";
+
+export type CosmosClientLike = Omit<
+  CosmosClient,
+  "getSpace" | "getTransport" | OptionalCosmosClientMethod
+> & Partial<Pick<CosmosClient, OptionalCosmosClientMethod>>;
+
+export interface CosmosSpaceFilterState {
+  getSelectedSpaceId?: () => string | undefined;
+  setSelectedSpaceId?: (spaceId: string | undefined) => void;
+}
+
+// Explicit "all" prevents callers from falling back to defaultSpaceId when undefined is passed.
+export function resetSpaceFilterIfActive(
+  state: CosmosSpaceFilterState,
+  settings: Pick<CosmosSettings, "defaultSpaceId">,
+  spaceId: string,
+): boolean {
+  if (!state.setSelectedSpaceId) return false;
+  if ((state.getSelectedSpaceId?.() ?? settings.defaultSpaceId) !== spaceId) return false;
+  state.setSelectedSpaceId("all");
+  return true;
+}
+
+export interface CosmosToolsRuntime extends CosmosSpaceFilterState {
+  sessionId?: string;
+  loadSettings?: (ctx?: CosmosExtensionContextLike) => { settings: CosmosSettings };
+  clientFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  getAttachment?: () => { agentId: string | null; agentName?: string } | null;
+  onAttachment?: (entry: CosmosAttachmentEntry) => void;
+  getLifecycleSignal?: () => AbortSignal | undefined;
+  abortAndRotateLifecycle?: (reason?: string) => void;
+  getOwnerContext?: () => CosmosStartAgentContextLike | undefined;
+  getSessionEpoch?: () => number;
+  subagentTracker?: CosmosSubagentTracker;
+}
+
+export type CosmosDefaultClientFactory = (
+  ctx: CosmosExtensionContextLike,
+  settings: CosmosSettings,
+  sessionId: string,
+) => Promise<CosmosClientLike>;
+
+export interface SingleLineValidationOptions {
+  maxLength?: number;
+  required?: boolean;
+}
+
+// Validates printable single-line text, rejecting control/format/newline chars and enforcing optional length cap.
+export function validateSingleLineInput(
+  raw: unknown,
+  fieldName: string,
+  opts: SingleLineValidationOptions = {},
+): string | undefined {
+  if (raw === undefined) {
+    if (opts.required) {
+      throw new Error(`Invalid ${fieldName}: value is required.`);
+    }
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    throw new Error(`Invalid ${fieldName}: expected a string.`);
+  }
+  if (SINGLE_LINE_DISALLOWED_RE.test(raw)) {
+    throw new Error(`Invalid ${fieldName}: must be printable single-line text without control characters or newlines.`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`Invalid ${fieldName}: value must not be empty.`);
+  }
+  if (opts.maxLength !== undefined && trimmed.length > opts.maxLength) {
+    throw new Error(`Invalid ${fieldName}: exceeds maximum length of ${opts.maxLength} characters.`);
+  }
+  return trimmed;
+}
+
+export function validateRequiredId(raw: unknown, fieldName: string): string {
+  return validateSingleLineInput(raw, fieldName, { required: true }) as string;
+}
+
+export function validateOptionalId(raw: unknown, fieldName: string): string | undefined {
+  return validateSingleLineInput(raw, fieldName);
+}
+
+export function validateAgentName(raw: unknown): string | undefined {
+  return validateSingleLineInput(raw, "agentName", { maxLength: MAX_AGENT_NAME_CHARS });
+}
+
+export function assertAllowedKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  context: string,
+): void {
+  for (const key of Object.keys(record)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Invalid ${context}: unexpected field "${cleanOneLine(key, key, 80)}".`);
+    }
+  }
+}
+
+export function validateTags(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new Error("Invalid tags: expected an array of strings.");
+  }
+  if (raw.length > MAX_TAGS) {
+    throw new Error(`Invalid tags: exceeds maximum of ${MAX_TAGS} tags.`);
+  }
+  return raw.map((item, idx) =>
+    validateSingleLineInput(item, `tags[${idx}]`, { required: true, maxLength: MAX_TAG_CHARS }) as string,
+  );
+}
+
+export function validateRoutingTarget(raw: unknown): CosmosRoutingTarget | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new Error("Invalid routingTarget: expected an object with either poolId or daemonVmId.");
+  }
+  const hasPool = raw.poolId !== undefined;
+  const hasDaemon = raw.daemonVmId !== undefined;
+  if (hasPool === hasDaemon) {
+    throw new Error("Invalid routingTarget: specify exactly one of poolId or daemonVmId.");
+  }
+  if (hasPool) {
+    return { poolId: validateRequiredId(raw.poolId, "routingTarget.poolId") };
+  }
+  return { daemonVmId: validateRequiredId(raw.daemonVmId, "routingTarget.daemonVmId") };
+}
+
+export function validateRequiredMessage(raw: unknown): string {
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new Error("Invalid message: must be a non-empty string.");
+  }
+  return raw;
+}
+
+export function validateOptionalMessage(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    throw new Error("Invalid initialMessage: expected a string.");
+  }
+  return raw.length > 0 ? raw : undefined;
+}
+
+export function readOptionalBoolean(params: Record<string, unknown>, key: string): boolean | undefined {
+  const val = params[key];
+  if (val === undefined) return undefined;
+  if (typeof val !== "boolean") {
+    throw new Error(`Invalid ${key}: expected a boolean.`);
+  }
+  return val;
+}
+
+export function readOptionalString(params: Record<string, unknown>, key: string): string | undefined {
+  const val = params[key];
+  if (val === undefined) return undefined;
+  if (typeof val !== "string") {
+    throw new Error(`Invalid ${key}: expected a string.`);
+  }
+  return val;
+}
+
+export function clampInteger(raw: unknown, fallback: number, min: number, max: number, fieldName: string): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    throw new Error(`Invalid ${fieldName}: expected a finite number.`);
+  }
+  return Math.min(max, Math.max(min, Math.floor(raw)));
+}
+
+export function makeJsonResult(payload: unknown): CosmosToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload) }],
+    details: payload,
+  };
+}
+
+export function neutralizeText(text: string): string {
+  return neutralizeUntrustedMarkers(stripControlChars(text));
+}
+
+export function clipNeutralized(text: string, maxChars = MAX_METADATA_FIELD_CHARS): string {
+  return clipTextToBudget(neutralizeText(text), maxChars).text;
+}
+
+export function cleanMetadata(value: string | undefined, maxChars = MAX_METADATA_FIELD_CHARS): string | undefined {
+  if (value === undefined) return undefined;
+  return neutralizeText(cleanOneLine(value, "", maxChars));
+}
+
+export function collectWithinBudget<T, R>(
+  items: readonly T[],
+  maxTotalChars: number,
+  render: (item: T, remainingChars: number) => R,
+): { items: R[]; truncated: boolean; omittedCount: number } {
+  const out: R[] = [];
+  let used = 2; // "[]"
+  for (let i = 0; i < items.length; i++) {
+    const remaining = maxTotalChars - used;
+    if (remaining <= 0) {
+      return { items: out, truncated: true, omittedCount: items.length - i };
+    }
+    const rendered = render(items[i], remaining);
+    const size = (JSON.stringify(rendered) ?? "null").length + (out.length > 0 ? 1 : 0);
+    if (used + size > maxTotalChars) {
+      return { items: out, truncated: true, omittedCount: items.length - i };
+    }
+    out.push(rendered);
+    used += size;
+  }
+  return { items: out, truncated: false, omittedCount: 0 };
+}
+
+export function renderWithinBudget<T>(
+  initialBudget: number,
+  remaining: number,
+  render: (budget: number) => T,
+): T {
+  let budget = Math.max(0, Math.min(initialBudget, remaining));
+  let rendered = render(budget);
+  while (budget > 0 && (JSON.stringify(rendered) ?? "null").length > remaining) {
+    budget = Math.floor(budget / 2);
+    rendered = render(budget);
+  }
+  return rendered;
+}
+
+const OVERSIZED_ENVELOPE_ERROR =
+  "Cosmos response cannot fit the output limit because an identifier or pagination token is too large.";
+
+export function budgetedListPayload<
+  TEnvelope extends Record<string, unknown>,
+  TKey extends string,
+  TItem,
+  TOut,
+>(
+  envelope: TEnvelope,
+  key: TKey,
+  items: readonly TItem[],
+  render: (item: TItem, remainingChars: number) => TOut,
+  maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+): TEnvelope & Record<TKey, TOut[]> & { truncated?: true; omittedCount?: number } {
+  const probe = {
+    ...envelope,
+    [key]: [],
+    ...(items.length > 0 ? { truncated: true as const, omittedCount: items.length } : {}),
+  };
+  const overhead = JSON.stringify(probe).length;
+  if (overhead > maxTotalChars) {
+    throw new Error(OVERSIZED_ENVELOPE_ERROR);
+  }
+  const arrayBudget = maxTotalChars - overhead + 2;
+  const collected = collectWithinBudget(items, arrayBudget, render);
+  return {
+    ...envelope,
+    [key]: collected.items,
+    ...(collected.omittedCount > 0 ? { truncated: true as const, omittedCount: collected.omittedCount } : {}),
+  } as TEnvelope & Record<TKey, TOut[]> & { truncated?: true; omittedCount?: number };
+}
+
+export function budgetedItemPayload<
+  TEnvelope extends Record<string, unknown>,
+  TKey extends string,
+  TOut,
+  TStub extends Record<string, unknown>,
+>(
+  envelope: TEnvelope,
+  key: TKey,
+  stub: TStub,
+  render: (remainingChars: number) => TOut,
+  maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+): TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true } {
+  const envelopeOverhead = JSON.stringify({ ...envelope, [key]: null }).length - 4;
+  const itemBudget = maxTotalChars - envelopeOverhead;
+  if (itemBudget > 0) {
+    const rendered = render(itemBudget);
+    const candidate = { ...envelope, [key]: rendered };
+    if (JSON.stringify(candidate).length <= maxTotalChars) {
+      return candidate as TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true };
+    }
+  }
+  const stubPayload = { ...envelope, [key]: stub, truncated: true as const };
+  if (JSON.stringify(stubPayload).length <= maxTotalChars) {
+    return stubPayload as TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true };
+  }
+  throw new Error(OVERSIZED_ENVELOPE_ERROR);
+}
+
+export function cleanId(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return neutralizeText(cleanOneLine(value, ""));
+}
+
+export function boundedUrl(url: string | undefined): string {
+  if (!url) return "";
+  const cleaned = cleanId(url) ?? "";
+  return JSON.stringify(cleaned).length > MAX_OUTPUT_URL_CHARS + 2 ? OVERSIZED_URL_MARKER : cleaned;
+}
+
+const MAX_BUDGETED_ID_LISTS_CHARS = MAX_TRANSCRIPT_TOTAL_CHARS - 1_000;
+
+export function budgetedIdLists(
+  envelope: Record<string, unknown>,
+  lists: Readonly<Record<string, readonly string[]>>,
+): Record<string, unknown> {
+  const entries = Object.entries(lists).map(([key, items]) => ({
+    key,
+    cleaned: items.map((id) => cleanId(id) ?? ""),
+    kept: [] as string[],
+    cursor: 0,
+  }));
+  const full: Record<string, unknown> = { ...envelope };
+  for (const entry of entries) full[entry.key] = entry.cleaned;
+  if (JSON.stringify(full).length <= MAX_BUDGETED_ID_LISTS_CHARS) {
+    return full;
+  }
+
+  const probe: Record<string, unknown> = { ...envelope };
+  let active = entries.filter((entry) => entry.cleaned.length > 0);
+  for (const entry of entries) {
+    probe[entry.key] = [];
+    if (entry.cleaned.length > 0) probe[`${entry.key}OmittedCount`] = entry.cleaned.length;
+  }
+  if (active.length > 0) probe.truncated = true;
+
+  let remaining = MAX_BUDGETED_ID_LISTS_CHARS - JSON.stringify(probe).length;
+  while (active.length > 0 && remaining >= 2) {
+    const nextActive: typeof entries = [];
+    for (const entry of active) {
+      const id = entry.cleaned[entry.cursor];
+      if (id === undefined) continue;
+      const cost = JSON.stringify(id).length + (entry.kept.length > 0 ? 1 : 0);
+      if (cost <= remaining) {
+        entry.kept.push(id);
+        remaining -= cost;
+        entry.cursor += 1;
+        if (entry.cursor < entry.cleaned.length) nextActive.push(entry);
+      }
+    }
+    active = nextActive;
+  }
+
+  const result: Record<string, unknown> = { ...envelope };
+  let anyOmitted = false;
+  for (const entry of entries) {
+    result[entry.key] = entry.kept;
+    const omitted = entry.cleaned.length - entry.kept.length;
+    if (omitted > 0) {
+      result[`${entry.key}OmittedCount`] = omitted;
+      anyOmitted = true;
+    }
+  }
+  if (anyOmitted) result.truncated = true;
+  return result;
+}
+
+export function clipName(value: string, maxChars: number): { text: string; truncated: boolean } {
+  const full = cleanId(value) ?? "";
+  const text = cleanMetadata(value, Math.min(MAX_METADATA_FIELD_CHARS, Math.max(1, maxChars))) ?? "";
+  return { text, truncated: text !== full };
+}
+
+export function capArrayByBudget<T>(
+  items: readonly T[],
+  maxChars: number,
+): { items: T[]; omittedCount: number } {
+  if (items.length === 0) return { items: [], omittedCount: 0 };
+  if (JSON.stringify(items).length <= maxChars) return { items: [...items], omittedCount: 0 };
+  const collected = collectWithinBudget(items, Math.max(2, maxChars), (item) => item);
+  return { items: collected.items, omittedCount: collected.omittedCount };
+}
+
+export function capRecordForOutput(
+  record: Readonly<Record<string, string>> | undefined,
+  maxEntries = MAX_TAGS,
+  maxValueChars = MAX_METADATA_FIELD_CHARS,
+): { record: Record<string, string>; omittedCount: number; valuesClipped: boolean } {
+  if (!record) return { record: {}, omittedCount: 0, valuesClipped: false };
+  const limit = Math.max(0, maxEntries);
+  const entries: Array<[string, string]> = [];
+  let omittedCount = 0;
+  let valuesClipped = false;
+  for (const [k, v] of Object.entries(record)) {
+    if (entries.length >= limit || cleanMetadata(k, MAX_TAG_CHARS) !== k) {
+      omittedCount++;
+      continue;
+    }
+    const cleanedValue = clipNeutralized(v, maxValueChars);
+    if (cleanedValue !== v) valuesClipped = true;
+    entries.push([k, cleanedValue]);
+  }
+  return {
+    record: Object.fromEntries(entries),
+    omittedCount,
+    valuesClipped,
+  };
+}
+
+function capRecordByBudget(
+  record: Readonly<Record<string, string>> | undefined,
+  maxEntries: number,
+  maxValueChars: number,
+  maxJsonChars: number,
+): { record: Record<string, string>; omittedCount: number; valuesClipped: boolean } {
+  const capped = capRecordForOutput(record, maxEntries, maxValueChars);
+  if (JSON.stringify(capped.record).length <= maxJsonChars) return capped;
+  const entries = Object.entries(capped.record);
+  const kept = collectWithinBudget(
+    entries,
+    Math.max(2, maxJsonChars),
+    (entry) => ({ [entry[0]]: entry[1] }),
+  );
+  const keptEntries = entries.slice(0, kept.items.length);
+  const valuesClipped = record !== undefined && keptEntries.some(
+    ([k, v]) => Object.getOwnPropertyDescriptor(record, k)?.value !== v,
+  );
+  return {
+    record: Object.fromEntries(keptEntries),
+    omittedCount: capped.omittedCount + kept.omittedCount,
+    valuesClipped,
+  };
+}
+
+export function capStringArrayForOutput(
+  items: readonly string[] | undefined,
+  maxItems = 50,
+): { items: string[]; omittedCount: number } {
+  if (!items) return { items: [], omittedCount: 0 };
+  const limit = Math.max(0, maxItems);
+  const kept = items.slice(0, limit).map((item) => cleanId(item) ?? "");
+  return {
+    items: kept,
+    omittedCount: Math.max(0, items.length - kept.length),
+  };
+}
+
+export function reconcileDeletion(
+  id: string,
+  deletedIds: readonly string[],
+  failedIds: readonly string[],
+): "confirmed" | "failed" | "unconfirmed" {
+  if (failedIds.includes(id)) return "failed";
+  if (deletedIds.includes(id)) return "confirmed";
+  return "unconfirmed";
+}
+
+const MAX_DELETED_LOOKUP_PAGES = 20;
+
+export async function findDeletedExpert(
+  client: CosmosClientLike,
+  expertId: string,
+  signal?: AbortSignal,
+): Promise<{ expert?: CosmosExpert; active?: boolean }> {
+  let pageToken: string | undefined;
+  const seenTokens = new Set<string>();
+  for (let page = 0; page < MAX_DELETED_LOOKUP_PAGES; page++) {
+    const res = await client.listExperts({ includeDeleted: true, pageToken, signal });
+    const match = res.experts.find((item) => item.expertId === expertId);
+    if (match) return { expert: match, active: !match.deletedAt };
+    const next = res.nextPageToken;
+    if (!next || seenTokens.has(next)) break;
+    seenTokens.add(next);
+    pageToken = next;
+  }
+  return {};
+}
+
+export async function findDeletedResident(
+  client: CosmosClientLike,
+  residentId: string,
+  signal?: AbortSignal,
+): Promise<{ resident?: CosmosResident; active?: boolean }> {
+  const res = await client.listResidents({ includeDeleted: true, signal });
+  const match = res.residents.find((item) => item.residentId === residentId);
+  if (!match) return {};
+  return { resident: match, active: !match.deletedAt };
+}
+
+export function makeErrorResult(message: string): CosmosToolResult {
+  return {
+    content: [{ type: "text", text: message }],
+    details: { error: message },
+    isError: true,
+  };
+}
+
+export function formatErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof CosmosApiError && err.remoteDetail) {
+    const safeLocal = neutralizeText(err.message.slice(0, -(err.remoteDetail.length + 3)));
+    const safeDetail = neutralizeText(sanitizeErrorSnippet(err.remoteDetail));
+    return `${safeLocal} — ${UNTRUSTED_ERROR_LABEL} ${safeDetail}`;
+  }
+  return neutralizeText(message);
+}
+
+export function asParamsRecord(params: unknown): Record<string, unknown> {
+  return isRecord(params) ? params : {};
+}
+
+export function resolveSpaceFilter(rawSpaceId: unknown, settings: CosmosSettings): string | undefined {
+  const requested = validateOptionalId(rawSpaceId, "spaceId");
+  const configured = validateOptionalId(settings.defaultSpaceId || undefined, "defaultSpaceId");
+  return requested ?? configured;
+}
+
+export function combineSignals(
+  first: AbortSignal | undefined,
+  second: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (first && second) return AbortSignal.any([first, second]);
+  return first ?? second;
+}
+
+export function summarizeSpace(space: CosmosSpace) {
+  return {
+    spaceId: space.spaceId,
+    displayName: space.displayName,
+    slug: space.slug,
+    pinnedExpertIds: space.pinnedExpertIds,
+  };
+}
+
+export function sanitizeResidentOverridesForOutput(
+  overrides: CosmosResidentOverrides | undefined,
+): CosmosResidentOverrides | undefined {
+  if (!overrides) return undefined;
+  const out: CosmosResidentOverrides = {};
+  if (overrides.model !== undefined) out.model = cleanMetadata(overrides.model);
+  if (overrides.reasoningEffort !== undefined) {
+    out.reasoningEffort = cleanMetadata(overrides.reasoningEffort);
+  }
+  if (overrides.environment !== undefined) {
+    const env = overrides.environment;
+    if (env.type === "base_image") {
+      out.environment = {
+        type: "base_image",
+        ...(env.baseImageId !== undefined ? { baseImageId: cleanId(env.baseImageId) } : {}),
+        ...(env.cpuCores !== undefined ? { cpuCores: env.cpuCores } : {}),
+        ...(env.memoryMib !== undefined ? { memoryMib: env.memoryMib } : {}),
+      };
+    } else if (env.type === "daemon") {
+      out.environment = { type: "daemon", daemonVmId: cleanId(env.daemonVmId) ?? "" };
+    } else {
+      out.environment = { type: "pool", daemonPoolId: cleanId(env.daemonPoolId) ?? "" };
+    }
+  }
+  return out;
+}
+
+export function sanitizeResidentPresenceForOutput(
+  presence: CosmosResidentPresence | undefined,
+): CosmosResidentPresence | undefined {
+  if (!presence) return undefined;
+  const out: CosmosResidentPresence = {};
+  if (presence.slack) {
+    out.slack = {
+      mentionable: presence.slack.mentionable,
+      ...(presence.slack.usergroupHandle !== undefined
+        ? { usergroupHandle: cleanMetadata(presence.slack.usergroupHandle) }
+        : {}),
+      ...(presence.slack.homeChannelId !== undefined
+        ? { homeChannelId: cleanId(presence.slack.homeChannelId) }
+        : {}),
+      ...(presence.slack.directMessagesEnabled !== undefined
+        ? { directMessagesEnabled: presence.slack.directMessagesEnabled }
+        : {}),
+    };
+  }
+  return out;
+}
+
+export interface SummarizeExpertExtra {
+  usageSection?: "recentlyUsed" | "popular" | "other";
+  lastUsedAt?: string;
+  weeklyActiveUsers?: number;
+}
+
+export interface SummarizeResidentExtra {
+  sessions?: readonly CosmosResidentSession[];
+  sessionsUnavailable?: true;
+}
+
+function buildExpertSummaryFields(expert: CosmosExpert, budget: number, extra?: SummarizeExpertExtra) {
+  const cfg = expert.config;
+  const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, budget));
+  const envCapped = capStringArrayForOutput(cfg?.vmConfig?.envVarNames);
+  const envBudgeted = capArrayByBudget(envCapped.items, budget);
+  const envOmittedCount = envCapped.omittedCount + envBudgeted.omittedCount;
+  const nameClipped = cfg?.name !== undefined ? clipName(cfg.name, textCap) : { text: "", truncated: false };
+  const descriptionClipped = cfg?.description !== undefined
+    ? clipTextToBudget(neutralizeText(cfg.description), textCap)
+    : undefined;
+  const spaceId = cleanId(expert.spaceSummary?.spaceId);
+  const spaceDisplayName = cleanMetadata(expert.spaceSummary?.displayName);
+  const slug = cleanId(expert.slug);
+  const executionTarget = cleanId(formatExpertTarget(expert)) ?? "default";
+  const createdAt = cleanMetadata(expert.createdAt);
+  const updatedAt = cleanMetadata(expert.updatedAt);
+  const deletedAt = cleanMetadata(expert.deletedAt);
+  const lastUsedAt = extra?.lastUsedAt !== undefined ? cleanMetadata(extra.lastUsedAt) : undefined;
+  return {
+    untrusted: true as const,
+    untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
+    expertId: cleanId(expert.expertId) ?? "",
+    name: nameClipped.text,
+    ...(nameClipped.truncated ? { nameTruncated: true } : {}),
+    ...(slug !== undefined ? { slug } : {}),
+    scope: expert.scope,
+    ...(descriptionClipped !== undefined
+      ? {
+          description: descriptionClipped.text,
+          ...(descriptionClipped.truncated ? { descriptionTruncated: true } : {}),
+        }
+      : {}),
+    ...(spaceId !== undefined ? { spaceId } : {}),
+    ...(spaceDisplayName !== undefined ? { spaceDisplayName } : {}),
+    hidden: cfg?.hidden ?? false,
+    executionTarget,
+    ...(cfg?.vmConfig?.installGitCredentials !== undefined
+      ? { installGitCredentials: cfg.vmConfig.installGitCredentials }
+      : {}),
+    ...(cfg?.vmConfig?.installUserSecrets !== undefined
+      ? { installUserSecrets: cfg.vmConfig.installUserSecrets }
+      : {}),
+    useAllBuiltinCapabilities: cfg?.useAllBuiltinCapabilities ?? false,
+    useAllExpertsAsWorkers: cfg?.useAllExpertsAsWorkers ?? false,
+    workerExpertIdsCount: cfg?.workerExpertIds.length ?? 0,
+    mcpConfigIdsCount: cfg?.mcpConfigIdsCount ?? 0,
+    envVarNames: envBudgeted.items,
+    ...(envOmittedCount > 0 ? { envVarNamesOmittedCount: envOmittedCount } : {}),
+    ...(expert.resourceVersion !== undefined ? { resourceVersion: expert.resourceVersion } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    ...(deletedAt !== undefined ? { deletedAt } : {}),
+    ...(extra?.usageSection !== undefined ? { usageSection: extra.usageSection } : {}),
+    ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+    ...(extra?.weeklyActiveUsers !== undefined ? { weeklyActiveUsers: extra.weeklyActiveUsers } : {}),
+  };
+}
+
+export function summarizeExpert(
+  expert: CosmosExpert,
+  maxChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+  extra?: SummarizeExpertExtra,
+) {
+  return renderWithinBudget(maxChars, maxChars, (budget) =>
+    buildExpertSummaryFields(expert, budget, extra),
+  );
+}
+
+function capCloneReposForOutput(
+  repos: readonly CosmosCloneRepo[] | undefined,
+  maxItems = 50,
+): { items: CosmosCloneRepo[]; omittedCount: number } {
+  if (!repos) return { items: [], omittedCount: 0 };
+  const limit = Math.max(0, maxItems);
+  const kept = repos.slice(0, limit).map((repo) => ({
+    owner: cleanId(repo.owner) ?? "",
+    name: cleanId(repo.name) ?? "",
+    ...(repo.branch !== undefined ? { branch: cleanId(repo.branch) ?? "" } : {}),
+  }));
+  return { items: kept, omittedCount: Math.max(0, repos.length - kept.length) };
+}
+
+export function detailExpert(
+  expert: CosmosExpert,
+  includePrompt: boolean,
+  maxCharsPerBlock: number,
+  maxChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+) {
+  const cfg = expert.config;
+  const builtinCapped = capStringArrayForOutput(cfg?.builtinCapabilities);
+  const capNamesCapped = cfg?.capabilityNames !== undefined
+    ? capStringArrayForOutput(cfg.capabilityNames)
+    : undefined;
+  const workerCapped = capStringArrayForOutput(cfg?.workerExpertIds);
+  const mcpCapped = cfg?.mcpConfigIds !== undefined
+    ? capStringArrayForOutput(cfg.mcpConfigIds)
+    : undefined;
+  const skillIdsCapped = cfg?.skillPins !== undefined
+    ? capStringArrayForOutput(cfg.skillPins.skillIds)
+    : undefined;
+  const cloneReposCapped = cfg?.vmConfig?.cloneRepos !== undefined
+    ? capCloneReposForOutput(cfg.vmConfig.cloneRepos)
+    : undefined;
+  const hasTags = cfg?.tags !== undefined && Object.keys(cfg.tags).length > 0;
+  return renderWithinBudget(maxChars, maxChars, (budget) => {
+    const builtinBudgeted = capArrayByBudget(builtinCapped.items, budget);
+    const builtinOmittedCount = builtinCapped.omittedCount + builtinBudgeted.omittedCount;
+    const capNamesBudgeted = capNamesCapped ? capArrayByBudget(capNamesCapped.items, budget) : undefined;
+    const capNamesOmittedCount = capNamesCapped && capNamesBudgeted
+      ? capNamesCapped.omittedCount + capNamesBudgeted.omittedCount
+      : 0;
+    const workerBudgeted = capArrayByBudget(workerCapped.items, budget);
+    const workerOmittedCount = workerCapped.omittedCount + workerBudgeted.omittedCount;
+    const mcpBudgeted = mcpCapped ? capArrayByBudget(mcpCapped.items, budget) : undefined;
+    const mcpOmittedCount = mcpCapped && mcpBudgeted
+      ? mcpCapped.omittedCount + mcpBudgeted.omittedCount
+      : 0;
+    const cappedTags = hasTags ? capRecordByBudget(cfg?.tags, MAX_TAGS, MAX_METADATA_FIELD_CHARS, budget) : undefined;
+    const skillPins = cfg?.skillPins !== undefined && skillIdsCapped
+      ? (() => {
+          const budgeted = capArrayByBudget(skillIdsCapped.items, budget);
+          const omittedCount = skillIdsCapped.omittedCount + budgeted.omittedCount;
+          return {
+            skillIds: budgeted.items,
+            onlyPinned: cfg.skillPins.onlyPinned,
+            ...(omittedCount > 0 ? { skillIdsOmittedCount: omittedCount } : {}),
+          };
+        })()
+      : undefined;
+    const summaryFields = buildExpertSummaryFields(expert, budget);
+    const vmConfig = cfg?.vmConfig
+      ? (() => {
+          const vm = cfg.vmConfig;
+          const cloneBudgeted = cloneReposCapped ? capArrayByBudget(cloneReposCapped.items, budget) : undefined;
+          const cloneOmittedCount = cloneReposCapped && cloneBudgeted
+            ? cloneReposCapped.omittedCount + cloneBudgeted.omittedCount
+            : 0;
+          const baseImage = cleanMetadata(vm.baseImage);
+          const baseImageId = cleanId(vm.baseImageId);
+          const snapshotId = cleanId(vm.snapshotId);
+          const imageSource = cleanMetadata(vm.imageSource);
+          return {
+            ...(baseImage !== undefined ? { baseImage } : {}),
+            ...(baseImageId !== undefined ? { baseImageId } : {}),
+            ...(snapshotId !== undefined ? { snapshotId } : {}),
+            ...(imageSource !== undefined ? { imageSource } : {}),
+            ...(vm.cpuCores !== undefined ? { cpuCores: vm.cpuCores } : {}),
+            ...(vm.memoryMib !== undefined ? { memoryMib: vm.memoryMib } : {}),
+            ...(vm.timeoutSeconds !== undefined ? { timeoutSeconds: vm.timeoutSeconds } : {}),
+            ...(vm.idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: vm.idleTimeoutSeconds } : {}),
+            installGitCredentials: vm.installGitCredentials,
+            installUserSecrets: vm.installUserSecrets,
+            ...(cloneBudgeted !== undefined ? { cloneRepos: cloneBudgeted.items } : {}),
+            ...(cloneOmittedCount > 0 ? { cloneReposOmittedCount: cloneOmittedCount } : {}),
+            envVarNames: summaryFields.envVarNames,
+            ...(summaryFields.envVarNamesOmittedCount !== undefined
+              ? { envVarNamesOmittedCount: summaryFields.envVarNamesOmittedCount }
+              : {}),
+          };
+        })()
+      : undefined;
+    const base = {
+      ...summaryFields,
+      effectiveRole: cleanMetadata(expert.effectiveRole),
+      model: cleanMetadata(cfg?.sessionConfig?.model),
+      reasoningEffort: cleanMetadata(cfg?.sessionConfig?.reasoningEffort),
+      visibility: cleanMetadata(cfg?.sessionConfig?.visibility),
+      autoCleanupOnIdle: cfg?.sessionConfig?.autoCleanupOnIdle,
+      builtinCapabilities: builtinBudgeted.items,
+      ...(builtinOmittedCount > 0 ? { builtinCapabilitiesOmittedCount: builtinOmittedCount } : {}),
+      ...(capNamesBudgeted !== undefined ? { capabilityNames: capNamesBudgeted.items } : {}),
+      ...(capNamesOmittedCount > 0 ? { capabilityNamesOmittedCount: capNamesOmittedCount } : {}),
+      capabilityInstanceIdsCount: cfg?.capabilityInstanceIds.length ?? 0,
+      workerExpertIds: workerBudgeted.items,
+      ...(workerOmittedCount > 0 ? { workerExpertIdsOmittedCount: workerOmittedCount } : {}),
+      ...(mcpBudgeted !== undefined ? { mcpConfigIds: mcpBudgeted.items } : {}),
+      ...(mcpOmittedCount > 0 ? { mcpConfigIdsOmittedCount: mcpOmittedCount } : {}),
+      ...(skillPins !== undefined ? { skillPins } : {}),
+      ...(cappedTags !== undefined ? { tags: cappedTags.record } : {}),
+      ...(cappedTags && cappedTags.omittedCount > 0 ? { tagsOmittedCount: cappedTags.omittedCount } : {}),
+      ...(cappedTags && cappedTags.valuesClipped ? { tagsTruncated: true } : {}),
+      poolId: cleanId(cfg?.poolId),
+      daemonVmId: cleanId(cfg?.daemonVmId),
+      vmConfig,
+    };
+    if (!includePrompt) return base;
+    const promptCap = Math.min(maxCharsPerBlock, Math.max(0, budget));
+    const rawSystemPrompt = cfg?.sessionConfig?.systemPrompt;
+    const rawInstructions = cfg?.userInstructions;
+    const systemPromptClipped = rawSystemPrompt !== undefined
+      ? clipTextToBudget(neutralizeText(rawSystemPrompt), promptCap)
+      : undefined;
+    const instructionsClipped = rawInstructions !== undefined
+      ? clipTextToBudget(neutralizeText(rawInstructions), promptCap)
+      : undefined;
+    return {
+      ...base,
+      ...(systemPromptClipped
+        ? { systemPrompt: systemPromptClipped.text, systemPromptTruncated: systemPromptClipped.truncated }
+        : {}),
+      ...(instructionsClipped
+        ? { userInstructions: instructionsClipped.text, userInstructionsTruncated: instructionsClipped.truncated }
+        : {}),
+    };
+  });
+}
+
+export function summarizeSession(agent: CosmosAgent, messageCount?: number) {
+  return {
+    agentId: agent.agentId,
+    agentName: agent.agentName,
+    status: agent.status,
+    expertId: agent.expertId,
+    spaceId: agent.spaceId,
+    model: agent.model,
+    reasoningEffort: agent.reasoningEffort,
+    executionEnvironment: agent.executionEnvironment,
+    daemonPoolId: agent.daemonPoolId,
+    daemonId: agent.daemonId,
+    environmentId: agent.environmentId,
+    ...(agent.parentAgentId ? { parentAgentId: agent.parentAgentId } : {}),
+    residentId: agent.residentId,
+    archived: agent.archived,
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    vmStatus: agent.vmStatus,
+    vmErrorMessage: agent.vmErrorMessage,
+    ...(messageCount !== undefined ? { messageCount } : {}),
+  };
+}
+
+function sanitizeResidentSession(session: CosmosResidentSession) {
+  const startedAt = cleanMetadata(session.startedAt);
+  const endedAt = cleanMetadata(session.endedAt);
+  return {
+    agentId: cleanId(session.agentId) ?? "",
+    status: cleanMetadata(session.status) ?? "",
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(endedAt !== undefined ? { endedAt } : {}),
+  };
+}
+
+export function summarizeResident(
+  resident: CosmosResident,
+  maxChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+  extra?: SummarizeResidentExtra,
+) {
+  const cfg = resident.config;
+  const hasTags = cfg !== undefined && Object.keys(cfg.tags).length > 0;
+  const rawSessions = extra?.sessions?.map(sanitizeResidentSession);
+  return renderWithinBudget(maxChars, maxChars, (budget) => {
+    const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, budget));
+    const nameClipped = cfg?.name !== undefined ? clipName(cfg.name, textCap) : undefined;
+    const descriptionClipped = cfg?.description !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.description), textCap)
+      : undefined;
+    const initialMessageClipped = cfg?.initialMessage !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.initialMessage), textCap)
+      : undefined;
+    const presenceErrorClipped = resident.presenceError !== undefined
+      ? clipTextToBudget(neutralizeText(resident.presenceError), textCap)
+      : undefined;
+    const expertId = cleanId(cfg?.expertId);
+    const currentAgentId = cleanId(resident.currentAgentId);
+    const startedAt = cleanMetadata(resident.startedAt);
+    const spaceId = cleanId(resident.spaceSummary?.spaceId);
+    const spaceDisplayName = cleanMetadata(resident.spaceSummary?.displayName);
+    const runAsUserId = cleanId(cfg?.runAsUserId);
+    const overrides = sanitizeResidentOverridesForOutput(cfg?.overrides);
+    const presence = sanitizeResidentPresenceForOutput(cfg?.presence);
+    const icon = cleanMetadata(cfg?.icon);
+    const cappedTags = hasTags ? capRecordByBudget(cfg?.tags, MAX_TAGS, MAX_METADATA_FIELD_CHARS, budget) : undefined;
+    const createdAt = cleanMetadata(resident.createdAt);
+    const updatedAt = cleanMetadata(resident.updatedAt);
+    const deletedAt = cleanMetadata(resident.deletedAt);
+    const cappedSessions = rawSessions !== undefined ? capArrayByBudget(rawSessions, budget) : undefined;
+    return {
+      untrusted: true as const,
+      untrustedContentLabel: UNTRUSTED_RESIDENT_LABEL,
+      residentId: cleanId(resident.residentId) ?? "",
+      scope: resident.scope,
+      ...(nameClipped !== undefined ? { name: nameClipped.text } : {}),
+      ...(nameClipped?.truncated ? { nameTruncated: true } : {}),
+      ...(descriptionClipped !== undefined
+        ? {
+            description: descriptionClipped.text,
+            ...(descriptionClipped.truncated ? { descriptionTruncated: true } : {}),
+          }
+        : {}),
+      ...(initialMessageClipped !== undefined
+        ? {
+            initialMessage: initialMessageClipped.text,
+            ...(initialMessageClipped.truncated ? { initialMessageTruncated: true } : {}),
+          }
+        : {}),
+      ...(expertId !== undefined ? { expertId } : {}),
+      ...(currentAgentId !== undefined ? { currentAgentId } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(spaceId !== undefined ? { spaceId } : {}),
+      ...(spaceDisplayName !== undefined ? { spaceDisplayName } : {}),
+      ...(runAsUserId !== undefined ? { runAsUserId } : {}),
+      ...(overrides !== undefined ? { overrides } : {}),
+      ...(presence !== undefined ? { presence } : {}),
+      ...(icon !== undefined ? { icon } : {}),
+      ...(cappedTags !== undefined ? { tags: cappedTags.record } : {}),
+      ...(cappedTags && cappedTags.omittedCount > 0 ? { tagsOmittedCount: cappedTags.omittedCount } : {}),
+      ...(cappedTags && cappedTags.valuesClipped ? { tagsTruncated: true } : {}),
+      ...(presenceErrorClipped !== undefined
+        ? {
+            presenceError: presenceErrorClipped.text,
+            ...(presenceErrorClipped.truncated ? { presenceErrorTruncated: true } : {}),
+          }
+        : {}),
+      ...(resident.resourceVersion !== undefined ? { resourceVersion: resident.resourceVersion } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(deletedAt !== undefined ? { deletedAt } : {}),
+      ...(cappedSessions !== undefined ? { sessions: cappedSessions.items } : {}),
+      ...(cappedSessions && cappedSessions.omittedCount > 0
+        ? { sessionsOmittedCount: cappedSessions.omittedCount }
+        : {}),
+      ...(extra?.sessionsUnavailable ? { sessionsUnavailable: true as const } : {}),
+    };
+  });
+}
+
+export function summarizeEnvironment(env: CosmosCloudEnvironment) {
+  return {
+    id: env.id,
+    kind: env.kind,
+    displayName: env.displayName,
+    ...(env.description !== undefined ? { description: env.description } : {}),
+    ...(env.visibility !== undefined ? { visibility: env.visibility } : {}),
+    ...(env.sandboxProviderId !== undefined ? { sandboxProviderId: env.sandboxProviderId } : {}),
+    ...(env.currentVersion !== undefined ? { currentVersion: env.currentVersion } : {}),
+    ...(env.status !== undefined ? { status: env.status } : {}),
+    ...(env.poolStatus !== undefined ? { poolStatus: env.poolStatus } : {}),
+    ...(env.unpooled !== undefined ? { unpooled: env.unpooled } : {}),
+  };
+}
+
+export function trySaveAttachment(
+  pi: { appendEntry?: (customType: string, data?: unknown) => void },
+  entry: CosmosAttachmentEntry,
+  onAttachment?: (entry: CosmosAttachmentEntry) => void,
+): { saved: boolean; error?: string } {
+  let saved = false;
+  try {
+    if (typeof pi.appendEntry === "function") {
+      pi.appendEntry("cosmos-attachment", entry);
+      saved = true;
+    }
+    onAttachment?.(entry);
+    return { saved };
+  } catch (err) {
+    return { saved, error: sanitizeErrorSnippet(formatErrorMessage(err)) || "Unknown persistence error." };
+  }
+}
+
+// Requires defaultClientFactory from facades (tools.ts / ui.ts) so this leaf never imports client.ts at runtime.
+export function resolveRuntimeHelpers(
+  runtime: CosmosToolsRuntime,
+  defaultClientFactory: CosmosDefaultClientFactory,
+) {
+  const sessionId = runtime.sessionId ?? randomUUID();
+  const loadSettings = (ctx?: CosmosExtensionContextLike): CosmosSettings =>
+    (runtime.loadSettings ? runtime.loadSettings(ctx) : loadCosmosSettings({ cwd: ctx?.cwd })).settings;
+  const getClient = async (ctx: CosmosExtensionContextLike, settings: CosmosSettings): Promise<CosmosClientLike> => {
+    if (runtime.clientFactory) {
+      return runtime.clientFactory(ctx, settings);
+    }
+    return defaultClientFactory(ctx, settings, sessionId);
+  };
+  return { loadSettings, getClient };
+}

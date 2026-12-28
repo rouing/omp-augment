@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install CI verification tools (ephemeral)
+        run: |
+          npm install --no-save --prefix /tmp/ci-tools typescript @types/node @ast-grep/cli
+          echo "/tmp/ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Strict TypeScript check
+        run: |
+          mapfile -t cosmos_files < <(find cosmos -name '*.ts' ! -path 'cosmos/index.ts' | sort)
+          /tmp/ci-tools/node_modules/.bin/tsc \
+            --noEmit \
+            --target ES2024 \
+            --module NodeNext \
+            --moduleResolution NodeNext \
+            --strict \
+            --noUnusedLocals \
+            --noUnusedParameters \
+            --verbatimModuleSyntax \
+            --erasableSyntaxOnly \
+            --allowImportingTsExtensions \
+            --skipLibCheck \
+            --types node \
+            --typeRoots /tmp/ci-tools/node_modules/@types \
+            "${cosmos_files[@]}" \
+            shared/auth.ts \
+            provider/models.ts \
+            provider/history.ts \
+            provider/stream.ts
+
+      - name: Run full test suite (incl. ast-grep architecture & redaction suites)
+        run: node --test tests/*.test.mjs tests/cosmos/*.test.mjs
+
+      - name: Secret hygiene scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

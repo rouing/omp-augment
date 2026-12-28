@@ -1,0 +1,23 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "omp-augment",
+  "owner": {
+    "name": "rouing",
+    "url": "https://github.com/rouing"
+  },
+  "metadata": {
+    "description": "Unofficial Augment Code provider and Cosmos v3 plugin for Oh My Pi (OMP).",
+    "version": "3.0.0"
+  },
+  "plugins": [
+    {
+      "name": "omp-augment",
+      "description": "Direct-HTTP Augment Code model provider plus Cosmos v3: interactive /cosmos TUI, 46 tiered LLM tools, 11 read-only cosmos: link inspectors, native agent:// subagents, VFS, Knowledge Base, Experts, Residents, Automation, Environments, Tunnels, Private Networks, Organization, and approval-gated uploads.",
+      "version": "3.0.0",
+      "source": "./",
+      "homepage": "https://github.com/rouing/omp-augment",
+      "repository": "https://github.com/rouing/omp-augment",
+      "license": "MIT"
+    }
+  ]
+}
