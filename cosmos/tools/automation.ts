@@ -20,6 +20,7 @@ import {
   scrubKnownSecret,
 } from "../client/automation.ts";
 import {
+  APPROVAL_PAYLOAD_CAP_NOTE,
   MAX_TRANSCRIPT_TOTAL_CHARS,
   UNTRUSTED_INTEGRATION_LABEL,
   UNTRUSTED_SKILL_HEADER,
@@ -30,7 +31,6 @@ import {
   canonicalizeForDisplay,
   cleanOneLine,
   clipTextToBudget,
-  formatUntrustedTriggerConfig,
   type ApprovalPromptField,
 } from "../format.ts";
 import {
@@ -55,6 +55,8 @@ import {
   readOptionalBoolean,
   readOptionalString,
   renderWithinBudget,
+  summarizeEventSource,
+  summarizeSkillForAutomation,
   validateOptionalId,
   validateRequiredId,
   validateSingleLineInput,
@@ -63,10 +65,8 @@ import {
 import {
   COSMOS_EVENT_SOURCE_TYPE_CODE,
   COSMOS_WEBHOOK_TYPES,
-  type CosmosEventSource,
   type CosmosEventSourceType,
   type CosmosIntegration,
-  type CosmosSkill,
   type CosmosSkillCheck,
   type CosmosSkillFile,
   type CosmosSkillVersion,
@@ -547,28 +547,6 @@ function summarizeSlackChannel(channel: CosmosSlackChannel) {
   };
 }
 
-function summarizeSkillForAutomation(skill: CosmosSkill, budget: number) {
-  const description = clipTextToBudget(neutralizeText(skill.description), budget);
-  const spaceIds = capArrayByBudget(skill.spaceIds.map((id) => cleanId(id) ?? ""), budget);
-  return {
-    skillId: cleanId(skill.skillId) ?? "",
-    uri: `cosmos:skill/${cleanId(skill.skillId) ?? ""}`,
-    slug: cleanMetadata(skill.slug) ?? "",
-    description: description.text,
-    ...(description.truncated ? { descriptionTruncated: true } : {}),
-    visibility: skill.visibility,
-    source: skill.source,
-    ...(skill.publishedVersion !== undefined ? { publishedVersion: skill.publishedVersion } : {}),
-    ...(skill.latestVersion !== undefined ? { latestVersion: skill.latestVersion } : {}),
-    pendingReviewCount: skill.pendingReviewCount,
-    canEdit: skill.canEdit,
-    spaceIds: spaceIds.items,
-    ...(spaceIds.omittedCount > 0 ? { spaceIdsOmittedCount: spaceIds.omittedCount } : {}),
-    manualOnly: skill.manualOnly,
-    ...(skill.resourceVersion !== undefined ? { resourceVersion: skill.resourceVersion } : {}),
-  };
-}
-
 function summarizeSkillCheck(check: CosmosSkillCheck, budget: number) {
   return {
     name: cleanMetadata(check.name) ?? "",
@@ -596,22 +574,6 @@ function summarizeSkillVersion(version: CosmosSkillVersion | undefined, budget: 
     fileCount: version.fileCount,
     checks: checks.items,
     ...(checks.omittedCount > 0 ? { checksOmittedCount: checks.omittedCount } : {}),
-  };
-}
-
-function summarizeEventSource(src: CosmosEventSource, budget: number) {
-  const name = clipName(src.name, MAX_METADATA_FIELD_CHARS);
-  const slug = cleanId(src.slug);
-  return {
-    eventSourceId: cleanId(src.eventSourceId) ?? "",
-    uri: `cosmos:trigger/${cleanId(src.eventSourceId) ?? ""}`,
-    name: name.text,
-    ...(name.truncated ? { nameTruncated: true } : {}),
-    eventSourceType: src.eventSourceType,
-    active: src.active,
-    ...(src.resourceVersion !== undefined ? { resourceVersion: src.resourceVersion } : {}),
-    ...(slug !== undefined ? { slug } : {}),
-    config: formatUntrustedTriggerConfig(src.config, budget),
   };
 }
 
@@ -681,7 +643,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         }
         const workflow = await client.getWorkflow(workflowId, signal);
         return budgetedItemPayload(
-          { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
+          { untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
           "workflow",
           { workflowId: cleanId(workflow.workflowId) ?? "" },
           (remaining) =>
@@ -694,7 +656,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       const res = await client.listWorkflows({ eventSourceId, expertId, signal });
       return budgetedListPayload(
         {
-          untrusted: true as const,
           untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL,
           ...(res.unavailable ? { unavailable: true } : {}),
         },
@@ -741,7 +702,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         const type = validateWebhookType(rawSetupType, false);
         const setup = await client.getWebhookSetupInstructions({ type, signal });
         return budgetedItemPayload(
-          { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL, type },
+          { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL, type },
           "setupInstructions",
           { secretSource: setup.secretSource, webhookUrl: boundedUrl(setup.webhookUrl) },
           (remaining) =>
@@ -755,7 +716,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           }
           const { webhook, setupInstructions } = await client.getWebhookWithSetup(webhookId, signal);
           return budgetedItemPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
+            { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
             "webhook",
             { webhookId: cleanId(webhook.webhookId) ?? "" },
             (remaining) =>
@@ -770,7 +731,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         }
         const webhook = await client.getWebhook(webhookId, signal);
         return budgetedItemPayload(
-          { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
+          { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
           "webhook",
           { webhookId: cleanId(webhook.webhookId) ?? "" },
           (remaining) =>
@@ -786,7 +747,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       const res = await client.listWebhooks(signal);
       return budgetedListPayload(
         {
-          untrusted: true as const,
           untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL,
           ...(res.unavailable ? { unavailable: true } : {}),
         },
@@ -834,7 +794,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       if (!includeSlackChannels) {
         return budgetedListPayload(
           {
-            untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_INTEGRATION_LABEL,
             ...(res.unavailable ? { unavailable: true } : {}),
           },
@@ -911,7 +870,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
   deps.registerMutatingTool(
     "cosmos_manage_skills",
     "Cosmos: Manage Skills",
-    "Create, preview_import, import, or propose_version for Augment Cosmos cloud skills. Requires interactive TUI one-shot approval.",
+    `Create, preview_import, import, or propose_version for Augment Cosmos cloud skills. Requires interactive TUI one-shot approval. ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union(
@@ -968,7 +927,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_SKILL_HEADER },
+                  { untrustedContentLabel: UNTRUSTED_SKILL_HEADER },
                   "skill",
                   { skillId: cleanId(res.skill.skillId) ?? "" },
                   (remaining) =>
@@ -1008,7 +967,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               return makeJsonResult(
                 budgetedListPayload(
                   {
-                    untrusted: true as const,
                     untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
                     repo: cleanId(preview.repo) ?? "",
                     ref: cleanMetadata(preview.ref) ?? "",
@@ -1080,7 +1038,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
                 Math.floor(MAX_TRANSCRIPT_TOTAL_CHARS / 4),
               );
               const envelope = {
-                untrusted: true as const,
                 untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
                 errors: cappedErrors.items,
                 ...(cappedErrors.omittedCount > 0 ? { errorsOmittedCount: cappedErrors.omittedCount } : {}),
@@ -1145,7 +1102,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_SKILL_HEADER },
+                  { untrustedContentLabel: UNTRUSTED_SKILL_HEADER },
                   "skill",
                   { skillId: cleanId(res.skill.skillId) ?? "" },
                   (remaining) =>
@@ -1173,7 +1130,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
   deps.registerMutatingTool(
     "cosmos_manage_triggers",
     "Cosmos: Manage Triggers",
-    "Create or patch Augment Cosmos event sources (strict non-secret config allowlist) and create or update workflows. Requires interactive TUI one-shot approval.",
+    `Create or patch Augment Cosmos event sources (strict non-secret config allowlist) and create or update workflows. Requires interactive TUI one-shot approval. ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union(
@@ -1254,7 +1211,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
+                  { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
                   "eventSource",
                   { eventSourceId: cleanId(created.eventSourceId) ?? "" },
                   (remaining) =>
@@ -1329,7 +1286,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
+                  { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
                   "eventSource",
                   { eventSourceId: cleanId(updated.eventSourceId) ?? "" },
                   (remaining) =>
@@ -1412,7 +1369,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
+                  { untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
                   "workflow",
                   { workflowId: cleanId(created.workflowId) ?? "" },
                   (remaining) =>
@@ -1493,7 +1450,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
             : []),
           ...(initialInstructions !== undefined
             ? [
-                { label: "Current Initial Instructions", value: current.initialInstructions || "(none)", kind: "payload" as const },
+                { label: "Current Initial Instructions", value: current.initialInstructions || "(none)", kind: "payload" as const, existingValue: true },
                 { label: "New Initial Instructions", value: initialInstructions, kind: "payload" as const },
               ]
             : []),
@@ -1515,7 +1472,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
+                  { untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
                   "workflow",
                   { workflowId: cleanId(updated.workflowId) ?? "" },
                   (remaining) =>
@@ -1540,7 +1497,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
   deps.registerMutatingTool(
     "cosmos_manage_webhook",
     "Cosmos: Manage Webhook",
-    "Create or update an Augment Cosmos webhook (never sets webhook secrets; use /cosmos webhooks set-secret <id> in the interactive TUI). Create requires interactive ephemeral secret display.",
+    `Create or update an Augment Cosmos webhook (never sets webhook secrets; use /cosmos webhooks set-secret <id> in the interactive TUI). Create requires interactive ephemeral secret display. ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union([Type.Literal("create"), Type.Literal("update")], {
@@ -1685,7 +1642,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           { label: "Type", value: current.type, exact: true },
           ...(description !== undefined
             ? [
-                { label: "Current Description", value: current.description ?? "(none)", kind: "payload" as const },
+                { label: "Current Description", value: current.description ?? "(none)", kind: "payload" as const, existingValue: true },
                 { label: "New Description", value: description, kind: "payload" as const },
               ]
             : []),
@@ -1708,7 +1665,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               });
               return makeJsonResult(
                 budgetedItemPayload(
-                  { untrusted: true as const, untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
+                  { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
                   "webhook",
                   { webhookId: cleanId(res.webhook.webhookId) ?? "" },
                   (remaining) =>

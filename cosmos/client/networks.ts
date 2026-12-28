@@ -68,6 +68,8 @@ import {
 
 const CERT_PEM_BEGIN = "-----BEGIN CERTIFICATE-----";
 const CERT_PEM_END = "-----END CERTIFICATE-----";
+const PRIVATE_KEY_PEM_RE = /PRIVATE[ \t]+KEY/i;
+const JWK_PRIVATE_KEY_PARAMS = ["d", "p", "q", "dp", "dq", "qi", "k", "oth", "priv"] as const;
 const CIDR_PREFIX_RE = /^(?:0|[1-9][0-9]{0,2})$/;
 const IPV4_OCTET_RE = /^(?:0|[1-9][0-9]{0,2})$/;
 const IPV4_MAPPED_IPV6_HOST_RE = /^\[::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}\]$/i;
@@ -274,6 +276,9 @@ export function validateCertificatePem(pem: unknown, endpoint: string): string {
   if (Buffer.byteLength(pem, "utf8") > MAX_NETWORK_PEM_BYTES) {
     throw badRequest(`Invalid certificatePem: exceeds ${MAX_NETWORK_PEM_BYTES} UTF-8 bytes.`, endpoint);
   }
+  if (PRIVATE_KEY_PEM_RE.test(pem)) {
+    throw badRequest("Invalid certificatePem: private keys are not allowed in certificate uploads.", endpoint);
+  }
   const beginIdx = pem.indexOf(CERT_PEM_BEGIN);
   const endIdx = beginIdx === -1 ? -1 : pem.indexOf(CERT_PEM_END, beginIdx + CERT_PEM_BEGIN.length);
   if (beginIdx === -1 || endIdx === -1) {
@@ -304,7 +309,25 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
   if (hasPrototypeKeyRecursive(parsed)) {
     throw badRequest("Invalid jwksJson: disallowed prototype property name.", endpoint);
   }
-  return jwksJson;
+  for (const param of JWK_PRIVATE_KEY_PARAMS) {
+    if (Object.hasOwn(parsed, param)) {
+      throw badRequest("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
+    }
+  }
+  if (!Array.isArray(parsed.keys)) {
+    throw badRequest("Invalid jwksJson: must contain a keys array.", endpoint);
+  }
+  for (const key of parsed.keys) {
+    if (!isPlainObject(key)) {
+      throw badRequest("Invalid jwksJson: every entry in keys must be a plain JSON object.", endpoint);
+    }
+    for (const param of JWK_PRIVATE_KEY_PARAMS) {
+      if (Object.hasOwn(key, param)) {
+        throw badRequest("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
+      }
+    }
+  }
+  return JSON.stringify(parsed);
 }
 
 export function validateOidcIssuerUrl(issuer: unknown, endpoint: string): string {

@@ -190,7 +190,11 @@ export function validateVfsScope(
   return { filesystemId: normalized, spaceId: "" };
 }
 
-export function validateVfsPath(rawPath: string, endpoint = VFS_BASE): string {
+export function validateVfsPath(
+  rawPath: string,
+  endpoint = VFS_BASE,
+  options?: { allowInvisibleChars?: boolean },
+): string {
   if (typeof rawPath !== "string" || rawPath.length === 0) {
     throw makeInputError("Invalid VFS path: must be a non-empty POSIX relative path.", endpoint);
   }
@@ -198,7 +202,16 @@ export function validateVfsPath(rawPath: string, endpoint = VFS_BASE): string {
     throw makeInputError(`Invalid VFS path: exceeds ${MAX_VFS_PATH_CHARS} characters.`, endpoint);
   }
   if (CONTROL_CHAR_RE.test(rawPath)) {
-    throw makeInputError("Invalid VFS path: control characters are not allowed.", endpoint);
+    throw makeInputError(
+      "Invalid VFS path: control characters are not allowed (use fileId to target this file if the action supports it).",
+      endpoint,
+    );
+  }
+  if (!options?.allowInvisibleChars && SINGLE_LINE_DISALLOWED_RE.test(rawPath)) {
+    throw makeInputError(
+      "Invalid VFS path: control, bidi, line-separator, or invisible format characters are not allowed (use fileId to target this file if the action supports it).",
+      endpoint,
+    );
   }
   if (rawPath.startsWith("/")) {
     throw makeInputError("Invalid VFS path: leading slash is not allowed.", endpoint);
@@ -257,8 +270,11 @@ export function resolveVfsTarget(
       );
     }
     const validFileId = requireNonEmptyString(input.fileId, "fileId", endpoint);
-    if (CONTROL_CHAR_RE.test(validFileId)) {
-      throw makeInputError("Invalid fileId: control characters are not allowed.", endpoint);
+    if (SINGLE_LINE_DISALLOWED_RE.test(validFileId)) {
+      throw makeInputError(
+        "Invalid fileId: control, bidi, line-separator, or invisible format characters are not allowed.",
+        endpoint,
+      );
     }
     return {
       mode: "file_id",
@@ -1484,7 +1500,7 @@ export async function fetchKbSyncSnapshot(
     }
     let validPath: string;
     try {
-      validPath = validateVfsPath(entry.path, endpoint);
+      validPath = validateVfsPath(entry.path, endpoint, { allowInvisibleChars: true });
     } catch (err) {
       throw makeInvalidResponseError(
         err instanceof Error ? `${entryLabel}: ${err.message}` : `Invalid KB sync path for ${entryLabel} (${endpoint}).`,
@@ -1509,13 +1525,7 @@ export async function fetchKbSyncSnapshot(
       files.push({ path: validPath, deleted: true, content: new Uint8Array(0), sizeBytes: 0 });
       continue;
     }
-    if (validPath === KB_STATE_FILE || validPath.startsWith(`${KB_STATE_FILE}/`)) {
-      throw makeInvalidResponseError(
-        `KB sync contains reserved path at ${entryLabel} in ${endpoint}.`,
-        502,
-        endpoint,
-      );
-    }
+    assertSafeKbSyncRelativePath(validPath, entryLabel, endpoint, "response");
     if (liveDirs.has(validPath)) {
       throw makeInvalidResponseError(
         `KB sync path collision at ${entryLabel} in ${endpoint}: conflicts with a nested directory path.`,
@@ -1572,13 +1582,40 @@ function safeRealpathIfExists(p: string): string | undefined {
   }
 }
 
+function assertSafeKbSyncRelativePath(
+  validPath: string,
+  label: string,
+  endpoint: string,
+  errorKind: "response" | "input",
+): void {
+  const throwErr = (message: string): never => {
+    throw errorKind === "response"
+      ? makeInvalidResponseError(message, 502, endpoint)
+      : makeInputError(message, endpoint);
+  };
+  if (validPath === KB_STATE_FILE || validPath.startsWith(`${KB_STATE_FILE}/`)) {
+    throwErr(`KB sync contains reserved path at ${label} in ${endpoint}.`);
+  }
+  if (SINGLE_LINE_DISALLOWED_RE.test(validPath)) {
+    throwErr(
+      `KB sync path contains disallowed control, bidi, line-separator, or invisible format characters at ${label} in ${endpoint}.`,
+    );
+  }
+  if (validPath.split("/").some((segment) => segment.startsWith("."))) {
+    throwErr(`KB sync path contains disallowed dot-segment at ${label} in ${endpoint}.`);
+  }
+}
+
 export function validateKbTargetDir(
   targetDir: string,
   options?: { allowedRoot?: string; restrictToRoot?: boolean },
 ): string {
   const endpoint = "/cloud-agents/kb/sync";
-  if (typeof targetDir !== "string" || targetDir.trim().length === 0 || CONTROL_CHAR_RE.test(targetDir)) {
-    throw makeInputError("Invalid KB targetDir: must be a non-empty path without control characters.", endpoint);
+  if (typeof targetDir !== "string" || targetDir.trim().length === 0 || SINGLE_LINE_DISALLOWED_RE.test(targetDir)) {
+    throw makeInputError(
+      "Invalid KB targetDir: must be a non-empty single-line path without control or invisible characters.",
+      endpoint,
+    );
   }
   const resolved = path.resolve(targetDir);
   const homeResolved = path.resolve(os.homedir());
@@ -1748,12 +1785,14 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
   const seen = new Set<string>();
   let totalBytes = 0;
   for (const entry of params.snapshot.files) {
-    const validPath = validateVfsPath(entry.path, endpoint);
+    const validPath = validateVfsPath(entry.path, endpoint, { allowInvisibleChars: true });
+    const displayPath = sanitizeErrorSnippet(validPath) || "(hidden)";
     if (seen.has(validPath)) {
-      throw makeInputError(`Duplicate KB snapshot path "${validPath}".`, endpoint);
+      throw makeInputError(`Duplicate KB snapshot path "${displayPath}".`, endpoint);
     }
     seen.add(validPath);
-    if (entry.deleted) continue;
+    if (entry.deleted === true) continue;
+    assertSafeKbSyncRelativePath(validPath, `"${displayPath}"`, endpoint, "input");
     if (nonDeleted.length >= MAX_KB_SYNC_FILES) {
       throw makeInputError(`KB snapshot exceeds MAX_KB_SYNC_FILES (${MAX_KB_SYNC_FILES}).`, endpoint);
     }
@@ -1796,7 +1835,7 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
       mkdirSync(destParent, { recursive: true, mode: 0o700 });
       const destParentReal = realpathSync(destParent);
       if (destParentReal !== stagingReal && !isStrictlyInside(destParentReal, stagingReal)) {
-        throw makeInputError(`KB staging path escaped staging directory for "${entry.path}".`, endpoint);
+        throw makeInputError(`KB staging path escaped staging directory for "${sanitizeErrorSnippet(entry.path) || "(hidden)"}".`, endpoint);
       }
       writeFileNoFollow(path.join(destParentReal, path.basename(destPath)), entry.content);
       filesWritten += 1;

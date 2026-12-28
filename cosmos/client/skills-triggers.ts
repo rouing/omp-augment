@@ -324,6 +324,40 @@ export async function createSkill(
   return parseSkillMutationResult(data, "create skill", endpoint);
 }
 
+function hasDisallowedSourceUserinfo(source: string): boolean {
+  const match = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+):([/\\]+)/.exec(source);
+  const rawScheme = match?.[1];
+  const slashes = match?.[2];
+  const delimIdx = source.search(/[/?#\\]/);
+  if (
+    match !== null &&
+    rawScheme !== undefined &&
+    slashes !== undefined &&
+    (delimIdx === -1 || match.index < delimIdx)
+  ) {
+    const scheme = rawScheme.toLowerCase();
+    const isHttp = scheme.endsWith("http") || scheme.endsWith("https");
+    if (slashes.length >= 2 || isHttp) {
+      const tail = source.slice(match.index + match[0].length);
+      const authEnd = tail.search(/[/?#\\]/);
+      const authority = authEnd === -1 ? tail : tail.slice(0, authEnd);
+      if (isHttp) return authority.includes("@");
+      const lastAt = authority.lastIndexOf("@");
+      return lastAt !== -1 && authority.slice(0, lastAt).includes(":");
+    }
+  }
+  const schemeRelative = /^[/\\]{2,}/.exec(source);
+  if (schemeRelative !== null) {
+    const tail = source.slice(schemeRelative[0].length);
+    const authEnd = tail.search(/[/?#\\]/);
+    const authority = authEnd === -1 ? tail : tail.slice(0, authEnd);
+    return authority.includes("@");
+  }
+  const authority = delimIdx === -1 ? source : source.slice(0, delimIdx);
+  const lastAt = authority.lastIndexOf("@");
+  return lastAt !== -1 && authority.slice(0, lastAt).includes(":");
+}
+
 // Non-idempotent mutation: zero automatic retries; vendor 190s timeout.
 export async function previewSkillImport(
   transport: CosmosTransport,
@@ -334,6 +368,9 @@ export async function previewSkillImport(
   const trimmedSource = nonEmptyTrimmed(source);
   if (!trimmedSource) {
     throw makeInputError("Invalid source: must be a non-empty string.", endpoint);
+  }
+  if (hasDisallowedSourceUserinfo(trimmedSource)) {
+    throw makeInputError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
   }
   const data = await transport.postJson(
     endpoint,
@@ -370,6 +407,9 @@ export async function importSkills(
   const trimmedSource = nonEmptyTrimmed(params.source);
   if (!trimmedSource) {
     throw makeInputError("Invalid source: must be a non-empty string.", endpoint);
+  }
+  if (hasDisallowedSourceUserinfo(trimmedSource)) {
+    throw makeInputError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
   }
   if (!Array.isArray(params.paths) || params.paths.length === 0 || params.paths.some((p) => typeof p !== "string" || p.trim().length === 0)) {
     throw makeInputError("Invalid paths: must be a non-empty array of non-empty strings.", endpoint);

@@ -1696,7 +1696,7 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
   assert.notEqual(prompts[0].compact, prompts[1].compact);
   const expectedSha = createHash("sha256").update("hello preview", "utf8").digest("hex");
   assert.match(prompts[0].full, new RegExp(expectedSha));
-  assert.match(prompts[0].full, /Preview: hello preview/);
+  assert.match(prompts[0].full, /Content \(13 chars, 13 bytes\):\n│ hello preview/);
 
   // Two paths differing only in whitespace.
   await vfsWrite.execute("ws-1", { action: "commit_text", filesystemId: "user", path: "docs/a  b.md", content: "x" }, undefined, undefined, ctx);
@@ -1704,7 +1704,7 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
   assert.notEqual(prompts[2].full, prompts[3].full);
   assert.notEqual(prompts[2].compact, prompts[3].compact);
 
-  // Comment prompt includes exact JSON-quoted anchor and body length.
+  // Comment prompt includes exact JSON-quoted anchor and full payload body.
   await vfsWrite.execute(
     "cm-p",
     { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 5, commentId: "c1", anchorJson: '{"line":42}', body: "reanchor note" },
@@ -1713,7 +1713,7 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
     ctx,
   );
   assert.match(prompts[4].full, /Anchor: "\{\\"line\\":42\}"/);
-  assert.match(prompts[4].full, /Body Length: 13 chars \(13 bytes\)/);
+  assert.match(prompts[4].full, /Body \(13 chars, 13 bytes\):\n│ reanchor note/);
 
   // Two anchors differing only in whitespace produce distinct full and compact prompts.
   await vfsWrite.execute(
@@ -2266,4 +2266,297 @@ test("3-layer gating: all 6 new Wave 2 tools + cosmos_delete_resource enforce ti
     assert.equal(res.isError, true, `${name} must fail closed when opt-in is disabled`);
   }
   assert.equal(clientCalls, 0);
+});
+
+// ---------- Wave 0 Regression Tests (S2-1, S2-8, S3-1, S3-2, S3-11) ----------
+
+test("wave0 S2-1/S2-8: KB sync allows deleted tombstones, rejects live invisible/bidi/dotfiles leak-free, preserves ordinary VFS dotfiles", async () => {
+  const heartPath = "notes/\u2764\uFE0F.md";
+  const bidiPath = "notes/\u202Eabc.md";
+  const contentB64 = Buffer.from("synthetic-kb", "utf8").toString("base64");
+
+  // Ordinary VFS dotfiles keep working in validateVfsPath.
+  assert.equal(validateVfsPath(".github/workflows/ci.yml"), ".github/workflows/ci.yml");
+  assert.equal(validateVfsPath(".gitignore"), ".gitignore");
+
+  // Deleted tombstones (variation selector and .gitkeep) succeed in fetchKbSyncSnapshot and applyKbSnapshotToDir.
+  const tombstoneSnap = await fetchKbSyncSnapshot(makeMockTransport({
+    postJson: async () => ({
+      version: "v-tomb",
+      files: [
+        { path: heartPath, content: "", deleted: true },
+        { path: ".gitkeep", content: "", deleted: true },
+      ],
+    }),
+  }).transport);
+  assert.equal(tombstoneSnap.files.length, 2);
+  assert.equal(tombstoneSnap.nonDeletedCount, 0);
+
+  await withAsyncTempDir("omp-kb-w0-tomb-", async (root) => {
+    const kbDir = path.join(root, "kb");
+    fs.mkdirSync(kbDir, { recursive: true });
+    const applied = applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: tombstoneSnap,
+      allowedRoot: root,
+    });
+    assert.equal(applied.filesWritten, 0);
+  });
+
+  // Live variation selector, bidi override, .gitkeep, and .git/config are rejected in BOTH fetchKbSyncSnapshot (leak-free files[0] label) and applyKbSnapshotToDir (sanitized path).
+  const liveBadPaths = [
+    heartPath,
+    bidiPath,
+    ".gitkeep",
+    ".git/config",
+  ];
+  for (const badPath of liveBadPaths) {
+    await assert.rejects(
+      () => fetchKbSyncSnapshot(makeMockTransport({
+        postJson: async () => ({
+          version: "v-bad",
+          files: [{ path: badPath, content: contentB64, deleted: false }],
+        }),
+      }).transport),
+      (err) => {
+        assert.match(err.message, /files\[0\]/);
+        assert.equal(err.message.includes(badPath), false, `fetchKbSyncSnapshot leaked raw remote path: ${err.message}`);
+        assert.equal(err.message.includes(".gitkeep"), false);
+        assert.equal(err.message.includes(".git/config"), false);
+        assert.equal(err.message.includes("\u202E"), false);
+        assert.equal(err.message.includes("\uFE0F"), false);
+        return true;
+      },
+    );
+
+    assert.throws(
+      () => applyKbSnapshotToDir({
+        targetDir: path.join(os.tmpdir(), "omp-kb-never-created"),
+        snapshot: {
+          version: "v-bad",
+          files: [{ path: badPath, content: new Uint8Array([97]), sizeBytes: 1, deleted: false }],
+          nonDeletedCount: 1,
+          totalBytes: 1,
+        },
+        allowedRoot: os.tmpdir(),
+      }),
+      (err) => {
+        assert.match(err.message, /disallowed|control|dot-segment/i);
+        assert.equal(err.message.includes("\u202E"), false, "applyKbSnapshotToDir leaked raw bidi char");
+        assert.equal(err.message.includes("\uFE0F"), false, "applyKbSnapshotToDir leaked raw variation selector");
+        return true;
+      },
+    );
+  }
+});
+
+test("wave0 S3-1/S3-11: cosmos_vfs_read and cosmos_kb_inspect frame untrusted outputs, flag pathAltered and nextPageTokenOmitted, and clean mutation returns", async () => {
+  await withAsyncTempDir("omp-vfs-w0-", async (root) => {
+    const localFile = path.join(root, "note.txt");
+    fs.writeFileSync(localFile, "local-synth-content", "utf8");
+    const dirtyPath = "docs/a  b\u200B.md";
+    const dirtyToken = "tok\x1b[31m-1";
+    const dirtyFileId = "fid\x1b[31m-9";
+    const dirtyUrl = "https://app.synth.example/ok\x1b[31m";
+
+    const mock = makeMockPi();
+    registerCosmosTools(mock.pi, {
+      loadSettings: () => ({ settings: makeSettings({ enableLocalFileUploadTool: true, enableInfraNetworkTools: true }) }),
+      clientFactory: async () => ({
+        resolveVfsFileIdentity: async () => ({
+          filesystemId: "user\x1b[31m",
+          spaceId: "sp\x1b[31m",
+          ownerUserId: "u\x1b[31m",
+          currentPath: dirtyPath,
+          deleted: false,
+          callerUserId: "c\x1b[31m",
+        }),
+        listVfsVersionedFiles: async () => ({
+          files: [{ path: dirtyPath, versionCount: 2, latestTimestamp: "2026-12-28T00:00:00Z\x1b[31m", deleted: false }],
+          nextPageToken: dirtyToken,
+        }),
+        listVfsFileVersions: async () => ({
+          versions: [{ timestamp: "2026-12-28T00:00:00Z\x1b[31m", seq: 1, size: 5, modifiedBy: "alice\x1b[31m", modifiedByUserId: "u1\x1b[31m", modifiedByUserName: "Alice\x1b[31m", agentId: "ag1\x1b[31m" }],
+          nextPageToken: dirtyToken,
+        }),
+        fetchVfsContent: async () => ({
+          files: [{ path: dirtyPath, fileId: dirtyFileId, seq: 1, size: 5, content: new TextEncoder().encode("hello") }],
+        }),
+        getKbManifest: async () => ({
+          version: "v1\x1b[31m",
+          fileCount: 1,
+          totalBytes: 5,
+          sha256: "abc\x1b[31m",
+        }),
+        fetchKbSyncSnapshot: async () => ({
+          version: "v1\x1b[31m",
+          files: [{ path: "notes/a.md", content: new TextEncoder().encode("hi"), sizeBytes: 2, deleted: false }],
+          nonDeletedCount: 1,
+          totalBytes: 2,
+        }),
+        uploadVfsFile: async (p) => ({
+          fileId: dirtyFileId,
+          seq: 2,
+          size: p.bytes.byteLength,
+          sha256Hex: "deadbeef\x1b[31m",
+        }),
+        ensureVfsFileIdentity: async () => ({
+          fileId: dirtyFileId,
+          currentPath: dirtyPath,
+          webAppBaseUrl: dirtyUrl,
+          appPathPrefix: "/app\x1b[31m",
+        }),
+        syncKbToDir: async () => ({
+          version: "v2\x1b[31m",
+          targetDir: `${root}\x1b[31m`,
+          filesWritten: 1,
+          localFilesRemoved: 0,
+        }),
+      }),
+    });
+    const ctx = makeTuiCtx({ cwd: root, ui: { approve: async () => "once" } });
+    const vfsRead = mock.state.tools.get("cosmos_vfs_read");
+    const kbInspect = mock.state.tools.get("cosmos_kb_inspect");
+    const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
+    const syncKb = mock.state.tools.get("cosmos_sync_kb");
+    const uploadTool = mock.state.tools.get("cosmos_upload_local_file");
+
+    const resolved = await vfsRead.execute("r-id", { action: "resolve_identity", fileId: "fid-1" }, undefined, undefined, ctx);
+    assert.equal(resolved.details.untrusted, true);
+    assert.equal(resolved.details.pathAltered, true);
+    assert.match(resolved.details.note, /fileId/i);
+    assert.equal(resolved.details.filesystemId.includes("\x1b"), false);
+
+    const listed = await vfsRead.execute("r-list", { action: "list", filesystemId: "user", includeDeleted: true }, undefined, undefined, ctx);
+    assert.equal(listed.details.untrusted, true);
+    assert.equal(listed.details.files[0].pathAltered, true);
+    assert.equal(listed.details.nextPageTokenOmitted, true);
+    assert.equal("nextPageToken" in listed.details, false);
+    assert.match(listed.details.note, /fileId/i);
+
+    const versions = await vfsRead.execute("r-ver", { action: "list_versions", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    assert.equal(versions.details.untrusted, true);
+    assert.equal(versions.details.nextPageTokenOmitted, true);
+    assert.equal(versions.details.versions[0].modifiedBy.includes("\x1b"), false);
+    assert.equal(versions.details.versions[0].agentId.includes("\x1b"), false);
+
+    const readRes = await vfsRead.execute("r-read", { action: "read", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    assert.equal(readRes.details.untrusted, true);
+    assert.equal(readRes.details.files[0].pathAltered, true);
+    assert.equal(readRes.details.files[0].fileId.includes("\x1b"), false);
+    assert.match(readRes.details.note, /fileId/i);
+
+    const manifest = await kbInspect.execute("kb-m", { action: "manifest" }, undefined, undefined, ctx);
+    assert.equal(manifest.details.untrusted, true);
+    assert.equal(manifest.details.sha256.includes("\x1b"), false);
+
+    const preview = await kbInspect.execute("kb-p", { action: "preview_sync" }, undefined, undefined, ctx);
+    assert.equal(preview.details.untrusted, true);
+    assert.equal(preview.details.version.includes("\x1b"), false);
+
+    const commitRes = await vfsWrite.execute("w-c", { action: "commit_text", filesystemId: "user", path: "docs/a.md", content: "ok" }, undefined, undefined, ctx);
+    assert.equal(commitRes.details.fileId.includes("\x1b"), false);
+    assert.equal(commitRes.details.sha256Hex.includes("\x1b"), false);
+
+    const ensureRes = await vfsWrite.execute("w-e", { action: "ensure_identity", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    assert.equal(ensureRes.details.identity.fileId.includes("\x1b"), false);
+    assert.equal(ensureRes.details.identity.pathAltered, true);
+    assert.equal(ensureRes.details.identity.webAppBaseUrl.includes("\x1b"), false);
+    assert.equal(ensureRes.details.identity.appPathPrefix.includes("\x1b"), false);
+
+    const syncRes = await syncKb.execute("s-kb", { targetDir: path.join(root, "kb-out"), confirmPublish: true }, undefined, undefined, ctx);
+    assert.equal(syncRes.details.version.includes("\x1b"), false);
+    assert.equal(syncRes.details.targetDir.includes("\x1b"), false);
+
+    const uploadRes = await uploadTool.execute("up-1", { target: "vfs", filesystemId: "user", filePath: "note.txt", vfsPath: "docs/note.txt" }, undefined, undefined, ctx);
+    assert.equal(uploadRes.details.fileId.includes("\x1b"), false);
+    assert.equal(uploadRes.details.sha256Hex.includes("\x1b"), false);
+  });
+});
+
+test("wave0 S3-2: cosmos_vfs_write renders full payload (no 200-char clip) and enforces 32,000-char cap before approval", async () => {
+  const prompts = [];
+  let writeCalls = 0;
+  let commentCalls = 0;
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings() }),
+    clientFactory: async () => ({
+      uploadVfsFile: async (p) => {
+        writeCalls += 1;
+        return { fileId: "fid-cap", seq: 1, size: p.bytes.byteLength, sha256Hex: "0".repeat(64) };
+      },
+      appendVfsComment: async (p) => {
+        commentCalls += 1;
+        return { event: { kind: p.event.kind, eventId: "e1", commentId: "c1" } };
+      },
+    }),
+  });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        prompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+  const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
+
+  // Single line content has "│ " (2 chars) prefix, so 31,998 chars renders as exactly 32,000 chars.
+  const exactContent = `${"x".repeat(31_990)}TAILMARK`;
+  assert.equal(exactContent.length, 31_998);
+  const exactRes = await vfsWrite.execute("cap-ok", { action: "commit_text", filesystemId: "user", path: "docs/cap.md", content: exactContent }, undefined, undefined, ctx);
+  assert.equal(exactRes.isError, undefined);
+  assert.equal(writeCalls, 1);
+  assert.ok(prompts[0].full.includes("TAILMARK"), "full payload tail must not be clipped at 200 chars");
+
+  // 31,999 chars renders as 32,001 chars -> rejected BEFORE approval with zero writes.
+  const overContent = "y".repeat(31_999);
+  const overRes = await vfsWrite.execute("cap-over", { action: "commit_text", filesystemId: "user", path: "docs/cap.md", content: overContent }, undefined, undefined, ctx);
+  assert.equal(overRes.isError, true);
+  assert.match(overRes.content[0].text, /32,000/);
+  assert.equal(prompts.length, 1);
+  assert.equal(writeCalls, 1);
+
+  // append_comment also renders full payload past 200 chars and enforces the 32,000-char cap.
+  const commentBody = `${"c".repeat(400)}ENDCOMMENT`;
+  const okComment = await vfsWrite.execute("cm-ok", { action: "append_comment", filesystemId: "user", path: "docs/cap.md", kind: 5, commentId: "c1", anchorJson: '{"line":1}', body: commentBody }, undefined, undefined, ctx);
+  assert.equal(okComment.isError, undefined);
+  assert.ok(prompts[1].full.includes("ENDCOMMENT"));
+  assert.equal(commentCalls, 1);
+
+  const overComment = await vfsWrite.execute("cm-over", { action: "append_comment", filesystemId: "user", path: "docs/cap.md", kind: 5, commentId: "c1", anchorJson: '{"line":1}', body: "z".repeat(31_999) }, undefined, undefined, ctx);
+  assert.equal(overComment.isError, true);
+  assert.match(overComment.content[0].text, /32,000/);
+  assert.equal(prompts.length, 2);
+  assert.equal(commentCalls, 1);
+});
+
+test("wave0 A-7: cosmos_vfs_write keeps confirmed write successful when remote fileId is 50,000 chars", async () => {
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings() }),
+    clientFactory: async () => ({
+      uploadVfsFile: async (p) => ({
+        fileId: "f".repeat(50_000),
+        seq: 7,
+        size: p.bytes.byteLength,
+        sha256Hex: "a".repeat(64),
+      }),
+    }),
+  });
+  const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
+  const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
+  const res = await vfsWrite.execute(
+    "a7-big-fid",
+    { action: "commit_text", filesystemId: "user", path: "docs/big.md", content: "ok" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(res.isError, undefined);
+  assert.equal(res.details.untrusted, true);
+  assert.equal(res.details.fileIdOmitted, true);
+  assert.equal("fileId" in res.details, false);
+  assert.ok(JSON.stringify(res.details).length <= 32_000);
 });

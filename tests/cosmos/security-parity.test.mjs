@@ -58,8 +58,13 @@ import {
   shouldSuppressErrorBody,
 } from "../../cosmos/client-core.ts";
 import {
+  importSkills,
+  previewSkillImport,
+} from "../../cosmos/client/skills-triggers.ts";
+import {
   LLM_UPLOAD_SECRET_DENYLIST_NOTE,
   isDeniedLlmUploadPath,
+  readLocalFileForLlmUpload,
 } from "../../cosmos/uploads.ts";
 import { startCosmosSubagent } from "../../cosmos/subagent.ts";
 import {
@@ -2972,4 +2977,139 @@ test("wave8/2.3: ANSI/ZWSP-obfuscated secret key rejection in create_workflow, c
 
   assert.equal(approveCalls, 0);
   assert.equal(mutationCalls, 0);
+});
+
+// ---------- Wave 0 Regression Tests (S2-6, P1-1, P1-12) ----------
+
+test("wave0 S2-6/P1-1: /cloud-agents/skills/ suppresses error bodies and skill import rejects URL userinfo credentials", async () => {
+  assert.equal(shouldSuppressErrorBody("/cloud-agents/skills/import"), true);
+  assert.equal(shouldSuppressErrorBody("/cloud-agents/skills/list"), true);
+  // Existing non-secret pool list stays readable.
+  assert.equal(shouldSuppressErrorBody("/cloud-environments/pools/list"), false);
+
+  const bareCanary = ["SKL", "BARE", "CANARY", "001"].join("_");
+  let canceled = 0;
+  const client = new CosmosClient({
+    credentials: SYNTHETIC_CREDS,
+    retryBaseDelayMs: 1,
+    fetchImpl: async () => new Response(
+      new ReadableStream({
+        start(c) { c.enqueue(new TextEncoder().encode(bareCanary)); c.close(); },
+        cancel() { canceled += 1; },
+      }),
+      { status: 400, headers: { "content-type": "text/plain" } },
+    ),
+  });
+  await assert.rejects(
+    () => client.getTransport().postJson("/cloud-agents/skills/import", {}, { maxRetries: 0 }),
+    (err) => {
+      assert.ok(err instanceof CosmosApiError);
+      assert.equal(err.message.includes(bareCanary), false);
+      return true;
+    },
+  );
+  assert.equal(canceled, 1);
+
+  let postCalls = 0;
+  const transport = {
+    postJson: async () => {
+      postCalls += 1;
+      return {};
+    },
+  };
+  for (const bad of [
+    `https://glpat-${bareCanary}@host.example/repo.git`,
+    "https://user:pass@host.example/repo.git",
+    "+https://user:pw@h/repo.git",
+    'https://us"er:pw@h/x',
+    "https://user:p<w@h/x",
+    "https://user:p>w@h/x",
+    "https://user:p`w@h/x",
+    "https://user:p w@h/x",
+    "https:/user:pw@h/x",
+    "//user:pw@host.example/repo.git",
+    "https://\\/tok@h/x",
+    "https:/\\/tok@h/x",
+  ]) {
+    await assert.rejects(() => previewSkillImport(transport, bad), /userinfo|credentials/i);
+    await assert.rejects(() => importSkills(transport, { source: bad, paths: ["a.md"] }), /userinfo|credentials/i);
+  }
+  assert.equal(postCalls, 0);
+
+  // Linear-time check on a long colon-free source (no quadratic regex backtracking).
+  const longBenign = "a".repeat(32_000);
+  const tLong0 = performance.now();
+  await previewSkillImport(transport, longBenign);
+  assert.ok(performance.now() - tLong0 < 500, "long colon-free skill source should not backtrack quadratically");
+  postCalls = 0;
+
+  await previewSkillImport(transport, "ssh://git@host.example/repo.git");
+  await previewSkillImport(transport, "https://host.example/repo.git");
+  await importSkills(transport, { source: "ssh://git@host.example/repo.git", paths: ["a.md"], allSpaces: true });
+  await importSkills(transport, { source: "https://host.example/repo.git", paths: ["a.md"], allSpaces: true });
+  assert.equal(postCalls, 4);
+});
+
+test("wave0 P1-12: expanded upload denylist, .old/.orig/.backup stem re-matching, app.key.ts, cwd-relative check, and ~/.ssh absolute guard", async () => {
+  const denied = [
+    "secrets.yaml",
+    "prod.tfvars",
+    "service-account-prod.json",
+    "token.json",
+    ".vault-token",
+    "kubeconfig",
+    "vault.kdbx",
+    ".htpasswd",
+    ".azure/accessTokens.json",
+    ".azure/accessTokens.json.bak",
+    ".azure/accessTokens.json.old",
+    ".azure/accessTokens.json.old.bak",
+    ".env.old",
+    "id_rsa.backup",
+    "secrets.yaml.orig",
+    "server.key.1",
+  ];
+  for (const p of denied) {
+    assert.ok(isDeniedLlmUploadPath(p), `expected upload path to be denied: ${p}`);
+  }
+  for (const allowed of ["README.md.old", "notes.txt.backup", "app.key.ts"]) {
+    assert.equal(isDeniedLlmUploadPath(allowed), undefined, `expected upload path to be allowed: ${allowed}`);
+  }
+
+  // CWD inside parent named credentials-service: README.md allowed via cwd-relative check.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-w0-upload-"));
+  try {
+    const credSvcDir = path.join(root, "credentials-service");
+    fs.mkdirSync(credSvcDir, { recursive: true });
+    fs.writeFileSync(path.join(credSvcDir, "README.md"), "public docs", "utf8");
+    const okFile = await readLocalFileForLlmUpload("README.md", credSvcDir, 10_000);
+    assert.equal(okFile.bytes.byteLength, 11);
+
+    // Absolute secret directory check still blocks uploading when cwd is inside .ssh.
+    const sshDir = path.join(root, ".ssh");
+    fs.mkdirSync(sshDir, { recursive: true });
+    fs.writeFileSync(path.join(sshDir, "README.md"), "ssh-dir note", "utf8");
+    await assert.rejects(
+      () => readLocalFileForLlmUpload("README.md", sshDir, 10_000),
+      /Blocked local file upload/i,
+    );
+
+    // Absolute secret directory check also blocks .azure/accessTokens.json and backup copies when cwd is inside .azure.
+    const azureDir = path.join(root, ".azure");
+    fs.mkdirSync(azureDir, { recursive: true });
+    for (const name of [
+      "accessTokens.json",
+      "accessTokens.json.bak",
+      "accessTokens.json.old",
+      "accessTokens.json.old.bak",
+    ]) {
+      fs.writeFileSync(path.join(azureDir, name), "{}", "utf8");
+      await assert.rejects(
+        () => readLocalFileForLlmUpload(name, azureDir, 10_000),
+        /Blocked local file upload/i,
+      );
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

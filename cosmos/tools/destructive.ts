@@ -496,7 +496,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       { label: "Resource Type", value: "webhook", exact: true },
       { label: "Webhook ID", value: webhook.webhookId, exact: true },
       { label: "Type", value: webhook.type, exact: true },
-      { label: "Description", value: webhook.description ?? "(none)", kind: "payload" },
+      { label: "Description", value: webhook.description ?? "(none)", kind: "payload", existingValue: true },
       { label: "URL", value: webhook.url ?? "(none)", exact: true },
     ];
     return {

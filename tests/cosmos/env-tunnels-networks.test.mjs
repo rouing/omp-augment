@@ -9,8 +9,11 @@ import { CosmosApiError, REDACTED_VALUE } from "../../cosmos/client-core.ts";
 import {
   listPrivateNetworks,
   createPrivateNetwork,
+  validateCertificatePem,
+  validateJwksJson,
 } from "../../cosmos/client/networks.ts";
 import {
+  MAX_APPROVAL_PAYLOAD_CHARS,
   UNTRUSTED_ENVIRONMENT_LABEL,
   UNTRUSTED_EVENT_HEADER,
   UNTRUSTED_NETWORK_LABEL,
@@ -2903,4 +2906,247 @@ test("R3-1 & R3-2: input-only CIDR blank clears via Clear all; pre-dispatch RMW 
   assert.equal(reconcilePostCalls, 0, "reconcile POST must not have been dispatched");
   assert.match(recRes.content[0].text, /before the mutation was sent \(not applied\)/i);
   assert.doesNotMatch(recRes.content[0].text, /may already have|retry with this key/i);
+});
+
+// ---------- Wave 0 Regression Tests (S2-2, S3-2, S3-11) ----------
+
+test("wave0 S2-2: validateCertificatePem rejects private keys and bundles; validateJwksJson rejects all 9 private JWK params", () => {
+  const endpoint = "/cloud-networks/networks/create";
+  for (const label of ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY"]) {
+    const keyPem = [`-----BEGIN ${label}-----`, "SYNTHKEYDATA", `-----END ${label}-----`].join("\n");
+    assert.throws(
+      () => validateCertificatePem(keyPem, endpoint),
+      /private key/i,
+      `expected ${label} to be rejected`,
+    );
+    assert.throws(
+      () => validateCertificatePem(`${SYNTH_CERT_PEM}\n${keyPem}`, endpoint),
+      /private key/i,
+      `expected cert+${label} bundle to be rejected`,
+    );
+  }
+  assert.equal(validateCertificatePem(SYNTH_CERT_PEM, endpoint), SYNTH_CERT_PEM);
+
+  const privateParams = ["d", "p", "q", "dp", "dq", "qi", "k", "oth", "priv"];
+  for (const param of privateParams) {
+    const jwks = JSON.stringify({ keys: [{ kty: "RSA", n: "abc", e: "AQAB", [param]: "synth" }] });
+    assert.throws(
+      () => validateJwksJson(jwks, endpoint),
+      /private key/i,
+      `expected JWKS param "${param}" to be rejected`,
+    );
+  }
+  const publicJwks = JSON.stringify({ keys: [{ kty: "RSA", n: "abc", e: "AQAB", kid: "k1" }] });
+  assert.equal(validateJwksJson(publicJwks, endpoint), publicJwks);
+});
+
+test("wave0 A-5/A-6: validateJwksJson enforces canonical keys[] shape & rejects top-level/nested private material; validateCertificatePem blocks PGP/SSH2/END/hyphenated labels in linear time", () => {
+  const endpoint = "/cloud-networks/networks/create";
+
+  // A-5: bare private JWK and private member beside keys: []
+  for (const raw of ['{"kty":"RSA","d":"x"}', '{"keys":[],"d":"x"}']) {
+    assert.throws(() => validateJwksJson(raw, endpoint), /private key/i, `expected rejection for ${raw}`);
+  }
+  // A-5: missing or non-array keys
+  for (const raw of ["{}", '{"keys":{}}', '{"keys":"x"}', '{"keys":null}', '{"kty":"RSA","n":"abc"}']) {
+    assert.throws(() => validateJwksJson(raw, endpoint), /keys array/i, `expected keys-array error for ${raw}`);
+  }
+  // A-5: nested arrays and non-object entries in keys
+  for (const raw of ['{"keys":[[{"kty":"RSA","d":"x"}]]}', '{"keys":[[]]}', '{"keys":[null]}', '{"keys":["x"]}', '{"keys":[123]}']) {
+    assert.throws(() => validateJwksJson(raw, endpoint), /plain JSON object/i, `expected plain-object error for ${raw}`);
+  }
+  // A-5: duplicate "keys" smuggling returns canonical JSON omitting shadowed private key; empty keys stays valid
+  assert.equal(validateJwksJson('{"keys":[]}', endpoint), '{"keys":[]}');
+  assert.equal(validateJwksJson('{ "keys" : [] }', endpoint), '{"keys":[]}');
+  const dupSmuggled = '{"keys":[{"kty":"RSA","d":"shadowed-secret"}],"keys":[]}';
+  const canonical = validateJwksJson(dupSmuggled, endpoint);
+  assert.equal(canonical, '{"keys":[]}');
+  assert.equal(canonical.includes("shadowed-secret"), false);
+
+  // A-6: PGP, SSH2, END-only, and hyphenated-label private key markers
+  const pemDash = "-----";
+  const variants = [
+    ["PGP", `${pemDash}BEGIN PGP PRIVATE KEY BLOCK${pemDash}\nSYNTH\n${pemDash}END PGP PRIVATE KEY BLOCK${pemDash}`],
+    ["SSH2", `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nSYNTH\n---- END SSH2 ENCRYPTED PRIVATE KEY ----`],
+    ["END-only", `${pemDash}END PRIVATE KEY${pemDash}`],
+    ["hyphenated", `${pemDash}BEGIN CUSTOM-SYNTH PRIVATE KEY${pemDash}\nSYNTH\n${pemDash}END CUSTOM-SYNTH PRIVATE KEY${pemDash}`],
+  ];
+  for (const [name, marker] of variants) {
+    assert.throws(
+      () => validateCertificatePem(`${SYNTH_CERT_PEM}\n${marker}`, endpoint),
+      /private key/i,
+      `expected ${name} marker in cert bundle to be rejected`,
+    );
+  }
+
+  // A-6: 60,000-space PEM completes cleanly in linear time (both pass and reject paths)
+  const paddedBenign = `${SYNTH_CERT_PEM}\n-----BEGIN ${" ".repeat(60_000)}-----`;
+  const t0 = performance.now();
+  assert.equal(validateCertificatePem(paddedBenign, endpoint), paddedBenign);
+  const benignMs = performance.now() - t0;
+  assert.ok(benignMs < 500, `expected linear-time benign PEM check, got ${benignMs.toFixed(1)}ms`);
+
+  const paddedPrivate = `${SYNTH_CERT_PEM}\n-----BEGIN PRIVATE${" ".repeat(60_000)}KEY-----`;
+  const t1 = performance.now();
+  assert.throws(() => validateCertificatePem(paddedPrivate, endpoint), /private key/i);
+  const privateMs = performance.now() - t1;
+  assert.ok(privateMs < 500, `expected linear-time private PEM check, got ${privateMs.toFixed(1)}ms`);
+});
+
+test("wave0 S3-2: cosmos_manage_environment shows full scripts past 1,200 chars, enforces aggregate 32,000-char cap, and allows shortening oversized existing description", async () => {
+  const prompts = [];
+  let rebuildCalls = 0;
+  let snapshotCalls = 0;
+  let updateCalls = 0;
+  const oversizedExistingDesc = "D".repeat(MAX_APPROVAL_PAYLOAD_CHARS + 5_000);
+  const { client } = makeClientWithFetch((call) => {
+    if (call.pathname === "/cloud-environments/environments/get") {
+      return makeJsonResponse({
+        details: {
+          base_image: {
+            image_id: "img-w0",
+            display_name: "Synth Base",
+            description: oversizedExistingDesc,
+            resource_version: 3,
+          },
+        },
+      });
+    }
+    if (call.pathname === "/cloud-environments/base-images/update") {
+      updateCalls += 1;
+      return makeJsonResponse({
+        environment: { image_id: "img-w0", display_name: "Synth Base", description: "short", resource_version: 4 },
+      });
+    }
+    if (call.pathname === "/cloud-environments/base-images/rebuild") {
+      rebuildCalls += 1;
+      return makeJsonResponse({ status: "OK", image_id: "img-w0" });
+    }
+    if (call.pathname === "/cloud-environments/base-images/update-snapshot") {
+      snapshotCalls += 1;
+      return makeJsonResponse({ status: "OK", environment_id: "img-w0" });
+    }
+    throw new Error(`Unexpected endpoint: ${call.pathname}`);
+  });
+  const { state } = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const tool = state.tools.get("cosmos_manage_environment");
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        prompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+
+  // Full tail past 1,200 chars appears for provisionScript, vmStartupScript, and snapshot script.
+  const provScript = `echo start\n${"p".repeat(1_300)}\nPROVISION_TAIL_OK`;
+  const startScript = `echo boot\n${"s".repeat(1_300)}\nSTARTUP_TAIL_OK`;
+  const rebuildRes = await tool.execute(
+    "w0-rebuild-full",
+    { action: "rebuild_base_image", sync: true, imageId: "img-w0", provisionScript: provScript, vmStartupScript: startScript },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(rebuildRes.isError, undefined);
+  assert.equal(rebuildCalls, 1);
+  assert.ok(prompts[0].full.includes("PROVISION_TAIL_OK"));
+  assert.ok(prompts[0].full.includes("STARTUP_TAIL_OK"));
+
+  const snapScript = `echo snap\n${"q".repeat(1_300)}\nSNAPSHOT_TAIL_OK`;
+  const snapRes = await tool.execute(
+    "w0-snap-full",
+    { action: "update_snapshot", sync: true, environmentId: "img-w0", expectedCurrentVersion: "v1", script: snapScript },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(snapRes.isError, undefined);
+  assert.equal(snapshotCalls, 1);
+  assert.ok(prompts[1].full.includes("SNAPSHOT_TAIL_OK"));
+
+  // Combined provisionScript + vmStartupScript over 32,000 rendered chars fails closed BEFORE approval with zero writes.
+  const overRebuild = await tool.execute(
+    "w0-rebuild-over",
+    {
+      action: "rebuild_base_image",
+      sync: true,
+      imageId: "img-w0",
+      provisionScript: "a".repeat(16_000),
+      vmStartupScript: "b".repeat(16_000),
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(overRebuild.isError, true);
+  assert.match(overRebuild.content[0].text, /32,000/);
+  assert.equal(prompts.length, 2);
+  assert.equal(rebuildCalls, 1);
+
+  // Shortening an oversized existing remote description succeeds; existingValue is cap-exempt and clipped with notice.
+  const shortenRes = await tool.execute(
+    "w0-shorten-desc",
+    { action: "update_base_image", imageId: "img-w0", expectedResourceVersion: 3, description: "short" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(shortenRes.isError, undefined);
+  assert.equal(updateCalls, 1);
+  assert.match(prompts[2].full, /existing remote value truncated/);
+});
+
+test("wave0 S3-11: cosmos_list_environments returns untrusted: true, cleaned daemon rows, and scrubbed daemonsError", async () => {
+  const secretCanary = ["env", "dmn", "canary", "77"].join("_");
+  const { client } = makeClientWithFetch((call) => {
+    if (call.pathname === "/cloud-environments/environments/list") {
+      return makeJsonResponse({
+        environment_summaries: [
+          {
+            kind: "daemon_pool",
+            id: "pool-w0",
+            display_name: "Pool\x1b[31m",
+            pool_status: { daemons_online: 1, slots_total: 4, slots_in_use: 1 },
+          },
+          {
+            kind: "daemon_pool",
+            id: "pool-err",
+            display_name: "Pool Err",
+          },
+        ],
+      });
+    }
+    if (call.pathname === "/cloud-environments/pools/daemons/list") {
+      if (call.body?.pool_id === "pool-err") {
+        return makeJsonResponse({ message: `boom token=${secretCanary}` }, 500);
+      }
+      return makeJsonResponse({
+        daemons: [{
+          vm_id: "vm-1\x1b[31m",
+          name: "worker\u202E1",
+          slots_total: 4,
+          slots_in_use: 1,
+          workspace_path: "/ws\x1b[31m",
+          pool_id: "pool-w0\x1b[31m",
+          cli_version: "1.0.0\x1b[31m",
+        }],
+      });
+    }
+    throw new Error(`Unexpected endpoint: ${call.pathname}`);
+  });
+  const { state } = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const tool = state.tools.get("cosmos_list_environments");
+  const res = await tool.execute("env-list-w0", { includePoolDaemons: true }, undefined, undefined, makeTuiCtx());
+  assert.equal(res.isError, undefined);
+  assert.equal(res.details.untrusted, true);
+  assert.equal(res.details.untrustedContentLabel, UNTRUSTED_ENVIRONMENT_LABEL);
+  const pool = res.details.environments[0];
+  assert.equal(pool.daemons[0].vmId.includes("\x1b"), false);
+  assert.equal(pool.daemons[0].name.includes("\u202E"), false);
+  assert.equal(pool.daemons[0].workspacePath.includes("\x1b"), false);
+  assert.equal(pool.daemons[0].cliVersion.includes("\x1b"), false);
+  const poolErr = res.details.environments[1];
+  assert.equal(poolErr.daemonsError.includes(secretCanary), false);
 });

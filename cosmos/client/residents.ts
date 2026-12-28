@@ -150,6 +150,34 @@ function serializeResidentOverrides(overrides: CosmosResidentOverrides, endpoint
   return out;
 }
 
+/** Merges a resident overrides patch for approval/preview display, preserving base_image fields when both sides are base_image. */
+export function mergeResidentOverridesForDisplay(
+  currentOverrides: CosmosResidentOverrides | null | undefined,
+  patchOverrides: CosmosResidentOverridesPatch | null | undefined,
+): CosmosResidentOverridesPatch | null | undefined {
+  if (patchOverrides === undefined || patchOverrides === null || patchOverrides.environment === undefined) {
+    return patchOverrides;
+  }
+  const current = currentOverrides?.environment;
+  const patch = patchOverrides.environment;
+  if (patch === null || current?.type !== "base_image" || patch.type !== "base_image") {
+    return patchOverrides;
+  }
+  const trimmedPatchBaseImageId = patch.baseImageId?.trim();
+  const baseImageId = trimmedPatchBaseImageId ? trimmedPatchBaseImageId : current.baseImageId;
+  const cpuCores = patch.cpuCores !== undefined ? patch.cpuCores : current.cpuCores;
+  const memoryMib = patch.memoryMib !== undefined ? patch.memoryMib : current.memoryMib;
+  return {
+    ...patchOverrides,
+    environment: {
+      type: "base_image",
+      ...(baseImageId !== undefined ? { baseImageId } : {}),
+      ...(cpuCores !== undefined ? { cpuCores } : {}),
+      ...(memoryMib !== undefined ? { memoryMib } : {}),
+    },
+  };
+}
+
 function mergeResidentOverrides(
   rawOverrides: unknown,
   patch: CosmosResidentOverridesPatch,
@@ -177,10 +205,20 @@ function mergeResidentOverrides(
     delete out.daemon_pool_id;
   } else if (patch.environment !== undefined) {
     const entry = serializeEnvironmentOverride(patch.environment, endpoint);
-    delete out.vm_config;
-    delete out.daemon_vm_id;
-    delete out.daemon_pool_id;
-    out[entry.key] = entry.value;
+    if (entry.key === "vm_config" && isRecord(out.vm_config) && isRecord(entry.value)) {
+      const mergedVmConfig: JsonRecord = { ...out.vm_config, ...entry.value };
+      if (isRecord(out.vm_config.resources) && isRecord(entry.value.resources)) {
+        mergedVmConfig.resources = { ...out.vm_config.resources, ...entry.value.resources };
+      }
+      delete out.daemon_vm_id;
+      delete out.daemon_pool_id;
+      out.vm_config = mergedVmConfig;
+    } else {
+      delete out.vm_config;
+      delete out.daemon_vm_id;
+      delete out.daemon_pool_id;
+      out[entry.key] = entry.value;
+    }
   }
   return out;
 }

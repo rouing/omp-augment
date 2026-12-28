@@ -10,7 +10,9 @@ import {
   requirePositiveSafeInt,
   sanitizeForDisplay,
 } from "../client-core.ts";
+import { mergeResidentOverridesForDisplay } from "../client/residents.ts";
 import {
+  APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_RESIDENT_VERSION_LABEL,
   buildActionApprovalPrompt,
   buildExpertDisclosureFields,
@@ -779,7 +781,6 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
     async (params, signal, _ctx, _settings, client) => {
       const residentId = validateRequiredId(params.residentId, "residentId");
       const envelope = {
-        untrusted: true as const,
         untrustedContentLabel: UNTRUSTED_RESIDENT_VERSION_LABEL,
         residentId: neutralizeText(residentId),
       };
@@ -833,7 +834,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
   deps.registerMutatingTool(
     "cosmos_manage_expert",
     "Cosmos: Manage Expert",
-    "Create, patch, or restore an Augment Cosmos expert (requires interactive TUI one-shot approval). Environment variable values are forbidden; use /cosmos experts in the interactive TUI for secrets.",
+    `Create, patch, or restore an Augment Cosmos expert (requires interactive TUI one-shot approval). Environment variable values are forbidden; use /cosmos experts in the interactive TUI for secrets. ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union([Type.Literal("create"), Type.Literal("patch"), Type.Literal("restore")], {
@@ -1164,7 +1165,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
   deps.registerMutatingTool(
     "cosmos_manage_resident",
     "Cosmos: Manage Resident",
-    "Create, update, or restore an Augment Cosmos cloud resident (requires enableResidentLifecycleTools and interactive TUI one-shot approval).",
+    `Create, update, or restore an Augment Cosmos cloud resident (requires enableResidentLifecycleTools and interactive TUI one-shot approval). ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union([Type.Literal("create"), Type.Literal("update"), Type.Literal("restore")], {
@@ -1361,6 +1362,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           );
         }
 
+        const nextOverrides = mergeResidentOverridesForDisplay(current.config?.overrides, update.overrides);
         const fields = buildResidentDisclosureFields({
           mode: "update",
           residentId: current.residentId,
@@ -1374,7 +1376,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           currentExpertId: current.config?.expertId,
           runAsUserId: update.runAsUserId,
           currentRunAsUserId: current.config?.runAsUserId,
-          overrides: update.overrides,
+          overrides: nextOverrides,
           currentOverrides: current.config?.overrides,
           presence: update.presence,
           currentPresence: current.config?.presence,

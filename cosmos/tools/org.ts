@@ -3,6 +3,7 @@
 
 import { CosmosApiError, REDACTED_VALUE, isExplicitRejectionError } from "../client-core.ts";
 import {
+  APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_GROUP_LABEL,
   UNTRUSTED_PROJECT_LABEL,
   UNTRUSTED_SPACE_LABEL,
@@ -155,7 +156,6 @@ function validateGroupMemberInput(params: Record<string, unknown>, action: strin
 function buildSpaceItemPayload(space: CosmosSpace) {
   return budgetedItemPayload(
     {
-      untrusted: true as const,
       untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
     },
     "space",
@@ -199,7 +199,6 @@ function summarizeProject(project: CosmosProject, remainingChars: number) {
 function buildProjectDetailPayload(project: CosmosProject) {
   return budgetedListPayload(
     {
-      untrusted: true as const,
       untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
       projectId: cleanId(project.projectId) ?? "",
       name: cleanMetadata(project.name, MAX_ORG_NAME_CHARS) ?? "",
@@ -233,7 +232,6 @@ function summarizeGroup(group: CosmosGroup, remainingChars: number) {
 function buildGroupItemPayload(group: CosmosGroup) {
   return budgetedItemPayload(
     {
-      untrusted: true as const,
       untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
     },
     "group",
@@ -336,7 +334,6 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
       const res = await client.listProjects(signal);
       return budgetedListPayload(
         {
-          untrusted: true as const,
           untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
           totalCount: res.projects.length,
           truncated: false,
@@ -368,7 +365,6 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
         const res = await client.listGroupMembers(groupId, signal);
         return budgetedListPayload(
           {
-            untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
             groupId: cleanId(groupId) ?? "",
             truncated: res.truncated === true,
@@ -384,7 +380,6 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
       const res = await client.listGroups(signal);
       return budgetedListPayload(
         {
-          untrusted: true as const,
           untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
           ...(res.truncated === true ? {} : { totalCount: res.groups.length }),
           truncated: res.truncated === true,
@@ -399,7 +394,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
   registerMutatingTool(
     "cosmos_manage_org",
     "Cosmos: Manage Organization",
-    "Create or update Cosmos spaces, projects, project agents, groups, and group memberships (requires interactive TUI one-shot approval).",
+    `Create or update Cosmos spaces, projects, project agents, groups, and group memberships (requires interactive TUI one-shot approval). ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union([
@@ -664,7 +659,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
           }
           if (description !== undefined) {
             if (current !== undefined) {
-              fields.push({ label: "Current Description", value: current.description, kind: "payload" });
+              fields.push({ label: "Current Description", value: current.description, kind: "payload", existingValue: true });
             } else {
               fields.push({ label: "Current Description", value: "(unavailable)" });
             }

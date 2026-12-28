@@ -29,6 +29,7 @@ import {
   updateResident,
 } from "../../cosmos/client/residents.ts";
 import {
+  APPROVAL_PAYLOAD_CAP_NOTE,
   COSMOS_SOFT_DELETE_WARNING,
   MAX_TRANSCRIPT_TOTAL_CHARS,
   UNTRUSTED_EXPERT_LABEL,
@@ -4142,4 +4143,335 @@ test("C-5: createExpert with explicit empty builtinCapabilities: [] sends capabi
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.capability_source, 2);
   assert.deepEqual(calls[0].body.config.capability_names, []);
+});
+
+// ---------- Wave 0 Regression Tests (S2-3) ----------
+
+test("wave0 S2-3: base_image resident patch deep-merges vm_config/resources, preserves unknown fields, replaces/clears properly, and renders merged tool & UI approval prompts", async () => {
+  const currentRaw = makeRawResident({
+    resident_id: SYNTHETIC_IDS.resident,
+    resource_version: 1,
+    scope: 1,
+    config: {
+      name: "Merge Bot",
+      expert_id: SYNTHETIC_IDS.expert,
+      overrides: {
+        vm_config: {
+          base_image_id: "img-1",
+          future_vm_flag: "keep-me",
+          resources: {
+            cpu_cores: 2,
+            memory_mib: 8192,
+            future_resource_quota: 42,
+          },
+        },
+      },
+    },
+  });
+
+  // 1. Client-level deep merge on cpuCores-only patch preserves base_image_id, memory_mib, and unknown future fields.
+  const { calls, transport } = makeMockTransport((endpoint, body) => {
+    if (endpoint === "/cloud-residents/residents/get") return { resident: currentRaw };
+    if (endpoint === "/cloud-residents/residents/update") return { resident: { ...currentRaw, config: body.config, resource_version: 2 } };
+    return {};
+  });
+  await updateResident(transport, {
+    residentId: SYNTHETIC_IDS.resident,
+    expectedResourceVersion: 1,
+    overrides: { environment: { type: "base_image", cpuCores: 8 } },
+  });
+  const updateBody = calls.find((c) => c.endpoint === "/cloud-residents/residents/update").body;
+  assert.deepEqual(updateBody.config.overrides.vm_config, {
+    base_image_id: "img-1",
+    future_vm_flag: "keep-me",
+    resources: {
+      cpu_cores: 8,
+      memory_mib: 8192,
+      future_resource_quota: 42,
+    },
+  });
+
+  // 2. Switching override type (base_image -> pool, base_image -> daemon) and clearing (null) replace/clear properly.
+  await updateResident(transport, {
+    residentId: SYNTHETIC_IDS.resident,
+    expectedResourceVersion: 1,
+    overrides: { environment: { type: "pool", daemonPoolId: "pool-9" } },
+  });
+  const poolOverrides = calls.filter((c) => c.endpoint === "/cloud-residents/residents/update")[1].body.config.overrides;
+  assert.equal(poolOverrides.daemon_pool_id, "pool-9");
+  assert.equal("vm_config" in poolOverrides, false);
+
+  await updateResident(transport, {
+    residentId: SYNTHETIC_IDS.resident,
+    expectedResourceVersion: 1,
+    overrides: { environment: { type: "daemon", daemonVmId: "vm-9" } },
+  });
+  const daemonOverrides = calls.filter((c) => c.endpoint === "/cloud-residents/residents/update")[2].body.config.overrides;
+  assert.equal(daemonOverrides.daemon_vm_id, "vm-9");
+  assert.equal("vm_config" in daemonOverrides, false);
+
+  await updateResident(transport, {
+    residentId: SYNTHETIC_IDS.resident,
+    expectedResourceVersion: 1,
+    overrides: { environment: null },
+  });
+  const clearedOverrides = calls.filter((c) => c.endpoint === "/cloud-residents/residents/update")[3].body.config.overrides ?? {};
+  assert.equal("vm_config" in clearedOverrides, false);
+  assert.equal("daemon_pool_id" in clearedOverrides, false);
+  assert.equal("daemon_vm_id" in clearedOverrides, false);
+
+  // 3. Tool approval prompt renders merged "after" override: base_image(id="img-1", cpu=8, mem=8192).
+  const currentParsed = makeParsedResident({
+    residentId: SYNTHETIC_IDS.resident,
+    resourceVersion: 1,
+    config: {
+      name: "Merge Bot",
+      expertId: SYNTHETIC_IDS.expert,
+      overrides: {
+        environment: { type: "base_image", baseImageId: "img-1", cpuCores: 2, memoryMib: 8192 },
+      },
+    },
+  });
+  const toolPrompts = [];
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
+    clientFactory: async () => ({
+      getResident: async () => currentParsed,
+      updateResident: async () => currentParsed,
+    }),
+  });
+  const toolCtx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        toolPrompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+  const toolRes = await mock.state.tools.get("cosmos_manage_resident").execute(
+    "w0-res-merge",
+    { action: "update", residentId: SYNTHETIC_IDS.resident, expectedResourceVersion: 1, overrides: { environment: { type: "base_image", cpuCores: 8 } } },
+    undefined,
+    undefined,
+    toolCtx,
+  );
+  assert.equal(toolRes.isError, undefined);
+  assert.ok(
+    toolPrompts[0].full.includes('base_image(id="img-1", cpu=8, mem=8192)'),
+    `tool prompt missing merged override: ${toolPrompts[0].full}`,
+  );
+  assert.equal(toolPrompts[0].full.includes("id=default"), false);
+  assert.equal(toolPrompts[0].full.includes("mem=default"), false);
+
+  // 4. UI runEditResidentFlow approval prompt renders merged "after" override too.
+  const ownerRef = { current: null };
+  const epochRef = { current: 1 };
+  const uiPrompts = [];
+  const uiClient = {
+    getResident: async () => currentParsed,
+    updateResident: async () => currentParsed,
+    listSpaces: async () => ({ spaces: [] }),
+    listExperts: async () => ({ experts: [] }),
+  };
+  const deps = makeFlowDeps({
+    client: uiClient,
+    ownerRef,
+    epochRef,
+    settings: makeSettings({ enableResidentLifecycleTools: true }),
+  });
+  const selects = [
+    "Overrides",
+    "Environment Override",
+    "Cloud VM (base_image)",
+    "Done (keep staged overrides)",
+    "Apply changes (1)",
+  ];
+  const inputs = ["", "8", ""];
+  const uiCtx = makeTuiCtx({
+    ui: {
+      select: async () => selects.shift(),
+      input: async () => inputs.shift(),
+      approve: async (prompt) => {
+        uiPrompts.push(prompt);
+        return "once";
+      },
+      notify: () => {},
+    },
+  });
+  ownerRef.current = uiCtx;
+  await runEditResidentFlow(SYNTHETIC_IDS.resident, uiCtx, deps);
+  assert.ok(uiPrompts.length >= 1, "expected UI approval prompt");
+  assert.ok(
+    uiPrompts[0].full.includes('base_image(id="img-1", cpu=8, mem=8192)'),
+    `UI prompt missing merged override: ${uiPrompts[0].full}`,
+  );
+  assert.equal(uiPrompts[0].full.includes("id=default"), false);
+  assert.equal(uiPrompts[0].full.includes("mem=default"), false);
+});
+
+test("wave0 A-8/A-12/A-13: mixed vm_config + stale daemon_vm_id agrees across wire and prompts; base_image UI labels & preview are accurate; tool descriptions include cap note", async () => {
+  // A-8: Mixed vm_config + stale daemon_vm_id follows vm_config-first precedence and strips stale daemon_vm_id.
+  const mixedRaw = makeRawResident({
+    resident_id: SYNTHETIC_IDS.resident,
+    resource_version: 1,
+    scope: 1,
+    config: {
+      name: "Mixed Bot",
+      expert_id: SYNTHETIC_IDS.expert,
+      overrides: {
+        vm_config: {
+          base_image_id: "img-mix",
+          future_vm_flag: "keep-vm",
+          resources: {
+            cpu_cores: 2,
+            memory_mib: 8192,
+            future_resource_quota: 7,
+          },
+        },
+        daemon_vm_id: "stale-vm-99",
+      },
+    },
+  });
+  const mixedParsed = parseResident(mixedRaw, "/cloud-residents/residents/get");
+  assert.deepEqual(mixedParsed.config?.overrides?.environment, {
+    type: "base_image",
+    baseImageId: "img-mix",
+    cpuCores: 2,
+    memoryMib: 8192,
+  });
+
+  const { calls, transport } = makeMockTransport((endpoint, body) => {
+    if (endpoint === "/cloud-residents/residents/get") return { resident: mixedRaw };
+    if (endpoint === "/cloud-residents/residents/update") return { resident: { ...mixedRaw, config: body.config, resource_version: 2 } };
+    return {};
+  });
+  await updateResident(transport, {
+    residentId: SYNTHETIC_IDS.resident,
+    expectedResourceVersion: 1,
+    overrides: { environment: { type: "base_image", cpuCores: 8 } },
+  });
+  const wireOverrides = calls.find((c) => c.endpoint === "/cloud-residents/residents/update").body.config.overrides;
+  assert.equal("daemon_vm_id" in wireOverrides, false);
+  assert.deepEqual(wireOverrides.vm_config, {
+    base_image_id: "img-mix",
+    future_vm_flag: "keep-vm",
+    resources: {
+      cpu_cores: 8,
+      memory_mib: 8192,
+      future_resource_quota: 7,
+    },
+  });
+
+  // A-8 + A-13: Tool approval prompt matches wire payload and tool descriptions mention APPROVAL_PAYLOAD_CAP_NOTE.
+  const toolPrompts = [];
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
+    clientFactory: async () => ({
+      getResident: async () => mixedParsed,
+      updateResident: async () => mixedParsed,
+    }),
+  });
+  assert.ok(
+    mock.state.tools.get("cosmos_manage_expert").description.includes(APPROVAL_PAYLOAD_CAP_NOTE),
+    "cosmos_manage_expert description must include APPROVAL_PAYLOAD_CAP_NOTE",
+  );
+  assert.ok(
+    mock.state.tools.get("cosmos_manage_resident").description.includes(APPROVAL_PAYLOAD_CAP_NOTE),
+    "cosmos_manage_resident description must include APPROVAL_PAYLOAD_CAP_NOTE",
+  );
+  const toolCtx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        toolPrompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+  const toolRes = await mock.state.tools.get("cosmos_manage_resident").execute(
+    "w0-a8-mixed",
+    { action: "update", residentId: SYNTHETIC_IDS.resident, expectedResourceVersion: 1, overrides: { environment: { type: "base_image", cpuCores: 8 } } },
+    undefined,
+    undefined,
+    toolCtx,
+  );
+  assert.equal(toolRes.isError, undefined);
+  assert.ok(
+    toolPrompts[0].full.includes('base_image(id="img-mix", cpu=8, mem=8192)'),
+    `tool prompt mismatch for mixed record: ${toolPrompts[0].full}`,
+  );
+
+  // A-12: UI prompt labels for base_image state "empty keeps current" & "Clear environment override";
+  // describeOverridesPreview (and picker description) renders merged override without "(default)".
+  const ownerRef = { current: null };
+  const epochRef = { current: 1 };
+  const uiPrompts = [];
+  const inputLabels = [];
+  const selectSnapshots = [];
+  const uiClient = {
+    getResident: async () => mixedParsed,
+    updateResident: async () => mixedParsed,
+    listSpaces: async () => ({ spaces: [] }),
+    listExperts: async () => ({ experts: [] }),
+  };
+  const deps = makeFlowDeps({
+    client: uiClient,
+    ownerRef,
+    epochRef,
+    settings: makeSettings({ enableResidentLifecycleTools: true }),
+  });
+  const selects = [
+    "Overrides",
+    "Environment Override",
+    "Cloud VM (base_image)",
+    "Done (keep staged overrides)",
+    "Apply changes (1)",
+  ];
+  const inputs = ["", "8", ""];
+  const uiCtx = makeTuiCtx({
+    ui: {
+      select: async (title, options) => {
+        selectSnapshots.push({ title, options });
+        return selects.shift();
+      },
+      input: async (label) => {
+        inputLabels.push(label);
+        return inputs.shift();
+      },
+      approve: async (prompt) => {
+        uiPrompts.push(prompt);
+        return "once";
+      },
+      notify: () => {},
+    },
+  });
+  ownerRef.current = uiCtx;
+  await runEditResidentFlow(SYNTHETIC_IDS.resident, uiCtx, deps);
+
+  assert.equal(inputLabels.length, 3);
+  for (const label of inputLabels) {
+    assert.match(label, /empty keeps current/i, `expected "empty keeps current" in label: ${label}`);
+    assert.match(label, /Clear environment override/i, `expected reset hint in label: ${label}`);
+  }
+
+  const editMenuWithStaged = selectSnapshots.filter((s) => String(s.title).startsWith("Edit Resident:")).at(-1);
+  assert.ok(editMenuWithStaged, "expected Edit Resident menu snapshot after staging override");
+  const serializedEditOptions = editMenuWithStaged.options.map((o) => (typeof o === "string" ? o : `${o.label ?? ""} ${o.description ?? ""}`)).join("\n");
+  assert.ok(
+    serializedEditOptions.includes("base_image:img-mix 8vCPU 8192MiB *"),
+    `expected merged preview in Edit Resident menu, got:\n${serializedEditOptions}`,
+  );
+  assert.equal(serializedEditOptions.includes("(default)"), false);
+
+  const overridesMenuWithStaged = selectSnapshots.filter((s) => s.title === "Resident Overrides").at(-1);
+  assert.ok(overridesMenuWithStaged, "expected Resident Overrides menu snapshot after staging override");
+  const serializedOverridesOptions = overridesMenuWithStaged.options.map((o) => (typeof o === "string" ? o : `${o.label ?? ""} ${o.description ?? ""}`)).join("\n");
+  assert.ok(
+    serializedOverridesOptions.includes("base_image:img-mix 8vCPU 8192MiB *"),
+    `expected merged preview in Resident Overrides menu, got:\n${serializedOverridesOptions}`,
+  );
+  assert.equal(serializedOverridesOptions.includes("(default)"), false);
+
+  assert.ok(uiPrompts[0].full.includes('base_image(id="img-mix", cpu=8, mem=8192)'));
 });

@@ -1711,7 +1711,7 @@ export async function runEditWorkflowFlow(
         fields.push({ label: "Per-Minute Agent Limit", value: `${currentLimit} -> ${newLimit}` });
       }
       if (nextInitialInstructions !== undefined) {
-        fields.push({ label: "Current Initial Instructions", value: workflow.initialInstructions ?? "", kind: "payload" });
+        fields.push({ label: "Current Initial Instructions", value: workflow.initialInstructions ?? "", kind: "payload", existingValue: true });
         fields.push({ label: "New Initial Instructions", value: nextInitialInstructions, kind: "payload" });
       }
       return buildActionApprovalPrompt("Update Cosmos Workflow", fields);
@@ -2272,7 +2272,7 @@ export async function runUpdateWebhookFlow(
         { label: "Changed Fields", value: "", kind: "json", json: changedFields },
       ];
       if (nextDescription !== undefined) {
-        fields.push({ label: "Current Description", value: webhook.description ?? "", kind: "payload" });
+        fields.push({ label: "Current Description", value: webhook.description ?? "", kind: "payload", existingValue: true });
         fields.push({ label: "New Description", value: nextDescription, kind: "payload" });
       }
       if (nextCapturedHeaders !== undefined) {
@@ -2336,7 +2336,7 @@ export async function runDeleteWebhookFlow(
         { label: "Warning", value: `${DESTRUCTIVE_HEADER}: permanently deletes the Cosmos webhook.` },
         { label: "Webhook ID", value: validId, exact: true },
         { label: "Type", value: webhook.type, exact: true },
-        { label: "Description", value: webhook.description || "(none)", kind: "payload" },
+        { label: "Description", value: webhook.description || "(none)", kind: "payload", existingValue: true },
         { label: "URL", value: webhook.url || "(none)", exact: true },
       ],
       { header: DESTRUCTIVE_HEADER },

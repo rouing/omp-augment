@@ -16,6 +16,10 @@ import {
   validateVfsScope,
 } from "../client/vfs-kb.ts";
 import {
+  APPROVAL_PAYLOAD_CAP_NOTE,
+  UNTRUSTED_KB_PREVIEW_HEADER,
+  UNTRUSTED_VFS_COMMENTS_HEADER,
+  UNTRUSTED_VFS_TEXT_HEADER,
   buildActionApprovalPrompt,
   cleanOneLine,
   formatUntrustedKbPreview,
@@ -25,11 +29,21 @@ import {
 } from "../format.ts";
 import {
   SINGLE_LINE_SCHEMA_PATTERN,
+  VFS_PATH_ALTERED_NOTE,
+  boundedUrl,
+  budgetedFramedPayload,
+  budgetedListPayload,
+  cleanAckField,
+  cleanId,
+  cleanMetadata,
+  cleanNextPageTokenField,
+  cleanVfsPathField,
   formatErrorMessage,
   makeErrorResult,
   makeJsonResult,
   readOptionalBoolean,
   readOptionalString,
+  renderWithinBudget,
   validateOptionalId,
   validateRequiredId,
   type CosmosToolsApiLike,
@@ -53,12 +67,6 @@ import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const UPLOAD_VISIBILITY_DISCLOSURE =
   "Anyone with the link may be able to open these files. Tenant-only links are not supported.";
-
-function formatCommentAckField(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const cleaned = cleanOneLine(value, "", 120);
-  return cleaned.length > 0 ? cleaned : undefined;
-}
 
 function parseVfsBaseSeq(raw: unknown, defaultValue: number): number {
   if (raw === undefined) return defaultValue;
@@ -182,7 +190,18 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           throw new Error("Cosmos client does not support resolveVfsFileIdentity.");
         }
         const fileId = validateRequiredId(params.fileId, "fileId");
-        return client.resolveVfsFileIdentity({ fileId, signal });
+        const res = await client.resolveVfsFileIdentity({ fileId, signal });
+        const currentPath = cleanVfsPathField(res.currentPath);
+        return budgetedFramedPayload(() => ({
+          untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
+          filesystemId: cleanId(res.filesystemId) ?? "",
+          spaceId: cleanId(res.spaceId) ?? "",
+          ownerUserId: cleanId(res.ownerUserId) ?? "",
+          currentPath: currentPath.path,
+          ...(currentPath.pathAltered ? { pathAltered: true as const, note: VFS_PATH_ALTERED_NOTE } : {}),
+          deleted: res.deleted,
+          callerUserId: cleanId(res.callerUserId) ?? "",
+        }));
       }
 
       if (action === "read") {
@@ -207,24 +226,36 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
                 paths: [target.path ?? ""],
                 signal,
               });
-        return {
-          files: res.files.map((file) => {
-            const formatted = formatUntrustedVfsText(file.content, {
-              path: file.path,
-              fileId: file.fileId,
-              seq: file.seq,
-              size: file.size,
-              maxChars: MAX_VFS_LLM_READ_CHARS,
-            });
-            return {
-              path: file.path,
-              seq: file.seq,
-              contentText: formatted.text,
-              truncated: formatted.truncated,
-              binary: formatted.binary,
-            };
-          }),
-        };
+        const anyPathAltered = res.files.some((file) => cleanVfsPathField(file.path).pathAltered === true);
+        return budgetedListPayload(
+          {
+            untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
+            ...(anyPathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+          },
+          "files",
+          res.files,
+          (file, remaining) =>
+            renderWithinBudget(MAX_VFS_LLM_READ_CHARS, remaining, (budget) => {
+              const pathInfo = cleanVfsPathField(file.path);
+              const fileId = cleanId(file.fileId);
+              const formatted = formatUntrustedVfsText(file.content, {
+                path: pathInfo.path,
+                fileId,
+                seq: file.seq,
+                size: file.size,
+                maxChars: budget,
+              });
+              return {
+                path: pathInfo.path,
+                ...(pathInfo.pathAltered ? { pathAltered: true as const } : {}),
+                ...(fileId !== undefined ? { fileId } : {}),
+                seq: file.seq,
+                contentText: formatted.text,
+                truncated: formatted.truncated,
+                binary: formatted.binary,
+              };
+            }),
+        );
       }
 
       if (action === "comments") {
@@ -245,11 +276,13 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           pageToken,
           signal,
         });
-        return {
+        const pageTokenField = cleanNextPageTokenField(res.nextPageToken);
+        return budgetedFramedPayload((budget) => ({
+          untrustedContentLabel: UNTRUSTED_VFS_COMMENTS_HEADER,
           count: res.events.length,
-          commentsText: formatUntrustedVfsComments(res.events, MAX_VFS_LLM_READ_CHARS),
-          ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}),
-        };
+          commentsText: formatUntrustedVfsComments(res.events, Math.min(MAX_VFS_LLM_READ_CHARS, budget)),
+          ...pageTokenField,
+        }));
       }
 
       const rawFilesystemId = validateRequiredId(params.filesystemId, "filesystemId");
@@ -267,7 +300,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           if (!client.listVfsVersionedFiles) {
             throw new Error("Cosmos client does not support listVfsVersionedFiles.");
           }
-          return client.listVfsVersionedFiles({
+          const res = await client.listVfsVersionedFiles({
             filesystemId: scope.filesystemId,
             spaceId: scope.spaceId,
             includeDeleted,
@@ -275,6 +308,25 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
             pathPrefix,
             signal,
           });
+          const anyPathAltered = res.files.some((file) => cleanVfsPathField(file.path).pathAltered === true);
+          return budgetedListPayload(
+            {
+              untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
+              ...cleanNextPageTokenField(res.nextPageToken),
+              ...(anyPathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+            },
+            "files",
+            res.files,
+            (file) => {
+              const pathInfo = cleanVfsPathField(file.path);
+              return {
+                ...pathInfo,
+                versionCount: file.versionCount,
+                latestTimestamp: cleanMetadata(file.latestTimestamp) ?? "",
+                ...(file.deleted !== undefined ? { deleted: file.deleted } : {}),
+              };
+            },
+          );
         }
 
         if (!client.fetchVfsChanges) {
@@ -284,13 +336,33 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         if (typeof afterSeq !== "number" || !Number.isSafeInteger(afterSeq) || afterSeq < 0) {
           throw new Error("Invalid afterSeq: expected a non-negative safe integer.");
         }
-        return client.fetchVfsChanges({
+        const res = await client.fetchVfsChanges({
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           afterSeq,
           pathPrefix,
           signal,
         });
+        const anyPathAltered = res.changes.some((change) => cleanVfsPathField(change.path).pathAltered === true);
+        return budgetedListPayload(
+          {
+            untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
+            latestSeq: res.latestSeq,
+            ...(anyPathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+          },
+          "changes",
+          res.changes,
+          (change) => {
+            const pathInfo = cleanVfsPathField(change.path);
+            return {
+              ...pathInfo,
+              seq: change.seq,
+              size: change.size,
+              ...(change.mtime !== undefined ? { mtime: cleanMetadata(change.mtime) } : {}),
+              ...(change.deleted !== undefined ? { deleted: change.deleted } : {}),
+            };
+          },
+        );
       }
 
       if (action === "list_versions") {
@@ -300,14 +372,35 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         const rawPath = readOptionalString(params, "path");
         if (rawPath === undefined) throw new Error("Invalid path: required for list_versions.");
         const validPath = validateVfsPath(rawPath);
+        const pathInfo = cleanVfsPathField(validPath);
         const pageToken = validateOptionalId(params.pageToken, "pageToken");
-        return client.listVfsFileVersions({
+        const res = await client.listVfsFileVersions({
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           path: validPath,
           pageToken,
           signal,
         });
+        return budgetedListPayload(
+          {
+            untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
+            ...pathInfo,
+            ...(pathInfo.pathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+            ...cleanNextPageTokenField(res.nextPageToken),
+          },
+          "versions",
+          res.versions,
+          (version) => ({
+            timestamp: cleanMetadata(version.timestamp) ?? "",
+            seq: version.seq,
+            size: version.size,
+            ...(version.deleted !== undefined ? { deleted: version.deleted } : {}),
+            ...(version.modifiedBy !== undefined ? { modifiedBy: cleanMetadata(version.modifiedBy) } : {}),
+            ...(version.modifiedByUserId !== undefined ? { modifiedByUserId: cleanId(version.modifiedByUserId) } : {}),
+            ...(version.modifiedByUserName !== undefined ? { modifiedByUserName: cleanMetadata(version.modifiedByUserName) } : {}),
+            ...(version.agentId !== undefined ? { agentId: cleanId(version.agentId) } : {}),
+          }),
+        );
       }
 
       if (action === "read_version") {
@@ -333,22 +426,28 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           seq,
           signal,
         });
-        const formatted = formatUntrustedVfsText(res.content, {
-          path: validPath,
-          seq: res.seq,
-          size: res.size,
-          modifiedBy: res.modifiedBy,
-          maxChars: MAX_VFS_LLM_READ_CHARS,
+        const pathInfo = cleanVfsPathField(validPath);
+        const modifiedBy = cleanMetadata(res.modifiedBy);
+        return budgetedFramedPayload((budget) => {
+          const formatted = formatUntrustedVfsText(res.content, {
+            path: pathInfo.path,
+            seq: res.seq,
+            size: res.size,
+            modifiedBy,
+            maxChars: Math.min(MAX_VFS_LLM_READ_CHARS, budget),
+          });
+          return {
+            untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
+            ...pathInfo,
+            ...(pathInfo.pathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+            seq: res.seq,
+            size: res.size,
+            ...(modifiedBy !== undefined ? { modifiedBy } : {}),
+            contentText: formatted.text,
+            truncated: formatted.truncated,
+            binary: formatted.binary,
+          };
         });
-        return {
-          path: validPath,
-          seq: res.seq,
-          size: res.size,
-          modifiedBy: res.modifiedBy,
-          contentText: formatted.text,
-          truncated: formatted.truncated,
-          binary: formatted.binary,
-        };
       }
 
       throw new Error(
@@ -360,7 +459,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
   deps.registerMutatingTool(
     "cosmos_vfs_write",
     "Cosmos: VFS Write",
-    "Write text to a Cosmos VFS file, ensure a stable file identity, or append a non-delete comment event (requires interactive TUI one-shot approval). Use cosmos_delete_resource for vfs_file or vfs_comment deletions.",
+    `Write text to a Cosmos VFS file, ensure a stable file identity, or append a non-delete comment event (requires interactive TUI one-shot approval). ${APPROVAL_PAYLOAD_CAP_NOTE} Use cosmos_delete_resource for vfs_file or vfs_comment deletions.`,
     Type.Object(
       {
         action: Type.Union(
@@ -416,7 +515,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
             { label: "Base Seq", value: String(baseSeq) },
             { label: "Size", value: `${bytes.byteLength} bytes` },
             { label: "SHA-256", value: sha256Hex, exact: true },
-            { label: "Preview", value: cleanOneLine(params.content, "(empty)", 200) },
+            { label: "Content", value: params.content, kind: "payload" },
           ]),
           commit: async (_freshSettings, pollSignal) => {
             try {
@@ -429,7 +528,19 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
                 modifiedBy: "user",
                 signal: pollSignal,
               });
-              return makeJsonResult({ action, scope: scopeLabel, path: validPath, ...res });
+              const pathInfo = cleanVfsPathField(validPath);
+              return makeJsonResult(
+                budgetedFramedPayload(() => ({
+                  action,
+                  scope: cleanMetadata(scopeLabel) ?? "",
+                  ...pathInfo,
+                  ...(pathInfo.pathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+                  ...cleanAckField("fileId", res.fileId ?? ""),
+                  seq: res.seq,
+                  size: res.size,
+                  ...cleanAckField("sha256Hex", res.sha256Hex ?? ""),
+                })),
+              );
             } catch (err) {
               return makeErrorResult(
                 `Cosmos VFS write failed or did not return a confirmed response. Details: ${formatErrorMessage(err)}`,
@@ -465,7 +576,23 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
                 path: validPath,
                 signal: pollSignal,
               });
-              return makeJsonResult({ action, scope: scopeLabel, path: validPath, identity });
+              const pathInfo = cleanVfsPathField(validPath);
+              const currentPathInfo = cleanVfsPathField(identity.currentPath);
+              return makeJsonResult(
+                budgetedFramedPayload(() => ({
+                  action,
+                  scope: cleanMetadata(scopeLabel) ?? "",
+                  ...pathInfo,
+                  ...(pathInfo.pathAltered || currentPathInfo.pathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+                  identity: {
+                    ...cleanAckField("fileId", identity.fileId ?? ""),
+                    ...cleanAckField("currentPath", identity.currentPath),
+                    ...(currentPathInfo.pathAltered ? { pathAltered: true as const } : {}),
+                    ...(identity.webAppBaseUrl !== undefined ? { webAppBaseUrl: boundedUrl(identity.webAppBaseUrl) } : {}),
+                    ...cleanAckField("appPathPrefix", identity.appPathPrefix),
+                  },
+                })),
+              );
             } catch (err) {
               return makeErrorResult(`Cosmos ensure_identity failed. Details: ${formatErrorMessage(err)}`);
             }
@@ -564,11 +691,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         }
         if (anchor) fields.push({ label: "Anchor", value: JSON.stringify(anchor), exact: true });
         if (body !== undefined) {
-          fields.push({
-            label: "Body Length",
-            value: `${body.length} chars (${Buffer.byteLength(body, "utf8")} bytes)`,
-          });
-          fields.push({ label: "Body Preview", value: cleanOneLine(body, "(empty)", 200) });
+          fields.push({ label: "Body", value: body, kind: "payload" });
         }
 
         return {
@@ -582,17 +705,21 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
                 event,
                 signal: pollSignal,
               });
-              const ack: Record<string, string> = {
-                action: cleanOneLine(action, "", 120),
-                scope: cleanOneLine(target.scopeLabel, "", 120),
-              };
-              const eventId = formatCommentAckField(res.event.eventId);
-              const resCommentId = formatCommentAckField(res.event.commentId);
-              const createdAt = formatCommentAckField(res.event.createdAt);
-              if (eventId !== undefined) ack.eventId = eventId;
-              if (resCommentId !== undefined) ack.commentId = resCommentId;
-              if (createdAt !== undefined) ack.createdAt = createdAt;
-              return makeJsonResult(ack);
+              return makeJsonResult(
+                budgetedFramedPayload(() => ({
+                  action: cleanOneLine(action, "", 120),
+                  scope: cleanOneLine(target.scopeLabel, "", 120),
+                  ...(res.event.eventId && (cleanId(res.event.eventId) ?? "").length > 0
+                    ? cleanAckField("eventId", res.event.eventId)
+                    : {}),
+                  ...(res.event.commentId && (cleanId(res.event.commentId) ?? "").length > 0
+                    ? cleanAckField("commentId", res.event.commentId)
+                    : {}),
+                  ...(res.event.createdAt && (cleanId(res.event.createdAt) ?? "").length > 0
+                    ? cleanAckField("createdAt", res.event.createdAt)
+                    : {}),
+                })),
+              );
             } catch (err) {
               return makeErrorResult(
                 `Cosmos append_comment did not return a confirmed response. Details: ${formatErrorMessage(err)}`,
@@ -624,21 +751,28 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         if (!client.getKbManifest) {
           throw new Error("Cosmos client does not support getKbManifest.");
         }
-        return client.getKbManifest({ signal });
+        const manifest = await client.getKbManifest({ signal });
+        return budgetedFramedPayload(() => ({
+          untrustedContentLabel: UNTRUSTED_KB_PREVIEW_HEADER,
+          version: cleanMetadata(manifest.version) ?? "",
+          sha256: cleanId(manifest.sha256) ?? "",
+        }));
       }
       if (params.action === "preview_sync") {
         if (!client.fetchKbSyncSnapshot) {
           throw new Error("Cosmos client does not support fetchKbSyncSnapshot.");
         }
         const snapshot = await client.fetchKbSyncSnapshot({ signal });
-        return {
-          version: snapshot.version,
+        const version = cleanMetadata(snapshot.version) ?? "";
+        return budgetedFramedPayload((budget) => ({
+          untrustedContentLabel: UNTRUSTED_KB_PREVIEW_HEADER,
+          version,
           nonDeletedCount: snapshot.nonDeletedCount,
           deletedCount: snapshot.files.length - snapshot.nonDeletedCount,
           totalFiles: snapshot.files.length,
           totalBytes: snapshot.totalBytes,
-          preview: formatUntrustedKbPreview(snapshot, MAX_VFS_LLM_READ_CHARS),
-        };
+          preview: formatUntrustedKbPreview(snapshot, Math.min(MAX_VFS_LLM_READ_CHARS, budget)),
+        }));
       }
       throw new Error('Invalid action: expected "manifest" or "preview_sync".');
     },
@@ -702,7 +836,15 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
             if (!res.published) {
               return makeErrorResult(res.reason);
             }
-            return makeJsonResult(res);
+            return makeJsonResult(
+              budgetedFramedPayload(() => ({
+                published: true,
+                ...cleanAckField("version", res.version ?? ""),
+                targetDir: cleanMetadata(res.targetDir) ?? "",
+                filesWritten: res.filesWritten,
+                localFilesRemoved: res.localFilesRemoved,
+              })),
+            );
           } catch (err) {
             return makeErrorResult(`Cosmos KB sync failed. Details: ${formatErrorMessage(err)}`);
           }
@@ -774,15 +916,28 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
                 label: agentId ? `agent:${agentId}` : undefined,
                 signal: pollSignal,
               });
-              return makeJsonResult({
-                target,
-                relativePath: file.relativePath,
-                sizeBytes: file.sizeBytes,
-                mediaType: file.mediaType,
-                sha256Hex: file.sha256Hex,
-                artifact,
-                ...(agentId ? { agentId } : {}),
-              });
+              return makeJsonResult(
+                budgetedFramedPayload(() => ({
+                  target,
+                  relativePath: cleanMetadata(file.relativePath) ?? "",
+                  sizeBytes: file.sizeBytes,
+                  mediaType: cleanMetadata(file.mediaType) ?? "",
+                  ...cleanAckField("sha256Hex", file.sha256Hex ?? ""),
+                  artifact: {
+                    ...cleanAckField("hostedArtifactId", artifact.hostedArtifactId ?? ""),
+                    visibility: artifact.visibility,
+                    mediaType: cleanMetadata(artifact.mediaType) ?? "",
+                    sizeBytes: artifact.sizeBytes,
+                    ...cleanAckField("sha256Hex", artifact.sha256Hex ?? ""),
+                    ...(artifact.label !== undefined ? { label: cleanMetadata(artifact.label) } : {}),
+                    ...cleanAckField("ownerUserId", artifact.ownerUserId),
+                    canonicalUrl: boundedUrl(artifact.canonicalUrl),
+                    ...(artifact.createdAt !== undefined ? { createdAt: cleanMetadata(artifact.createdAt) } : {}),
+                    ...(artifact.expiresAt !== undefined ? { expiresAt: cleanMetadata(artifact.expiresAt) } : {}),
+                  },
+                  ...(agentId ? cleanAckField("agentId", agentId) : {}),
+                })),
+              );
             } catch (err) {
               return makeErrorResult(`Cosmos hosted artifact upload failed. Details: ${formatErrorMessage(err)}`);
             }
@@ -827,15 +982,22 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
               modifiedBy: "user",
               signal: pollSignal,
             });
-            return makeJsonResult({
-              target,
-              relativePath: file.relativePath,
-              sizeBytes: file.sizeBytes,
-              mediaType: file.mediaType,
-              scope: scopeLabel,
-              vfsPath,
-              ...uploaded,
-            });
+            const pathInfo = cleanVfsPathField(vfsPath);
+            return makeJsonResult(
+              budgetedFramedPayload(() => ({
+                target,
+                relativePath: cleanMetadata(file.relativePath) ?? "",
+                sizeBytes: file.sizeBytes,
+                mediaType: cleanMetadata(file.mediaType) ?? "",
+                scope: cleanMetadata(scopeLabel) ?? "",
+                vfsPath: pathInfo.path,
+                ...(pathInfo.pathAltered ? { pathAltered: true as const, note: VFS_PATH_ALTERED_NOTE } : {}),
+                ...cleanAckField("fileId", uploaded.fileId ?? ""),
+                seq: uploaded.seq,
+                size: uploaded.size,
+                ...cleanAckField("sha256Hex", uploaded.sha256Hex ?? ""),
+              })),
+            );
           } catch (err) {
             return makeErrorResult(`Cosmos VFS upload failed. Details: ${formatErrorMessage(err)}`);
           }

@@ -674,7 +674,7 @@ export async function browseGroups(
       ...(nextName !== undefined ? [{ label: "Current Name", value: group.name, exact: true }, { label: "New Name", value: nextName, exact: true }] : []),
       ...(nextDescription !== undefined
         ? [
-            { label: "Current Description", value: group.description, kind: "payload" as const },
+            { label: "Current Description", value: group.description, kind: "payload" as const, existingValue: true },
             { label: "New Description", value: nextDescription, kind: "payload" as const },
           ]
         : []),
@@ -703,7 +703,7 @@ export async function browseGroups(
       prompt: buildActionApprovalPrompt("Delete Cosmos group", [
         { label: "Group ID", value: group.groupId, exact: true },
         { label: "Group Name", value: group.name, exact: true },
-        ...(group.description.length > 0 ? [{ label: "Description", value: group.description, kind: "payload" as const }] : []),
+        ...(group.description.length > 0 ? [{ label: "Description", value: group.description, kind: "payload" as const, existingValue: true }] : []),
       ], { header: DESTRUCTIVE_GROUP_HEADER }),
       execute: () => deleteGroup.call(client, group.groupId, opSignal),
     });

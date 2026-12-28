@@ -80,6 +80,7 @@ export const SUPPRESS_ERROR_BODY_PREFIXES = [
   "/cloud-triggers/workflows/",
   "/cloud-agents/vfs/",
   "/cloud-agents/kb/",
+  "/cloud-agents/skills/",
   "/cloud-agents/agents/refresh-git-credentials",
 ] as const;
 

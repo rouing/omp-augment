@@ -9,6 +9,7 @@ import {
   sanitizeForDisplay,
   validateTagRecord,
 } from "../client-core.ts";
+import { mergeResidentOverridesForDisplay } from "../client/residents.ts";
 import {
   COSMOS_SOFT_DELETE_WARNING,
   buildActionApprovalPrompt,
@@ -375,6 +376,7 @@ async function editVmConfigSubmenu(
 
 async function promptResidentEnvironmentOverride(
   ctx: CosmosCommandContextLike,
+  currentEnv: CosmosResidentEnvironmentOverride | undefined,
   opSignal: AbortSignal,
 ): Promise<CosmosResidentEnvironmentOverride | "clear" | undefined> {
   const mode = await pickFromList<"base_image" | "daemon" | "pool" | "clear">(
@@ -413,11 +415,21 @@ async function promptResidentEnvironmentOverride(
     }
   }
 
-  const rawBase = await ctx.ui.input("Base Image ID (optional — empty for default)", "", { signal: opSignal });
+  const keepCurrent = currentEnv?.type === "base_image";
+  const baseLabel = keepCurrent
+    ? 'Base Image ID (empty keeps current; use "Clear environment override" to reset)'
+    : "Base Image ID (optional — empty for default)";
+  const cpuLabel = keepCurrent
+    ? 'CPU Cores (positive int — empty keeps current; use "Clear environment override" to reset)'
+    : "CPU Cores (optional positive int)";
+  const memLabel = keepCurrent
+    ? 'Memory MiB (positive int — empty keeps current; use "Clear environment override" to reset)'
+    : "Memory MiB (optional positive int)";
+  const rawBase = await ctx.ui.input(baseLabel, "", { signal: opSignal });
   if (rawBase === undefined || opSignal.aborted) return undefined;
-  const rawCpu = await ctx.ui.input("CPU Cores (optional positive int)", "", { signal: opSignal });
+  const rawCpu = await ctx.ui.input(cpuLabel, "", { signal: opSignal });
   if (rawCpu === undefined || opSignal.aborted) return undefined;
-  const rawMem = await ctx.ui.input("Memory MiB (optional positive int)", "", { signal: opSignal });
+  const rawMem = await ctx.ui.input(memLabel, "", { signal: opSignal });
   if (rawMem === undefined || opSignal.aborted) return undefined;
   try {
     const baseImageId = rawBase.trim().length > 0 ? validateRequiredId(rawBase, "baseImageId") : undefined;
@@ -440,8 +452,9 @@ function describeOverridesPreview(
   staged: CosmosResidentOverridesPatch | null | undefined,
 ): string {
   if (staged === null) return "(cleared)";
+  const merged = mergeResidentOverridesForDisplay(base, staged);
   const parts: string[] = [];
-  const env = staged?.environment !== undefined ? (staged.environment ?? undefined) : base?.environment;
+  const env = merged?.environment !== undefined ? (merged.environment ?? undefined) : base?.environment;
   if (staged?.environment === null) {
     parts.push("env=(clear)");
   } else {
@@ -518,9 +531,10 @@ async function editResidentOverridesSubmenu(
     const effReasoning = patch === null
       ? undefined
       : (patch.reasoningEffort !== undefined ? (patch.reasoningEffort ?? undefined) : base?.reasoningEffort);
+    const merged = patch === null ? undefined : mergeResidentOverridesForDisplay(base, patch);
     const effEnv = patch === null
       ? undefined
-      : (patch.environment !== undefined ? (patch.environment ?? undefined) : base?.environment);
+      : (merged?.environment !== undefined ? (merged.environment ?? undefined) : base?.environment);
     const items: Array<CosmosListItem<Action>> = [
       { label: "Done (keep staged overrides)", value: "__done__" },
       { label: "Model Override", description: strDesc(patch?.model, base?.model), value: "model" },
@@ -566,7 +580,7 @@ async function editResidentOverridesSubmenu(
       continue;
     }
     if (picked === "environment") {
-      const env = await promptResidentEnvironmentOverride(ctx, opSignal);
+      const env = await promptResidentEnvironmentOverride(ctx, base?.environment, opSignal);
       if (env === undefined) continue;
       ensurePatch().environment = env === "clear" ? null : env;
       continue;
@@ -2151,7 +2165,7 @@ export async function runEditResidentFlow(
             currentName: cfg?.name,
             expertId: stagedExpertId ?? cfg?.expertId,
             currentExpertId: cfg?.expertId,
-            overrides: stagedOverrides,
+            overrides: mergeResidentOverridesForDisplay(cfg?.overrides, stagedOverrides),
             currentOverrides: cfg?.overrides,
             presence: stagedPresence,
             currentPresence: cfg?.presence,

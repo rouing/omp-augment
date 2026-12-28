@@ -926,3 +926,201 @@ test("sanitizeForDisplay strips unpaired UTF-16 surrogates so split invisible ta
     assert.equal(/[\uD800-\uDFFF]/.test(once.replace(/\uD83D\uDD11/g, "")), false);
   }
 });
+
+// ---------- Wave 0 Regression Tests (S1A-1, P1-1) ----------
+
+test("wave0 S1A-1: eq/semi/comma/bracket/cookie secret assignments redact canaries through text and object entry points", () => {
+  const X = synth("W0EQ");
+  const cases = [
+    ["json-comma-canary", `{"error":"token=a,${X}","x":1}`, ['"x":1']],
+    ["json-empty-comma-canary", `{"error":"token=,${X}","x":1}`, ['"x":1']],
+    ["json-bracket-canary", `{"error":"password=p]${X}","x":1}`, ['"x":1']],
+    ["bracket-list-canary", `[token=abc,${X}]`, []],
+    ["semi-canary-rest", `token=;${X} rest`, []],
+    ["obj-comma-status-kept", `{token=abc,status=ok}`, ["status=ok"]],
+    ["bare-semi-fully-redacted", `token=abc;status=ok`, []],
+    ["cookie-header-canary", `Cookie: session=${X}; theme=dark`, []],
+    ["cookie-assign-canary", `cookie=sid=${X};status=ok`, []],
+    ["empty-comma-next-not-swallowed", `token=, next=ok`, ["next=ok"]],
+  ];
+
+  for (const [label, sample, keep] of cases) {
+    const textOut = scrubSecretStrings(sample);
+    assert.equal(textOut.includes(X), false, `scrubSecretStrings leaked canary in ${label}: ${textOut}`);
+    assert.equal(scrubSecretStrings(textOut), textOut, `scrubSecretStrings not idempotent in ${label}: ${textOut}`);
+    for (const k of keep) {
+      assert.ok(textOut.includes(k), `scrubSecretStrings dropped "${k}" in ${label}: ${textOut}`);
+    }
+
+    const errOut = sanitizeErrorSnippet(sample);
+    assert.equal(errOut.includes(X), false, `sanitizeErrorSnippet leaked canary in ${label}: ${errOut}`);
+
+    const objOut = redactCosmosSecretObject({ error: sample, ok: true });
+    const serialized = JSON.stringify(objOut);
+    assert.equal(serialized.includes(X), false, `redactCosmosSecretObject leaked canary in ${label}: ${serialized}`);
+    assert.equal(objOut.ok, true, `redactCosmosSecretObject dropped sibling field in ${label}`);
+    for (const k of keep) {
+      assert.ok(objOut.error.includes(k), `redactCosmosSecretObject dropped "${k}" in ${label}: ${objOut.error}`);
+    }
+  }
+  // bare token=abc;status=ok must NOT keep status=ok.
+  assert.equal(scrubSecretStrings("token=abc;status=ok").includes("status=ok"), false);
+  assert.equal(redactCosmosSecretObject({ error: "token=abc;status=ok" }).error.includes("status=ok"), false);
+});
+
+test("wave0 P1-1: URL userinfo scrubbing covers http(s)/user:pass/clipped authority while exempting plain git@ SSH", () => {
+  const X = synth("W0URL");
+  const redactedCases = [
+    ["glpat-https", `https://glpat-${X}@gitlab.example/a/b.git`],
+    ["user-pass-https", `https://user:${X}@host.example/path`],
+    ["user-pass-amqp", `amqp://user:${X}@broker.example`],
+    ["clipped-authority", `https://user:${X}`],
+  ];
+  for (const [label, sample] of redactedCases) {
+    const textOut = scrubSecretStrings(sample);
+    assert.equal(textOut.includes(X), false, `scrubSecretStrings leaked URL canary in ${label}: ${textOut}`);
+    assert.equal(scrubSecretStrings(textOut), textOut, `URL scrubbing not idempotent in ${label}: ${textOut}`);
+
+    const errOut = sanitizeErrorSnippet(sample);
+    assert.equal(errOut.includes(X), false, `sanitizeErrorSnippet leaked URL canary in ${label}: ${errOut}`);
+
+    const objOut = JSON.stringify(redactCosmosSecretObject({ url: sample }));
+    assert.equal(objOut.includes(X), false, `redactCosmosSecretObject leaked URL canary in ${label}: ${objOut}`);
+  }
+
+  // Plain SSH git@ URLs stay intact (no secret userinfo).
+  for (const allowed of ["ssh://git@git.synth.example/org/repo.git", "git@git.synth.example:org/repo.git"]) {
+    assert.equal(scrubSecretStrings(allowed), allowed);
+    assert.equal(redactCosmosSecretObject({ url: allowed }).url, allowed);
+  }
+});
+
+test("wave0 round1 A-1/A-2/A-3: URL resume, eq bracket/comma values, authority policy, and preservations", () => {
+  const X = synth("W0R1");
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJzeW50aC11c2VyIn0", "c3ludGgtdGVzdC1zaWduYXR1cmU"].join(".");
+
+  const leakCases = [
+    // A-1: scanner must resume at @ or authStart so trailing/authority secrets still redact.
+    ["a1-https-comma-token", `https://example.com,token=${X}`, X],
+    ["a1-jdbc-semi-password", `jdbc:sqlserver://db.example.com:1433;password=${X};user=sa`, X],
+    ["a1-userinfo-comma-token", `https://u:p@h,token=${X}`, X],
+    ["a1-https-comma-bearer", `https://example.com,Bearer ${X}`, X],
+    ["a1-wss-jwt", `wss://${jwt}`, jwt],
+    ["a1-ssh-exempt-comma-token", `ssh://host,token=${X}@h`, X],
+    // A-2: quoted and bare bracket/comma values must redact without recursion.
+    ["a2-json-password-bracket", `{"error":"password=]${X}","x":1}`, X],
+    ["a2-json-token-brace", `{"error":"token=}${X}","x":1}`, X],
+    ["a2-json-token-comma-kv", `{"error":"token=,a=${X}","x":1}`, X],
+    ["a2-bare-password-bracket", `password=]${X}`, X],
+    ["a2-bare-token-brace", `token=}${X}`, X],
+    // A-3: non-HTTP user:pass, clipped token-only HTTP, scheme prefix variants, literal \n, apostrophe, ellipsis port.
+    ["a3-postgres-user-pass", `postgres://admin:${X}`, X],
+    ["a3-clipped-http-eol", `https://glpat-${X}`, X],
+    ["a3-clipped-http-ellipsis", `https://glpat-${X}...`, X],
+    ["a3-clipped-http-unicode-ellipsis", `https://glpat-${X}\u2026`, X],
+    ["a3-plus-https-userinfo", `+https://u:${X}@h`, X],
+    ["a3-minus-https-userinfo", `-https://u:${X}@h`, X],
+    ["a3-literal-newline-https", `failed\\nhttps://glpat-${X}@h`, X],
+    ["a3-apostrophe-in-userinfo", `https://us'er:${X}@h`, X],
+    ["a3-ellipsis-port", `https://api:12345...`, "12345"],
+    // R-1 / R3-1: overlapping credential spans must extend past URL authority.
+    ["r1-jdbc-password-at", `jdbc:sqlserver://db.example:1433;user=sa;password=P@${X}`, X],
+    ["r1-amqp-password-at", `amqp://mq.example:5672,password=P@${X}`, X],
+    ["r1-https-semi-token-at", `https://db.example;token=ab@${X}`, X],
+    ["r1-https-comma-token-at", `https://example.com,token=p@${X}`, X],
+    ["r1-https-x-access-token-slash", `https://x-access-token:ab/${X}@h.example/r.git`, X],
+    ["r1-redis-password-slash", `redis://password:ab/${X}`, X],
+    ["r1-https-token-colon-space", `https://token: ${X}`, X],
+    // Round 3 span-union: URL authority + Bearer credential overlaps must never leak.
+    ["r3-https-colon-bearer", `https://api.example.com:Bearer ${X}`, X],
+    ["r3-https-user-bearer-at", `https://user:Bearer ${X}@h.example/x`, X],
+    ["r3-https-auth-eq-bearer", `https://h.example:auth=Bearer ${X}`, X],
+    // Round 4: narrowed plain-userinfo exemption never drops headers, containers, quotes, or multi-'@' credentials.
+    ["r4-userinfo-slash-second-at", `https://x-access-token:p@ss/${X}@h.example/r.git`, X],
+    ["r4-userinfo-query-second-at", `https://x-access-token:p@ss?q=${X}@h.example`, X],
+    ["r4-userinfo-hash-second-at", `https://x-access-token:p@ss#${X}@h.example`, X],
+    ["r4-cookie-header-url", `https://Cookie:user=alice@host.example; sid=${X}`, X],
+    ["r4-auth-header-url", `https://authorization:Basic@h.example ${X}`, X],
+    ["r4-tokens-array-url", `https://tokens:[a@b,${X}]`, X],
+    ["r4-token-single-quoted-url", `https://token:'a@h.example ${X}'`, X],
+    ["r4-token-object-url", `https://token:{a@h.example,b:${X}}`, X],
+    ["r4-bearer-tie-ansi", `https://Bearer\x1b[31m'token'=${X}@h.example ok`, X],
+    // Round 5: YAML tag/anchor prefixes and whitespace-spanning credential values never use plain-userinfo exemption.
+    ["r5-yaml-tag-array", `https://token:!vault@v1 [${X}]`, X],
+    ["r5-yaml-anchor-quoted", `https://token:&anc@v1 '${X}'`, X],
+    ["r5-yaml-tag-bare", `https://token:!x@h ${X}`, X],
+    // Round 6: shell-escaped / attached closing-quote suffixes must continue redacting like HEAD.
+    ["r6-shell-escaped-quote", `curl -d 'password=ab'\\''${X}' https://h.example`, X],
+    ["r6-shell-double-quote-escape", `curl -d 'password=ab'"'"'${X}' https://h.example`, X],
+    ["r6-malformed-json-quote-suffix", `{"error":"password=ab"${X}"}`, X],
+  ];
+
+  for (const [label, sample, secret] of leakCases) {
+    const textOut = scrubSecretStrings(sample);
+    assert.equal(textOut.includes(secret), false, `scrubSecretStrings leaked in ${label}: ${textOut}`);
+    assert.equal(scrubSecretStrings(textOut), textOut, `not idempotent in ${label}: ${textOut}`);
+
+    const errOut = sanitizeErrorSnippet(sample);
+    assert.equal(errOut.includes(secret), false, `sanitizeErrorSnippet leaked in ${label}: ${errOut}`);
+
+    const objOut = JSON.stringify(redactCosmosSecretObject({ v: sample }));
+    assert.equal(objOut.includes(secret), false, `redactCosmosSecretObject leaked in ${label}: ${objOut}`);
+  }
+
+  // Exact preservation controls.
+  const preserved = [
+    "[token=]",
+    "{token=}",
+    "token=] next",
+    "{a:[token=],b:1}",
+    "token=;status=ok",
+    "postgres://host:5432",
+    "http://api:8080",
+    "[http://localhost:3000](http://localhost:3000)",
+    '{"url":https://example.com,status:ok}',
+    "See https://example.com: 404 returned",
+    "https://api.example.com:443: refused",
+  ];
+  for (const sample of preserved) {
+    assert.equal(scrubSecretStrings(sample), sample, `expected preservation for: ${sample}`);
+    assert.equal(redactCosmosSecretObject({ v: sample }).v, sample, `expected object preservation for: ${sample}`);
+  }
+
+  // Plain userinfo user:pass@host keeps the host visible; secret-key username fails closed like HEAD.
+  const userHostOut = scrubSecretStrings(`https://alice:${X}@h.example/r.git`);
+  assert.equal(userHostOut.includes(X), false, `user:pass canary leaked: ${userHostOut}`);
+  assert.equal(userHostOut.includes("@h.example/r.git"), true, `expected host preserved: ${userHostOut}`);
+  const patOut = scrubSecretStrings(`https://x-access-token:${X}@h.example/r.git`);
+  assert.equal(patOut.includes(X), false, `PAT canary leaked: ${patOut}`);
+});
+
+test("wave0 round1: linear scaling for repeated a://, a://[, https://u:, token=], and token=,", () => {
+  const patterns = [
+    ["a://", "a://"],
+    ["a://[ ", "a://[ "],
+    ["https://u:", "https://u:"],
+    ["https://token:a@b/", "https://token:a@b/"],
+    ["token=]", "token=]"],
+    ["token=,", "token=,"],
+  ];
+  for (const [label, unit] of patterns) {
+    const small = unit.repeat(2_000);
+    const large = unit.repeat(16_000);
+    // Warm up JIT once.
+    scrubSecretStrings(unit.repeat(200));
+
+    const t0 = performance.now();
+    scrubSecretStrings(small);
+    const dtSmall = performance.now() - t0;
+
+    const t1 = performance.now();
+    scrubSecretStrings(large);
+    const dtLarge = performance.now() - t1;
+
+    const ratio = dtLarge / Math.max(dtSmall, 0.05);
+    assert.ok(
+      dtLarge < 500 && ratio < 20,
+      `non-linear scaling for ${label}: small=${dtSmall.toFixed(2)}ms large=${dtLarge.toFixed(2)}ms ratio=${ratio.toFixed(2)}`,
+    );
+  }
+});

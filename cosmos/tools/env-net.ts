@@ -30,6 +30,7 @@ import {
   validateSourceCidr,
 } from "../client/networks.ts";
 import {
+  APPROVAL_PAYLOAD_CAP_NOTE,
   MAX_TRANSCRIPT_TOTAL_CHARS,
   UNTRUSTED_ENVIRONMENT_LABEL,
   UNTRUSTED_NETWORK_LABEL,
@@ -51,6 +52,7 @@ import {
   capStringArrayForOutput,
   cleanId,
   cleanMetadata,
+  cleanNextPageTokenField,
   clipName,
   formatErrorMessage,
   makeErrorResult,
@@ -60,6 +62,7 @@ import {
   readOptionalString,
   renderWithinBudget,
   summarizeEnvironment,
+  summarizePoolDaemon,
   validateOptionalId,
   validateRequiredId,
   validateSingleLineInput,
@@ -83,7 +86,6 @@ import {
   type CosmosEnvironmentOperation,
   type CosmosNetworkGrant,
   type CosmosNetworkPrincipal,
-  type CosmosPoolDaemon,
   type CosmosPoolWorkspaceIsolation,
   type CosmosPrivateNetwork,
   type CosmosPrivateNetworkActivityItem,
@@ -101,7 +103,6 @@ import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const REDACTED_VALUE_LOWER = REDACTED_VALUE.toLowerCase();
 const MAX_ACTIVITY_PAGE_SIZE = 200;
-const MAX_SCRIPT_PREVIEW_CHARS = 1_200;
 const MAX_PORT = 65_535;
 const OVERSIZED_PAYLOAD_ERROR =
   "Cosmos response cannot fit the output limit because an identifier or pagination token is too large.";
@@ -340,15 +341,10 @@ function sha256Hex(text: string): string {
 
 function scriptApprovalFields(label: string, script: string): ApprovalPromptField[] {
   const bytes = Buffer.byteLength(script, "utf8");
-  const clipped = clipTextToBudget(neutralizeText(script), MAX_SCRIPT_PREVIEW_CHARS);
   return [
     { label: `${label} SHA-256`, value: sha256Hex(script), exact: true },
     { label: `${label} Size`, value: `${bytes} bytes (${script.length} chars)`, exact: true },
-    {
-      label: `${label} Preview${clipped.truncated ? " (truncated)" : ""}`,
-      value: clipped.text,
-      kind: "payload",
-    },
+    { label, value: script, kind: "payload" },
   ];
 }
 
@@ -762,25 +758,11 @@ function summarizeDaemonPool(pool: CosmosDaemonPool, maxChars: number) {
   };
 }
 
-function summarizePoolDaemon(daemon: CosmosPoolDaemon) {
-  return {
-    vmId: cleanId(daemon.vmId) ?? "",
-    ...(daemon.name !== undefined ? { name: cleanMetadata(daemon.name) } : {}),
-    ...(daemon.slotsTotal !== undefined ? { slotsTotal: daemon.slotsTotal } : {}),
-    ...(daemon.slotsInUse !== undefined ? { slotsInUse: daemon.slotsInUse } : {}),
-    ...(daemon.workspacePath !== undefined ? { workspacePath: cleanMetadata(daemon.workspacePath) } : {}),
-    ...(daemon.connectedAt !== undefined ? { connectedAt: cleanMetadata(daemon.connectedAt) } : {}),
-    ...(daemon.lastHeartbeat !== undefined ? { lastHeartbeat: cleanMetadata(daemon.lastHeartbeat) } : {}),
-    ...(daemon.poolId !== undefined ? { poolId: cleanId(daemon.poolId) } : {}),
-    ...(daemon.cliVersion !== undefined ? { cliVersion: cleanMetadata(daemon.cliVersion) } : {}),
-  };
-}
-
 function summarizeEnvironmentGetResult(res: GetEnvironmentResult) {
   const payload = renderWithinBudget(MAX_TRANSCRIPT_TOTAL_CHARS, MAX_TRANSCRIPT_TOTAL_CHARS, (budget) => ({
     untrusted: true as const,
     untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
-    summary: summarizeEnvironment(res.summary),
+    summary: summarizeEnvironment(res.summary, budget),
     ...(res.baseImage ? { baseImage: summarizeBaseImage(res.baseImage, budget) } : {}),
     ...(res.pool ? { pool: summarizeDaemonPool(res.pool, budget) } : {}),
     ...(res.daemon ? { daemon: summarizePoolDaemon(res.daemon) } : {}),
@@ -1128,7 +1110,7 @@ function resolveExpectedResourceVersion(
 
 function buildBaseImageResult(image: CosmosBaseImage) {
   return budgetedItemPayload(
-    { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
+    { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
     "baseImage",
     { imageId: cleanId(image.imageId) ?? "" },
     (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeBaseImage(image, budget)),
@@ -1151,7 +1133,7 @@ function buildOperationResult(operation: CosmosEnvironmentOperation, idempotency
 
 function buildPoolResult(pool: CosmosDaemonPool) {
   return budgetedItemPayload(
-    { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
+    { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
     "pool",
     { id: cleanId(pool.id) ?? "" },
     (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeDaemonPool(pool, budget)),
@@ -1161,7 +1143,6 @@ function buildPoolResult(pool: CosmosDaemonPool) {
 function buildNetworkResult(network: CosmosPrivateNetwork, idempotencyKey?: string) {
   return budgetedItemPayload(
     {
-      untrusted: true as const,
       untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     },
@@ -1174,7 +1155,6 @@ function buildNetworkResult(network: CosmosPrivateNetwork, idempotencyKey?: stri
 function buildNetworkAckResult(ack: CosmosPrivateNetworkMutationAck, idempotencyKey?: string) {
   return budgetedItemPayload(
     {
-      untrusted: true as const,
       untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     },
@@ -1298,7 +1278,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const includeUpdateScripts = readOptionalBoolean(params, "includeUpdateScripts") ?? false;
           const res = await client.listBaseImageBuilds({ imageId, includeUpdateScripts, signal });
           return budgetedListPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
+            { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
             "builds",
             res.builds,
             (build, remaining) =>
@@ -1316,7 +1296,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const limit = parseOptionalPositiveLimit(params.limit, "limit", MAX_ENVIRONMENT_VERSIONS_LIMIT);
           const res = await client.listBaseImageVersions({ imageId, limit, signal });
           return budgetedListPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
+            { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
             "versions",
             res.versions,
             (ver, remaining) =>
@@ -1332,7 +1312,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const resourceVersion = parseResourceVersion(params.resourceVersion, "resourceVersion");
           const ver = await client.getBaseImageVersion({ imageId, resourceVersion, signal });
           return budgetedItemPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
+            { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
             "version",
             { resourceVersion: ver.resourceVersion, modifiedBy: "", changeType: "" },
             (remaining) =>
@@ -1347,7 +1327,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const operationId = validateRequiredId(params.operationId, "operationId");
           const op = await client.getEnvironmentOperation(operationId, signal);
           return budgetedItemPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
+            { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
             "operation",
             {
               operationId: cleanId(op.operationId) ?? "",
@@ -1374,7 +1354,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             };
           }
           return budgetedItemPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, active: true as const },
+            { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, active: true as const },
             "operation",
             {
               operationId: cleanId(op.operationId) ?? "",
@@ -1414,7 +1394,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       const agentId = validateRequiredId(params.agentId, "agentId");
       const res = await client.listTunnels(agentId, signal);
       return budgetedListPayload(
-        { untrusted: true as const, untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL, agentId },
+        { untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL, agentId },
         "tunnels",
         res.tunnels,
         (tunnel, remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeTunnel(tunnel, budget)),
@@ -1460,7 +1440,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const includeArchived = readOptionalBoolean(params, "includeArchived");
           const res = await client.listPrivateNetworks({ includeArchived, signal });
           return budgetedListPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_NETWORK_LABEL },
+            { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL },
             "networks",
             res.networks,
             (net, remaining) =>
@@ -1522,7 +1502,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const res = await client.listPrivateNetworkReplicas(tunnelId, signal);
           return budgetedListPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
+            { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
             "replicas",
             res.replicas,
             (replica, remaining) =>
@@ -1540,10 +1520,9 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const res = await client.listPrivateNetworkActivity({ tunnelId, pageSize, pageToken, signal });
           return budgetedListPayload(
             {
-              untrusted: true as const,
               untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
               tunnelId,
-              ...(res.nextPageToken !== undefined ? { nextPageToken: res.nextPageToken } : {}),
+              ...cleanNextPageTokenField(res.nextPageToken),
             },
             "events",
             res.events,
@@ -1559,7 +1538,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const res = await client.listPrivateNetworkInstallTokens(tunnelId, signal);
           return budgetedListPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
+            { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
             "tokens",
             res.tokens,
             (meta) => summarizeInstallTokenMeta(meta),
@@ -1573,7 +1552,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const res = await client.listPrivateNetworkRoutes(tunnelId, signal);
           return budgetedListPayload(
-            { untrusted: true as const, untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
+            { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
             "routes",
             res.routes,
             (route, remaining) =>
@@ -1594,7 +1573,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
   deps.registerMutatingTool(
     "cosmos_manage_environment",
     "Cosmos: Manage Environment",
-    "Create, update, rebuild, refresh, reconcile, restore, duplicate, cancel operations on base images or manage daemon pools (opt-in; requires enableInfraNetworkTools and interactive TUI one-shot approval; env var values are forbidden and TUI-only).",
+    `Create, update, rebuild, refresh, reconcile, restore, duplicate, cancel operations on base images or manage daemon pools (opt-in; requires enableInfraNetworkTools and interactive TUI one-shot approval; env var values are forbidden and TUI-only). ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union([
@@ -1810,7 +1789,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
               : []),
             ...(description !== undefined
               ? [
-                  { label: "Current Description", value: current?.description ?? "(none)", kind: "payload" as const },
+                  { label: "Current Description", value: current?.description ?? "(none)", kind: "payload" as const, existingValue: true },
                   { label: "New Description", value: description, kind: "payload" as const },
                 ]
               : []),
@@ -2381,7 +2360,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
               : []),
             ...(description !== undefined
               ? [
-                  { label: "Current Description", value: current?.description ?? "(none)", kind: "payload" as const },
+                  { label: "Current Description", value: current?.description ?? "(none)", kind: "payload" as const, existingValue: true },
                   { label: "New Description", value: description, kind: "payload" as const },
                 ]
               : []),
@@ -2456,7 +2435,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
   deps.registerMutatingTool(
     "cosmos_manage_tunnel",
     "Cosmos: Manage Tunnel",
-    "Open or close a Poseidon loopback tunnel for an Augment Cosmos cloud session (opt-in; requires enableInfraNetworkTools and interactive TUI one-shot approval).",
+    `Open or close a Poseidon loopback tunnel for an Augment Cosmos cloud session (opt-in; requires enableInfraNetworkTools and interactive TUI one-shot approval). ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     Type.Object(
       {
         action: Type.Union([Type.Literal("open"), Type.Literal("close")]),
@@ -2504,7 +2483,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
                 const tunnel = await openTunnel({ agentId, localPort, localHost, label, activate, signal: pollSignal });
                 return makeJsonResult(
                   budgetedItemPayload(
-                    { untrusted: true as const, untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL },
+                    { untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL },
                     "tunnel",
                     { tunnelId: cleanId(tunnel.tunnelId) ?? "", agentId: cleanId(tunnel.agentId) ?? "" },
                     (remaining) =>
@@ -2550,7 +2529,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
                 const tunnel = res.tunnel;
                 return makeJsonResult(
                   budgetedItemPayload(
-                    { untrusted: true as const, untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL, closed: true as const },
+                    { untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL, closed: true as const },
                     "tunnel",
                     { tunnelId: cleanId(tunnel.tunnelId) ?? "", agentId: cleanId(tunnel.agentId) ?? "" },
                     (remaining) =>

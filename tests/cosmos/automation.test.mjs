@@ -4006,3 +4006,76 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   assert.equal(tuiCreateCalls, 0);
   assert.equal(tuiNotices.some((m) => /128/.test(m)), true);
 });
+
+// ---------- Wave 0 Regression Tests (S3-2) ----------
+
+test("wave0 S3-2: shortening oversized workflow instructions and deleting webhook with oversized description succeed (existingValue cap-exempt)", async () => {
+  const hugeExisting = "W".repeat(36_000);
+  const prompts = [];
+  let updateWfCalls = 0;
+  let deleteWhCalls = 0;
+  const client = {
+    getWorkflow: async (id) => ({
+      workflowId: id,
+      eventSourceId: "es-w0",
+      expertId: SYNTHETIC_IDS.expert,
+      name: "Oversized WF",
+      enabled: true,
+      initialInstructions: hugeExisting,
+      resourceVersion: 4,
+    }),
+    updateWorkflow: async (p) => {
+      updateWfCalls += 1;
+      return {
+        workflowId: p.workflowId,
+        eventSourceId: "es-w0",
+        expertId: SYNTHETIC_IDS.expert,
+        name: "Oversized WF",
+        enabled: true,
+        initialInstructions: p.initialInstructions,
+        resourceVersion: 5,
+      };
+    },
+    getWebhook: async (id) => ({
+      webhookId: id,
+      type: "generic",
+      description: hugeExisting,
+      url: "https://hook.synth.example/w0",
+    }),
+    deleteWebhooks: async ({ webhookIds }) => {
+      deleteWhCalls += 1;
+      return { deletedWebhookIds: webhookIds, failedWebhookIds: [] };
+    },
+  };
+  const { state } = makeRegisterMock(client, { settingsOverrides: { enableDestructiveAdminTools: true } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        prompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+
+  const wfRes = await state.tools.get("cosmos_manage_triggers").execute(
+    "w0-wf-shorten",
+    { action: "update_workflow", workflowId: "wf-w0", expectedResourceVersion: 4, initialInstructions: "short" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(wfRes.isError, undefined);
+  assert.equal(updateWfCalls, 1);
+  assert.match(prompts[0].full, /existing remote value truncated/);
+
+  const whRes = await state.tools.get("cosmos_delete_resource").execute(
+    "w0-wh-del",
+    { resourceType: "webhook", id: "wh-w0" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(whRes.isError, undefined);
+  assert.equal(deleteWhCalls, 1);
+  assert.match(prompts[1].full, /existing remote value truncated/);
+});

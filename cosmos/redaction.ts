@@ -209,6 +209,169 @@ function isBareStop(code: number): boolean {
   return isSpace(code) || code === 0x2c || code === 0x3b || code === 0x7d || code === 0x5d;
 }
 
+function isSchemeBodyChar(code: number): boolean {
+  return (
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b ||
+    code === 0x2d ||
+    code === 0x2e
+  );
+}
+
+function endsWithAsciiCI(text: string, start: number, end: number, suffixLower: string): boolean {
+  const sLen = suffixLower.length;
+  if (end - start < sLen) return false;
+  const off = end - sLen;
+  for (let k = 0; k < sLen; k++) {
+    if ((text.charCodeAt(off + k) | 0x20) !== suffixLower.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
+interface UrlAuthorityInfo {
+  readonly authStart: number;
+  readonly redactEnd: number;
+}
+
+interface RedactionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+// Linear URL authority parser for redaction (A-1/A-3).
+function parseUrlAuthorityAt(text: string, sepIdx: number): UrlAuthorityInfo | null {
+  const len = text.length;
+  if (
+    sepIdx < 0 ||
+    sepIdx + 2 >= len ||
+    text.charCodeAt(sepIdx) !== 0x3a ||
+    text.charCodeAt(sepIdx + 1) !== 0x2f ||
+    text.charCodeAt(sepIdx + 2) !== 0x2f
+  ) {
+    return null;
+  }
+  let schemeStart = sepIdx;
+  while (schemeStart > 0 && isSchemeBodyChar(text.charCodeAt(schemeStart - 1))) {
+    schemeStart -= 1;
+  }
+  if (schemeStart === sepIdx) return null;
+  const isHttp =
+    endsWithAsciiCI(text, schemeStart, sepIdx, "http") ||
+    endsWithAsciiCI(text, schemeStart, sepIdx, "https");
+  const openedWithSingleQuote = schemeStart > 0 && text.charCodeAt(schemeStart - 1) === 0x27;
+  const authStart = sepIdx + 3;
+  let authEnd = authStart;
+  let lastAt = -1;
+  let firstColon = -1;
+  while (authEnd < len) {
+    const ac = text.charCodeAt(authEnd);
+    if (
+      ac === 0x2f ||
+      ac === 0x3f ||
+      ac === 0x23 ||
+      ac === 0x22 ||
+      (openedWithSingleQuote && ac === 0x27) ||
+      ac === 0x60 ||
+      ac === 0x3c ||
+      ac === 0x3e ||
+      ac === 0x5c ||
+      isSpace(ac)
+    ) {
+      break;
+    }
+    if (
+      ac === 0x3a &&
+      authEnd + 2 < len &&
+      text.charCodeAt(authEnd + 1) === 0x2f &&
+      text.charCodeAt(authEnd + 2) === 0x2f
+    ) {
+      while (authEnd > authStart && isSchemeBodyChar(text.charCodeAt(authEnd - 1))) {
+        authEnd -= 1;
+      }
+      break;
+    }
+    if (ac === 0x40) lastAt = authEnd;
+    else if (ac === 0x3a && firstColon === -1) firstColon = authEnd;
+    authEnd += 1;
+  }
+  if (lastAt !== -1) {
+    const hasDisallowedUserinfo = isHttp
+      ? lastAt >= authStart
+      : firstColon !== -1 && firstColon < lastAt;
+    const shouldRedact =
+      hasDisallowedUserinfo &&
+      lastAt > authStart &&
+      text.slice(authStart, lastAt) !== REDACTED_SECRET_MARKER;
+    return {
+      authStart,
+      redactEnd: shouldRedact ? lastAt : -1,
+    };
+  }
+  if (authStart < authEnd && text.charCodeAt(authStart) === 0x5b) {
+    // Leave bracketed IPv6 hosts untouched without scanning past authEnd.
+    return {
+      authStart,
+      redactEnd: -1,
+    };
+  }
+  let hostEnd = authStart;
+  while (hostEnd < authEnd) {
+    const hc = text.charCodeAt(hostEnd);
+    if (
+      hc === 0x2c ||
+      hc === 0x3b ||
+      hc === 0x29 ||
+      hc === 0x5d ||
+      hc === 0x7d ||
+      hc === 0x2a
+    ) {
+      break;
+    }
+    hostEnd += 1;
+  }
+  let redactEnd = -1;
+  if (authStart < hostEnd) {
+    if (firstColon !== -1 && firstColon < hostEnd) {
+      // Fail closed on non-numeric host:secret authorities in any scheme; keep numeric ports unless clipped.
+      const afterColon = text.slice(firstColon + 1, hostEnd);
+      if (!/^(?:\d{1,5}[:.]?)?$/.test(afterColon)) {
+        redactEnd = hostEnd;
+      }
+    } else if (isHttp) {
+      let bareEnd = hostEnd;
+      let hasEllipsis = false;
+      while (bareEnd > authStart) {
+        if (text.charCodeAt(bareEnd - 1) === 0x2026) {
+          hasEllipsis = true;
+          bareEnd -= 1;
+        } else if (bareEnd - authStart >= 3 && text.startsWith("...", bareEnd - 3)) {
+          hasEllipsis = true;
+          bareEnd -= 3;
+        } else {
+          break;
+        }
+      }
+      if (hasEllipsis || hostEnd === len) {
+        const bareHost = text.slice(authStart, bareEnd);
+        if (
+          bareHost.length > 0 &&
+          bareHost.toLowerCase() !== "localhost" &&
+          !bareHost.includes(".")
+        ) {
+          redactEnd = hostEnd;
+        }
+      }
+    }
+  }
+  return {
+    authStart,
+    redactEnd,
+  };
+}
+
 function isPrevContainerChar(code: number): boolean {
   return (
     code === 0x7b ||
@@ -1568,6 +1731,43 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
     }
     const ch = clean.charCodeAt(p);
     if (!structural) {
+      if (key.kind !== KEY_KIND_HEADER && (key.sep === "=" || key.sep === "==")) {
+        const isEqRunDelim = (c: number): boolean =>
+          c === 0x2c || c === 0x3b || c === 0x5d || c === 0x7d;
+        if (!isEqRunDelim(ch)) return true;
+        const ctx = getEqContext();
+        const qClose = ctx.quoteClose[p] ?? -1;
+        if (qClose !== -1) {
+          let q = p;
+          while (q < qClose && isEqRunDelim(clean.charCodeAt(q))) q += 1;
+          return q < qClose && !isSpace(clean.charCodeAt(q));
+        }
+        if (ch === 0x5d || ch === 0x7d) {
+          const next = p + 1;
+          const cClose = ctx.containerClose[key.spanStart] ?? 0;
+          if (cClose !== 0 && ch === cClose) {
+            if (next >= len || isSpace(clean.charCodeAt(next)) || isEqRunDelim(clean.charCodeAt(next))) {
+              return false;
+            }
+          } else if (cClose === 0 && (next >= len || isSpace(clean.charCodeAt(next)))) {
+            return false;
+          }
+        } else {
+          const next = p + 1;
+          if (next >= len || isSpace(clean.charCodeAt(next))) return false;
+          const afterDelim = parseKeyAt(next, true);
+          if (
+            afterDelim !== null &&
+            afterDelim.kind === KEY_KIND_NONE &&
+            (afterDelim.sep === "=" || afterDelim.sep === ":")
+          ) {
+            return false;
+          }
+        }
+        let q = p;
+        while (q < len && isEqRunDelim(clean.charCodeAt(q))) q += 1;
+        return q < len && !isSpace(clean.charCodeAt(q));
+      }
       return !(
         ch === 0x7d ||
         ch === 0x5d ||
@@ -1609,6 +1809,160 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
     for (const pos of visited) hasValueCache[pos] = byte;
     return verdict;
   };
+  let eqContext: { readonly quoteClose: Int32Array; readonly containerClose: Uint8Array } | null =
+    null;
+
+  // Lazy single-pass O(N) quote/container context for unquoted "=" value scanning.
+  const getEqContext = (): {
+    readonly quoteClose: Int32Array;
+    readonly containerClose: Uint8Array;
+  } => {
+    if (eqContext !== null) return eqContext;
+    const quoteClose = new Int32Array(len).fill(-1);
+    const containerClose = new Uint8Array(len);
+    const stack: number[] = [];
+    let prevNonWs = 0;
+    let p = 0;
+    while (p < len) {
+      const ch = clean.charCodeAt(p);
+      const top = stack.length > 0 ? (stack[stack.length - 1] ?? 0) : 0;
+      if (isSpace(ch)) {
+        containerClose[p] = top;
+        p += 1;
+        continue;
+      }
+      if (ch === 0x5c) {
+        const bsEnd = runEndBs(p);
+        const openBs = bsEnd - p;
+        if (bsEnd < len && clean.charCodeAt(bsEnd) === 0x22) {
+          const qEnd = scanDoubleQuoted(clean, bsEnd, openBs, bsMemo);
+          let closeStart = len;
+          if (qEnd > bsEnd + 1) {
+            if (qEnd < len) {
+              closeStart = qEnd - openBs - 1;
+            } else if (clean.charCodeAt(len - 1) === 0x22) {
+              const cand = len - 1;
+              let bs = 0;
+              while (cand - 1 - bs >= bsEnd + 1 && clean.charCodeAt(cand - 1 - bs) === 0x5c) {
+                bs += 1;
+              }
+              if (bs === openBs) closeStart = cand - openBs;
+            }
+          }
+          for (let k = bsEnd + 1; k < closeStart; k++) quoteClose[k] = closeStart;
+          prevNonWs = 0x22;
+          p = qEnd;
+          continue;
+        }
+        for (let k = p; k < bsEnd; k++) containerClose[k] = top;
+        prevNonWs = 0x5c;
+        p = bsEnd;
+        continue;
+      }
+      if (ch === 0x22) {
+        const qEnd = scanDoubleQuoted(clean, p, 0, bsMemo);
+        let closeStart = len;
+        if (qEnd > p + 1) {
+          if (qEnd < len) {
+            closeStart = qEnd - 1;
+          } else if (clean.charCodeAt(len - 1) === 0x22) {
+            let bs = 0;
+            while (len - 2 - bs > p && clean.charCodeAt(len - 2 - bs) === 0x5c) bs += 1;
+            if ((bs & 1) === 0) closeStart = len - 1;
+          }
+        }
+        for (let k = p + 1; k < closeStart; k++) quoteClose[k] = closeStart;
+        prevNonWs = 0x22;
+        p = qEnd;
+        continue;
+      }
+      if (
+        ch === 0x27 &&
+        (prevNonWs === 0 || isPrevContainerChar(prevNonWs) || isSpace(clean.charCodeAt(p - 1)))
+      ) {
+        const qEnd = scanSingleQuoted(clean, p, bsMemo);
+        const closed = qEnd > p + 1 && (qEnd < len || clean.charCodeAt(len - 1) === 0x27);
+        const closeStart = closed ? qEnd - 1 : len;
+        for (let k = p + 1; k < closeStart; k++) quoteClose[k] = closeStart;
+        prevNonWs = 0x27;
+        p = qEnd;
+        continue;
+      }
+      if (ch === 0x7b || ch === 0x5b) {
+        containerClose[p] = top;
+        if (stack.length < MAX_CONTAINER_DEPTH) {
+          stack.push(ch === 0x7b ? 0x7d : 0x5d);
+        }
+        prevNonWs = ch;
+        p += 1;
+        continue;
+      }
+      if (ch === 0x7d || ch === 0x5d) {
+        if (top === ch) stack.pop();
+        containerClose[p] = stack.length > 0 ? (stack[stack.length - 1] ?? 0) : 0;
+        prevNonWs = ch;
+        p += 1;
+        continue;
+      }
+      containerClose[p] = top;
+      prevNonWs = ch;
+      p += 1;
+    }
+    eqContext = { quoteClose, containerClose };
+    return eqContext;
+  };
+
+  const isKeyOrQuoteAt = (pos: number): boolean => {
+    if (pos >= len) return false;
+    if (hasQuoteAt(pos)) return true;
+    const km = parseKeyAt(pos, true);
+    return km !== null && (km.sep === "=" || km.sep === ":");
+  };
+
+  const scanEqBareValue = (start: number): number => {
+    const { quoteClose, containerClose } = getEqContext();
+    const qClose = quoteClose[start] ?? -1;
+    const cClose = qClose === -1 ? (containerClose[start] ?? 0) : 0;
+    let p = start;
+    if (isBareContRedacted(p)) p += REDACTED_VALUE.length;
+    while (p < len) {
+      const ch = clean.charCodeAt(p);
+      if (isSpace(ch)) break;
+      if (qClose !== -1 && p >= qClose) {
+        const next = runEndBs(p) + 1;
+        if (next >= len || isBareStop(clean.charCodeAt(next))) break;
+        return scanBareValue(p);
+      }
+      if (cClose !== 0) {
+        if ((ch === 0x2c || ch === 0x3b) && isKeyOrQuoteAt(p + 1)) break;
+        if (ch === cClose) {
+          const next = p + 1;
+          const nc = next < len ? clean.charCodeAt(next) : 0;
+          if (
+            next >= len ||
+            isSpace(nc) ||
+            nc === 0x2c ||
+            nc === 0x3b ||
+            nc === 0x7d ||
+            nc === 0x5d
+          ) {
+            break;
+          }
+        }
+      }
+      if (p > start && startsCredentialAt(p)) break;
+      p += 1;
+    }
+    if (p >= len || isSpace(clean.charCodeAt(p)) || (qClose !== -1 && p >= qClose)) {
+      while (p > start) {
+        const pc = clean.charCodeAt(p - 1);
+        if (pc !== 0x2c && pc !== 0x3b && pc !== 0x7d && pc !== 0x5d) break;
+        p -= 1;
+      }
+    }
+    return p;
+  };
+
   const scanBareValue = (start: number): number => {
     let p = start;
     if (isBareContRedacted(p)) p += REDACTED_VALUE.length;
@@ -1846,6 +2200,13 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
         return finish(p + 1, false, p + 1, false);
       }
 
+      if (key.kind !== KEY_KIND_HEADER && (key.sep === "=" || key.sep === "==")) {
+        if (isSpace(ch)) return fallback(info);
+        const eqEnd = scanEqBareValue(p);
+        if (eqEnd > p) return finish(eqEnd, false, eqEnd, false);
+        return fallback(info);
+      }
+
       // Stop if at a bare delimiter with no value (e.g. "token=, ").
       if (isBareStop(ch)) return fallback(info);
 
@@ -1918,9 +2279,21 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
     }
   };
 
-  // Main single-pass left-to-right scan.
-  const out: string[] = [];
-  let outCursor = 0;
+  // Pass 0: independent linear URL-userinfo span collection (never skips Pass 1 recognizers).
+  const urlSpans: RedactionSpan[] = [];
+  let u = clean.indexOf("://");
+  while (u !== -1) {
+    const auth = parseUrlAuthorityAt(clean, u);
+    if (auth !== null && auth.redactEnd !== -1) {
+      urlSpans.push({ start: auth.authStart, end: auth.redactEnd, text: REDACTED_SECRET_MARKER });
+      u = clean.indexOf("://", auth.redactEnd);
+    } else {
+      u = clean.indexOf("://", u + 3);
+    }
+  }
+
+  // Pass 1: credential/key/Bearer/JWT scan over the untouched normalized input.
+  const credSpans: RedactionSpan[] = [];
   let i = 0;
 
   while (i < len) {
@@ -1938,9 +2311,7 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
         if (end !== -1) {
           const marker =
             km.kind === KEY_KIND_HEADER ? REDACTED_HEADER_MARKER : REDACTED_SECRET_MARKER;
-          if (km.spanStart > outCursor) out.push(clean.slice(outCursor, km.spanStart));
-          out.push(marker);
-          outCursor = end;
+          credSpans.push({ start: km.spanStart, end, text: marker });
           i = Math.max(i + 1, end);
           continue;
         }
@@ -1965,23 +2336,21 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
       if (tokStart < len && !isBareStop(clean.charCodeAt(tokStart))) {
         const markerEnd = markerEndAt(tokStart);
         if (markerEnd !== -1) {
-          if (i > outCursor) out.push(clean.slice(outCursor, i));
-          out.push("Bearer ", clean.slice(tokStart, markerEnd));
-          outCursor = markerEnd;
+          credSpans.push({
+            start: i,
+            end: markerEnd,
+            text: `Bearer ${clean.slice(tokStart, markerEnd)}`,
+          });
           i = markerEnd;
           continue;
         }
         if (startsCredentialAt(tokStart)) {
-          if (i > outCursor) out.push(clean.slice(outCursor, i));
-          out.push("Bearer ");
-          outCursor = tokStart;
+          credSpans.push({ start: i, end: tokStart, text: "Bearer " });
           i = tokStart;
           continue;
         }
         const tokEnd = scanBareValue(tokStart);
-        if (i > outCursor) out.push(clean.slice(outCursor, i));
-        out.push("Bearer ", REDACTED_VALUE);
-        outCursor = tokEnd;
+        credSpans.push({ start: i, end: tokEnd, text: `Bearer ${REDACTED_VALUE}` });
         i = tokEnd;
         continue;
       }
@@ -1990,9 +2359,7 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
       // valid follows it (EOF or bare stop), treat it as the token (M-15).
       if (prevCur !== -1 && lastByBoundary) {
         const tokEnd = scanBareValue(cur);
-        if (i > outCursor) out.push(clean.slice(outCursor, i));
-        out.push("Bearer ", REDACTED_VALUE);
-        outCursor = tokEnd;
+        credSpans.push({ start: i, end: tokEnd, text: `Bearer ${REDACTED_VALUE}` });
         i = tokEnd;
         continue;
       }
@@ -2019,9 +2386,7 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
             break;
           }
         }
-        if (i > outCursor) out.push(clean.slice(outCursor, i));
-        out.push(REDACTED_JWT_MARKER);
-        outCursor = end;
+        credSpans.push({ start: i, end, text: REDACTED_JWT_MARKER });
         i = end;
         continue;
       }
@@ -2030,9 +2395,75 @@ function scanStructuredSecrets(clean: string, boundaries: Uint8Array): string {
     i += 1;
   }
 
-  if (outCursor === 0) return clean;
+  if (urlSpans.length === 0 && credSpans.length === 0) return clean;
+
+  // Pass 2: linear union of sorted urlSpans and credSpans.
+  const out: string[] = [];
+  let outCursor = 0;
+  let ui = 0;
+  let ci = 0;
+  let curStart = -1;
+  let curEnd = -1;
+  let curText = "";
+
+  while (ui < urlSpans.length || ci < credSpans.length) {
+    const us = ui < urlSpans.length ? urlSpans[ui] : undefined;
+    const cs = ci < credSpans.length ? credSpans[ci] : undefined;
+    let next: RedactionSpan;
+    if (us !== undefined && (cs === undefined || us.start < cs.start)) {
+      next = us;
+      ui += 1;
+    } else if (cs !== undefined) {
+      next = cs;
+      ci += 1;
+    } else {
+      break;
+    }
+
+    if (curStart === -1) {
+      curStart = next.start;
+      curEnd = next.end;
+      curText = next.text;
+    } else if (next.start < curEnd) {
+      if (curText === "Bearer ") curText = next.text;
+      if (next.end > curEnd) curEnd = next.end;
+    } else {
+      if (curStart > outCursor) out.push(clean.slice(outCursor, curStart));
+      out.push(curText);
+      outCursor = curEnd;
+      curStart = next.start;
+      curEnd = next.end;
+      curText = next.text;
+    }
+  }
+
+  if (curStart !== -1) {
+    if (curStart > outCursor) out.push(clean.slice(outCursor, curStart));
+    out.push(curText);
+    outCursor = curEnd;
+  }
   if (outCursor < len) out.push(clean.slice(outCursor));
-  return out.join("");
+  const merged = out.join("");
+  if (credSpans.length === 0 || !merged.includes("://")) return merged;
+
+  // Final linear URL-span pass guarantees idempotency if Pass 1 removed a quote/space before a trailing '@'.
+  const finalOut: string[] = [];
+  let finalCursor = 0;
+  let fu = merged.indexOf("://");
+  while (fu !== -1) {
+    const auth = parseUrlAuthorityAt(merged, fu);
+    if (auth !== null && auth.redactEnd !== -1) {
+      if (auth.authStart > finalCursor) finalOut.push(merged.slice(finalCursor, auth.authStart));
+      finalOut.push(REDACTED_SECRET_MARKER);
+      finalCursor = auth.redactEnd;
+      fu = merged.indexOf("://", auth.redactEnd);
+    } else {
+      fu = merged.indexOf("://", fu + 3);
+    }
+  }
+  if (finalCursor === 0) return merged;
+  if (finalCursor < merged.length) finalOut.push(merged.slice(finalCursor));
+  return finalOut.join("");
 }
 
 export function scrubSecretStrings(raw: string): string {

@@ -30,7 +30,7 @@ export const CLEANUP_DELETE_TIMEOUT_MS = 5_000;
 export const DEFAULT_UPLOAD_PUT_TIMEOUT_MS = 120_000;
 
 export const LLM_UPLOAD_SECRET_DENYLIST_NOTE =
-  "Secret/credential files and directories (.git, .ssh, .aws, .gnupg, .omp, .augment, .kube, .config/gh, .env*, *.env, *.key, *.pem, *.p12, *.pfx, *.jks, *.keystore, *.ppk, *.tfstate, id_rsa*, id_ed25519*, id_ecdsa*, id_dsa*, auth.json, agent-secrets.json, mcp.json, agent.db*, config.json, keystore.properties, google-services.json, play-publisher.json, credentials*, .netrc, .npmrc, .git-credentials, .pgpass, .pypirc, and *.bak copies of blocked secret filenames) are blocked.";
+  "Secret/credential files and directories (.git, .ssh, .aws, .gnupg, .omp, .augment, .kube, .docker, .config/gh, .azure/accessTokens.json, .env*, *.env, *.key, *.pem, rotated *.key.*/*.pem.* backups, *.p12, *.pfx, *.jks, *.keystore, *.ppk, *.tfstate, *.tfvars, *.kdbx, id_rsa*, id_ed25519*, id_ecdsa*, id_dsa*, secrets.ya?ml, service-account*.json, token.json, .vault-token, kubeconfig, .htpasswd, auth.json, agent-secrets.json, mcp.json, agent.db*, config.json, keystore.properties, google-services.json, play-publisher.json, credentials*, .netrc, .npmrc, .git-credentials, .pgpass, .pypirc, and *.bak/*.old/*.orig/*.backup copies of blocked secret filenames) are blocked.";
 
 const DENIED_DIR_SEGMENTS: Readonly<Record<string, true>> = {
   ".git": true,
@@ -40,6 +40,7 @@ const DENIED_DIR_SEGMENTS: Readonly<Record<string, true>> = {
   ".omp": true,
   ".augment": true,
   ".kube": true,
+  ".docker": true,
 };
 
 const DENIED_EXACT_NAMES: Readonly<Record<string, true>> = {
@@ -50,6 +51,12 @@ const DENIED_EXACT_NAMES: Readonly<Record<string, true>> = {
   "keystore.properties": true,
   "google-services.json": true,
   "play-publisher.json": true,
+  "secrets.yaml": true,
+  "secrets.yml": true,
+  "token.json": true,
+  ".vault-token": true,
+  "kubeconfig": true,
+  ".htpasswd": true,
   ".netrc": true,
   ".npmrc": true,
   ".git-credentials": true,
@@ -67,6 +74,8 @@ const DENIED_SUFFIXES: readonly string[] = [
   ".keystore",
   ".ppk",
   ".tfstate",
+  ".tfvars",
+  ".kdbx",
 ];
 
 const DENIED_PREFIXES: readonly string[] = [
@@ -79,9 +88,26 @@ const DENIED_PREFIXES: readonly string[] = [
   "credentials",
 ];
 
+const BACKUP_SUFFIXES: readonly string[] = [".bak", ".old", ".orig", ".backup"];
+const ROTATED_KEY_SEGMENT_RE =
+  /^(?:\d+(?:[-_]\d+)*|bak|old|orig|backup|prev|save|sav|tmp|rot|rotated|new|copy|disabled|enc)$/;
+
+function isRotatedKeyFilename(seg: string): boolean {
+  const keyIdx = seg.lastIndexOf(".key.");
+  const pemIdx = seg.lastIndexOf(".pem.");
+  const idx = Math.max(keyIdx, pemIdx);
+  if (idx === -1) return false;
+  const tail = seg.slice(idx + 5);
+  if (tail.length === 0) return false;
+  return tail.split(".").every((part) => ROTATED_KEY_SEGMENT_RE.test(part));
+}
+
 function matchDeniedFileSegment(seg: string): string | undefined {
   if (Object.hasOwn(DENIED_EXACT_NAMES, seg)) {
     return `denied filename "${seg}"`;
+  }
+  if (seg.startsWith("service-account") && seg.endsWith(".json")) {
+    return 'denied file pattern "service-account*.json"';
   }
   for (const prefix of DENIED_PREFIXES) {
     if (seg.startsWith(prefix)) {
@@ -93,32 +119,60 @@ function matchDeniedFileSegment(seg: string): string | undefined {
       return `denied file pattern "*${suffix}"`;
     }
   }
+  if (isRotatedKeyFilename(seg)) {
+    return 'denied rotated key file pattern "*.key.*/*.pem.*"';
+  }
   return undefined;
 }
 
-export function isDeniedLlmUploadPath(filePath: string): string | undefined {
-  const segments = filePath.split(/[\\/]+/).filter((seg) => seg.length > 0);
+function toLowerPathSegments(filePath: string): string[] {
+  return filePath
+    .split(/[\\/]+/)
+    .filter((seg) => seg.length > 0)
+    .map((seg) => seg.toLowerCase());
+}
+
+function stripBackupSuffixes(seg: string): { base: string; stripped: boolean } {
+  let base = seg;
+  let stripped = false;
+  while (true) {
+    const suf = BACKUP_SUFFIXES.find((s) => base.endsWith(s));
+    if (!suf) break;
+    base = base.slice(0, -suf.length);
+    stripped = true;
+  }
+  return { base, stripped };
+}
+
+function findDeniedSecretDir(segments: readonly string[]): string | undefined {
   for (let i = 0; i < segments.length; i++) {
-    const seg = (segments[i] ?? "").toLowerCase();
-    const next = (segments[i + 1] ?? "").toLowerCase();
+    const seg = segments[i] ?? "";
+    const next = segments[i + 1] ?? "";
     if (Object.hasOwn(DENIED_DIR_SEGMENTS, seg)) {
       return `denied directory segment "${seg}"`;
     }
     if (seg === ".config" && next === "gh") {
       return 'denied directory path ".config/gh"';
     }
+    if (seg === ".azure" && stripBackupSuffixes(next).base === "accesstokens.json") {
+      return 'denied credential path ".azure/accessTokens.json"';
+    }
+  }
+  return undefined;
+}
+
+export function isDeniedLlmUploadPath(filePath: string): string | undefined {
+  const segments = toLowerPathSegments(filePath);
+  const dirMatch = findDeniedSecretDir(segments);
+  if (dirMatch) return dirMatch;
+  for (const seg of segments) {
     const direct = matchDeniedFileSegment(seg);
     if (direct) return direct;
-    if (seg.endsWith(".bak")) {
-      let base = seg;
-      while (base.endsWith(".bak")) {
-        base = base.slice(0, -4);
-      }
-      if (base.length > 0) {
-        const bakMatch = matchDeniedFileSegment(base);
-        if (bakMatch) {
-          return `denied backup copy of ${bakMatch}`;
-        }
+    const { base, stripped } = stripBackupSuffixes(seg);
+    if (stripped && base.length > 0) {
+      const bakMatch = matchDeniedFileSegment(base);
+      if (bakMatch) {
+        return `denied backup copy of ${bakMatch}`;
       }
     }
   }
@@ -671,10 +725,6 @@ export async function readLocalFileForLlmUpload(
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     throw new Error("Blocked local file upload: maxBytes must be a positive safe integer.");
   }
-  const rawDenied = isDeniedLlmUploadPath(filePath);
-  if (rawDenied) {
-    throw new Error(`Blocked local file upload (${rawDenied}).`);
-  }
   const cwdReal = await realpath(cwd);
   const cwdStat = await stat(cwdReal);
   if (!cwdStat.isDirectory()) {
@@ -715,7 +765,8 @@ export async function readLocalFileForLlmUpload(
       throw new Error("Blocked local file upload: file identity changed while opening.");
     }
     const relReal = relative(cwdReal, fdReal);
-    const resolvedDenied = isDeniedLlmUploadPath(fdReal) ?? isDeniedLlmUploadPath(relReal);
+    const absSegments = toLowerPathSegments(fdReal);
+    const resolvedDenied = findDeniedSecretDir(absSegments) ?? isDeniedLlmUploadPath(relReal);
     if (resolvedDenied) {
       throw new Error(`Blocked local file upload (${resolvedDenied}).`);
     }

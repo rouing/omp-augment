@@ -34,6 +34,11 @@ export { redactCosmosSecretObject };
 
 export const DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK = 4_000;
 export const MAX_TRANSCRIPT_TOTAL_CHARS = 32_000;
+export const MAX_APPROVAL_PAYLOAD_CHARS = MAX_VFS_LLM_READ_CHARS;
+export const APPROVAL_PAYLOAD_CAP_NOTE =
+  "Caller-supplied approval payload fields are limited to 32,000 rendered characters total per prompt.";
+const MAX_EXISTING_VALUE_PREVIEW_CHARS = 1_200;
+const EXISTING_VALUE_TRUNCATED_NOTICE = "... [existing remote value truncated]";
 const MAX_TRANSCRIPT_MESSAGES = 100;
 const MAX_DISPLAY_NAME_CHARS = 120;
 const DEFAULT_SKILL_MAX_CHARS_PER_FILE = 8_000;
@@ -190,6 +195,7 @@ export interface ApprovalPromptField {
   readonly exact?: boolean;
   readonly kind?: "text" | "exact" | "json" | "payload";
   readonly json?: unknown;
+  readonly existingValue?: boolean;
 }
 
 export interface ExpertDisclosureInput {
@@ -472,25 +478,38 @@ export function buildActionApprovalPrompt(
   },
 ): CosmosApprovalPrompt {
   const maxDisplayChars = opts?.maxDisplayChars ?? 500;
-  const formatField = (field: ApprovalPromptField): string => {
-    const kind = field.kind ?? (field.exact ? "exact" : "text");
-    if (kind === "payload") {
-      const rendered = formatPayloadField(field.value, field.label);
-      return rendered.multiline ? `${rendered.label}:\n${rendered.value}` : `${rendered.label}: ${rendered.value}`;
-    }
-    if (kind === "json") {
-      const rendered = field.json !== undefined
-        ? (JSON.stringify(canonicalizeForDisplay(field.json)) ?? "null")
-        : field.value;
-      return `${field.label}: ${rendered.replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape)}`;
-    }
-    if (kind === "exact") {
-      return `${field.label}: ${formatExactIdentifier(field.value)}`;
-    }
-    return `${field.label}: ${cleanOneLine(field.value, "", maxDisplayChars)}`;
+  const formatFieldList = (list: ReadonlyArray<ApprovalPromptField>): string[] => {
+    let callerPayloadChars = 0;
+    return list.map((field): string => {
+      const kind = field.kind ?? (field.exact ? "exact" : "text");
+      if (kind === "payload") {
+        const isExisting = field.existingValue === true;
+        const rendered = formatPayloadField(field.value, field.label, isExisting);
+        if (!isExisting) {
+          callerPayloadChars += rendered.value.length;
+          if (callerPayloadChars > MAX_APPROVAL_PAYLOAD_CHARS) {
+            const limitLabel = String(MAX_APPROVAL_PAYLOAD_CHARS).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+            throw new Error(
+              `Approval payload exceeds the ${limitLabel}-character reviewable limit (${callerPayloadChars} rendered chars). Split or shorten the payload and retry.`,
+            );
+          }
+        }
+        return rendered.multiline ? `${rendered.label}:\n${rendered.value}` : `${rendered.label}: ${rendered.value}`;
+      }
+      if (kind === "json") {
+        const rendered = field.json !== undefined
+          ? (JSON.stringify(canonicalizeForDisplay(field.json)) ?? "null")
+          : field.value;
+        return `${field.label}: ${rendered.replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape)}`;
+      }
+      if (kind === "exact") {
+        return `${field.label}: ${formatExactIdentifier(field.value)}`;
+      }
+      return `${field.label}: ${cleanOneLine(field.value, "", maxDisplayChars)}`;
+    });
   };
-  const renderedFull = fields.map(formatField);
-  const renderedCompact = opts?.compactFields ? opts.compactFields.map(formatField) : renderedFull;
+  const renderedFull = formatFieldList(fields);
+  const renderedCompact = opts?.compactFields ? formatFieldList(opts.compactFields) : renderedFull;
   const header = opts?.header ? opts.header.replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape) : undefined;
   const fullLines = [`Action: ${actionLabel}`];
   if (header) fullLines.push(header);
@@ -594,13 +613,39 @@ interface ApprovalField {
   multiline?: true;
 }
 
-function formatPayloadField(message: string | undefined, baseLabel = "Message"): ApprovalField {
+function clipEscapedDisplay(safe: string, maxChars: number): string {
+  if (safe.length <= maxChars) return safe;
+  let end = maxChars;
+  if (end > 0) {
+    const prev = safe.charCodeAt(end - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) end--;
+  }
+  const lastSlash = safe.lastIndexOf("\\u", end - 1);
+  if (lastSlash !== -1) {
+    if (safe[lastSlash + 2] === "{") {
+      const close = safe.indexOf("}", lastSlash + 3);
+      if (close !== -1 && close >= end) end = lastSlash;
+    } else if (end - lastSlash < 6) {
+      end = lastSlash;
+    }
+  }
+  return safe.slice(0, end);
+}
+
+function formatPayloadField(
+  message: string | undefined,
+  baseLabel = "Message",
+  existingValue = false,
+): ApprovalField {
   if (message === undefined) return { label: baseLabel, value: "(none)" };
   const safe = escapeFormatChars(message);
   const bytes = Buffer.byteLength(message, "utf8");
-  const prefixed = safe.length === 0
+  const truncated = existingValue && safe.length > MAX_EXISTING_VALUE_PREVIEW_CHARS;
+  const display = truncated ? clipEscapedDisplay(safe, MAX_EXISTING_VALUE_PREVIEW_CHARS) : safe;
+  const body = display.length === 0
     ? "│ (empty)"
-    : safe.split("\n").map((line) => `│ ${line}`).join("\n");
+    : display.split("\n").map((line) => `│ ${line}`).join("\n");
+  const prefixed = truncated ? `${body}\n│ ${EXISTING_VALUE_TRUNCATED_NOTICE}` : body;
   return {
     label: `${baseLabel} (${message.length} chars, ${bytes} bytes)`,
     value: prefixed,
@@ -1095,6 +1140,7 @@ export function formatApprovalPrompt(input: FormatApprovalPromptInput): CosmosAp
 export interface FormatTranscriptOptions {
   maxMessages?: number;
   maxCharsPerBlock?: number;
+  maxTotalChars?: number;
   includeThinking?: boolean;
   includeToolBlocks?: boolean;
 }
@@ -1137,7 +1183,7 @@ function withBlockBody(block: CosmosContentBlock, body: string): CosmosContentBl
   return { kind: "external_event", source: block.source, eventType: block.eventType, summary: body };
 }
 
-function clipBlock(
+export function clipBlock(
   block: CosmosContentBlock,
   maxTotal: number,
 ): { block: CosmosContentBlock; rendered: string; truncated: boolean } | null {
@@ -1152,7 +1198,7 @@ function clipBlock(
   return { block: out, rendered: renderSanitizedBlock(out), truncated: true };
 }
 
-function sanitizeBlock(
+export function sanitizeBlock(
   block: CosmosContentBlock,
   includeThinking: boolean,
   includeToolBlocks: boolean,
@@ -1196,12 +1242,24 @@ export function formatSessionTranscript(
   opts: FormatTranscriptOptions = {},
 ): CosmosTranscriptResult {
   const maxPerBlock = Math.max(1, opts.maxCharsPerBlock ?? DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK);
+  const maxTotalChars = opts.maxTotalChars !== undefined && Number.isFinite(opts.maxTotalChars)
+    ? Math.min(MAX_TRANSCRIPT_TOTAL_CHARS, Math.max(0, Math.floor(opts.maxTotalChars)))
+    : MAX_TRANSCRIPT_TOTAL_CHARS;
   const includeThinking = opts.includeThinking === true;
   const includeToolBlocks = opts.includeToolBlocks !== false;
 
   const noticeText = "[older messages omitted to fit size/message cap]\n";
+  const markerOverhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + 1;
+  if (maxTotalChars < markerOverhead) {
+    return {
+      formatted: "",
+      messages: [],
+      truncatedCount: messages.length,
+      totalTruncated: true,
+    };
+  }
   const overhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + noticeText.length + 2;
-  const bodyBudget = Math.max(0, MAX_TRANSCRIPT_TOTAL_CHARS - overhead);
+  const bodyBudget = Math.max(0, maxTotalChars - overhead);
 
   const maxMessages = opts.maxMessages !== undefined && Number.isFinite(opts.maxMessages)
     ? Math.min(MAX_TRANSCRIPT_MESSAGES, Math.max(1, Math.floor(opts.maxMessages)))
@@ -1290,7 +1348,7 @@ export function formatSessionTranscript(
 
   const chunks = chunksRev.reverse();
   const included = includedRev.reverse();
-  const notice = totalTruncated ? noticeText : "";
+  const notice = totalTruncated && maxTotalChars >= overhead ? noticeText : "";
   const body = chunks.join("\n\n");
   const formatted = [UNTRUSTED_TRANSCRIPT_HEADER, notice + body, UNTRUSTED_TRANSCRIPT_FOOTER]
     .filter((part) => part.length > 0)

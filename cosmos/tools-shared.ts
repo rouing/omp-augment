@@ -6,6 +6,7 @@ import {
   CosmosApiError,
   MAX_AGENT_NAME_CHARS,
   sanitizeErrorSnippet,
+  scrubSecretStrings,
   SINGLE_LINE_DISALLOWED_RE,
   stripControlChars,
 } from "./client-core.ts";
@@ -13,11 +14,14 @@ import {
   cleanOneLine,
   clipTextToBudget,
   formatExpertTarget,
+  formatUntrustedTriggerConfig,
   MAX_TRANSCRIPT_TOTAL_CHARS,
   neutralizeUntrustedMarkers,
+  UNTRUSTED_ENVIRONMENT_LABEL,
   UNTRUSTED_ERROR_LABEL,
   UNTRUSTED_EXPERT_LABEL,
   UNTRUSTED_RESIDENT_LABEL,
+  UNTRUSTED_SPACE_LABEL,
 } from "./format.ts";
 import type { CosmosExtensionApiLike, CosmosExtensionContextLike } from "./guards.ts";
 import { loadCosmosSettings, type CosmosSettings } from "./settings.ts";
@@ -28,12 +32,15 @@ import {
   type CosmosAttachmentEntry,
   type CosmosCloneRepo,
   type CosmosCloudEnvironment,
+  type CosmosEventSource,
   type CosmosExpert,
+  type CosmosPoolDaemon,
   type CosmosResident,
   type CosmosResidentOverrides,
   type CosmosResidentPresence,
   type CosmosResidentSession,
   type CosmosRoutingTarget,
+  type CosmosSkill,
   type CosmosSpace,
 } from "./types.ts";
 
@@ -48,6 +55,8 @@ export const SINGLE_LINE_SCHEMA_PATTERN = "^[^\\r\\n\\t\\x00-\\x1f\\x7f\\u2028\\
 export const MAX_RESOURCE_ID_CHARS = 2_048;
 export const MAX_OUTPUT_URL_CHARS = 4_096;
 export const OVERSIZED_URL_MARKER = "[URL_OMITTED: exceeds output limit]";
+export const VFS_PATH_ALTERED_NOTE =
+  "One or more paths were sanitized for display (pathAltered: true); use fileId when addressing those files.";
 
 export interface CosmosTypeBoxBuilderLike<TSchema = unknown, TObject extends TSchema = TSchema> {
   Object: (
@@ -487,9 +496,10 @@ export function budgetedListPayload<
   items: readonly TItem[],
   render: (item: TItem, remainingChars: number) => TOut,
   maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
-): TEnvelope & Record<TKey, TOut[]> & { truncated?: true; omittedCount?: number } {
+): TEnvelope & Record<TKey, TOut[]> & { untrusted: true; truncated?: true; omittedCount?: number } {
+  const framedEnvelope = { ...envelope, untrusted: true as const };
   const probe = {
-    ...envelope,
+    ...framedEnvelope,
     [key]: [],
     ...(items.length > 0 ? { truncated: true as const, omittedCount: items.length } : {}),
   };
@@ -500,10 +510,10 @@ export function budgetedListPayload<
   const arrayBudget = maxTotalChars - overhead + 2;
   const collected = collectWithinBudget(items, arrayBudget, render);
   return {
-    ...envelope,
+    ...framedEnvelope,
     [key]: collected.items,
     ...(collected.omittedCount > 0 ? { truncated: true as const, omittedCount: collected.omittedCount } : {}),
-  } as TEnvelope & Record<TKey, TOut[]> & { truncated?: true; omittedCount?: number };
+  } as TEnvelope & Record<TKey, TOut[]> & { untrusted: true; truncated?: true; omittedCount?: number };
 }
 
 export function budgetedItemPayload<
@@ -517,21 +527,62 @@ export function budgetedItemPayload<
   stub: TStub,
   render: (remainingChars: number) => TOut,
   maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
-): TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true } {
-  const envelopeOverhead = JSON.stringify({ ...envelope, [key]: null }).length - 4;
+): TEnvelope & Record<TKey, TOut | TStub> & { untrusted: true; truncated?: true } {
+  const framedEnvelope = { ...envelope, untrusted: true as const };
+  const envelopeOverhead = JSON.stringify({ ...framedEnvelope, [key]: null }).length - 4;
   const itemBudget = maxTotalChars - envelopeOverhead;
   if (itemBudget > 0) {
     const rendered = render(itemBudget);
-    const candidate = { ...envelope, [key]: rendered };
+    const candidate = { ...framedEnvelope, [key]: rendered };
     if (JSON.stringify(candidate).length <= maxTotalChars) {
-      return candidate as TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true };
+      return candidate as TEnvelope & Record<TKey, TOut | TStub> & { untrusted: true; truncated?: true };
     }
   }
-  const stubPayload = { ...envelope, [key]: stub, truncated: true as const };
+  const stubPayload = { ...framedEnvelope, [key]: stub, truncated: true as const };
   if (JSON.stringify(stubPayload).length <= maxTotalChars) {
-    return stubPayload as TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true };
+    return stubPayload as TEnvelope & Record<TKey, TOut | TStub> & { untrusted: true; truncated?: true };
   }
   throw new Error(OVERSIZED_ENVELOPE_ERROR);
+}
+
+export function budgetedFramedPayload<TOut extends Record<string, unknown>>(
+  render: (budget: number) => TOut,
+  maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+): TOut & { untrusted: true } {
+  const out = renderWithinBudget(maxTotalChars, maxTotalChars, (budget) => ({
+    ...render(budget),
+    untrusted: true as const,
+  }));
+  if (JSON.stringify(out).length > maxTotalChars) {
+    throw new Error(OVERSIZED_ENVELOPE_ERROR);
+  }
+  return out;
+}
+
+export function cleanNextPageTokenField(
+  token: string | undefined,
+): { nextPageToken: string } | { nextPageTokenOmitted: true } | Record<string, never> {
+  if (!token) return {};
+  const cleaned = cleanId(token) ?? "";
+  if (cleaned !== token) return { nextPageTokenOmitted: true };
+  return { nextPageToken: cleaned };
+}
+
+export function cleanAckField(
+  key: string,
+  value: string | undefined,
+): Record<string, string | true> {
+  if (value === undefined) return {};
+  const cleaned = cleanId(value) ?? "";
+  if (JSON.stringify(cleaned).length > MAX_METADATA_FIELD_CHARS + 2) {
+    return { [`${key}Omitted`]: true };
+  }
+  return { [key]: cleaned };
+}
+
+export function cleanVfsPathField(rawPath: string): { path: string; pathAltered?: true } {
+  const cleaned = cleanId(rawPath) ?? "";
+  return cleaned !== rawPath ? { path: cleaned, pathAltered: true } : { path: cleaned };
 }
 
 export function cleanId(value: string | undefined): string | undefined {
@@ -760,12 +811,77 @@ export function combineSignals(
   return first ?? second;
 }
 
-export function summarizeSpace(space: CosmosSpace) {
+export function summarizeSpace(space: CosmosSpace, maxChars = MAX_TRANSCRIPT_TOTAL_CHARS) {
+  const pinnedCapped = capStringArrayForOutput(space.pinnedExpertIds);
+  return renderWithinBudget(maxChars, maxChars, (budget) => {
+    const pinned = capArrayByBudget(pinnedCapped.items, budget);
+    const omitted = pinnedCapped.omittedCount + pinned.omittedCount;
+    return {
+      untrusted: true as const,
+      untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
+      spaceId: cleanId(space.spaceId) ?? "",
+      displayName: clipName(space.displayName, Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, budget))).text,
+      slug: cleanId(space.slug) ?? "",
+      pinnedExpertIds: pinned.items,
+      ...(omitted > 0 ? { pinnedExpertIdsOmittedCount: omitted } : {}),
+    };
+  });
+}
+
+export function summarizeSkillForAutomation(skill: CosmosSkill, budget: number) {
+  const description = clipTextToBudget(
+    neutralizeText(skill.description),
+    Math.min(MAX_METADATA_FIELD_CHARS, budget),
+  );
+  const spaceIds = capArrayByBudget(skill.spaceIds.map((id) => cleanId(id) ?? ""), budget);
+  const skillId = cleanId(skill.skillId) ?? "";
   return {
-    spaceId: space.spaceId,
-    displayName: space.displayName,
-    slug: space.slug,
-    pinnedExpertIds: space.pinnedExpertIds,
+    skillId,
+    uri: `cosmos:skill/${skillId}`,
+    slug: cleanMetadata(skill.slug) ?? "",
+    description: description.text,
+    ...(description.truncated ? { descriptionTruncated: true } : {}),
+    visibility: skill.visibility,
+    source: skill.source,
+    ...(skill.publishedVersion !== undefined ? { publishedVersion: skill.publishedVersion } : {}),
+    ...(skill.latestVersion !== undefined ? { latestVersion: skill.latestVersion } : {}),
+    pendingReviewCount: skill.pendingReviewCount,
+    canEdit: skill.canEdit,
+    spaceIds: spaceIds.items,
+    ...(spaceIds.omittedCount > 0 ? { spaceIdsOmittedCount: spaceIds.omittedCount } : {}),
+    manualOnly: skill.manualOnly,
+    ...(skill.resourceVersion !== undefined ? { resourceVersion: skill.resourceVersion } : {}),
+  };
+}
+
+export function summarizeEventSource(src: CosmosEventSource, budget: number) {
+  const name = clipName(src.name, MAX_METADATA_FIELD_CHARS);
+  const slug = cleanId(src.slug);
+  const eventSourceId = cleanId(src.eventSourceId) ?? "";
+  return {
+    eventSourceId,
+    uri: `cosmos:trigger/${eventSourceId}`,
+    name: name.text,
+    ...(name.truncated ? { nameTruncated: true } : {}),
+    eventSourceType: src.eventSourceType,
+    active: src.active,
+    ...(src.resourceVersion !== undefined ? { resourceVersion: src.resourceVersion } : {}),
+    ...(slug !== undefined ? { slug } : {}),
+    config: formatUntrustedTriggerConfig(src.config, budget),
+  };
+}
+
+export function summarizePoolDaemon(daemon: CosmosPoolDaemon): CosmosPoolDaemon {
+  return {
+    vmId: cleanId(daemon.vmId) ?? "",
+    ...(daemon.name !== undefined ? { name: cleanMetadata(daemon.name) } : {}),
+    ...(daemon.slotsTotal !== undefined ? { slotsTotal: daemon.slotsTotal } : {}),
+    ...(daemon.slotsInUse !== undefined ? { slotsInUse: daemon.slotsInUse } : {}),
+    ...(daemon.workspacePath !== undefined ? { workspacePath: cleanMetadata(daemon.workspacePath) } : {}),
+    ...(daemon.connectedAt !== undefined ? { connectedAt: cleanMetadata(daemon.connectedAt) } : {}),
+    ...(daemon.lastHeartbeat !== undefined ? { lastHeartbeat: cleanMetadata(daemon.lastHeartbeat) } : {}),
+    ...(daemon.poolId !== undefined ? { poolId: cleanId(daemon.poolId) } : {}),
+    ...(daemon.cliVersion !== undefined ? { cliVersion: cleanMetadata(daemon.cliVersion) } : {}),
   };
 }
 
@@ -1037,25 +1153,29 @@ export function detailExpert(
 }
 
 export function summarizeSession(agent: CosmosAgent, messageCount?: number) {
+  const vmErrorMessage = agent.vmErrorMessage !== undefined
+    ? clipNeutralized(scrubSecretStrings(agent.vmErrorMessage))
+    : undefined;
   return {
-    agentId: agent.agentId,
-    agentName: agent.agentName,
+    untrusted: true as const,
+    agentId: cleanId(agent.agentId) ?? "",
+    agentName: cleanMetadata(agent.agentName) ?? "",
     status: agent.status,
-    expertId: agent.expertId,
-    spaceId: agent.spaceId,
-    model: agent.model,
-    reasoningEffort: agent.reasoningEffort,
-    executionEnvironment: agent.executionEnvironment,
-    daemonPoolId: agent.daemonPoolId,
-    daemonId: agent.daemonId,
-    environmentId: agent.environmentId,
-    ...(agent.parentAgentId ? { parentAgentId: agent.parentAgentId } : {}),
-    residentId: agent.residentId,
-    archived: agent.archived,
-    createdAt: agent.createdAt,
-    updatedAt: agent.updatedAt,
-    vmStatus: agent.vmStatus,
-    vmErrorMessage: agent.vmErrorMessage,
+    ...(agent.expertId !== undefined ? { expertId: cleanId(agent.expertId) } : {}),
+    ...(agent.spaceId !== undefined ? { spaceId: cleanId(agent.spaceId) } : {}),
+    ...(agent.model !== undefined ? { model: cleanMetadata(agent.model) } : {}),
+    ...(agent.reasoningEffort !== undefined ? { reasoningEffort: cleanMetadata(agent.reasoningEffort) } : {}),
+    ...(agent.executionEnvironment !== undefined ? { executionEnvironment: cleanMetadata(agent.executionEnvironment) } : {}),
+    ...(agent.daemonPoolId !== undefined ? { daemonPoolId: cleanId(agent.daemonPoolId) } : {}),
+    ...(agent.daemonId !== undefined ? { daemonId: cleanId(agent.daemonId) } : {}),
+    ...(agent.environmentId !== undefined ? { environmentId: cleanId(agent.environmentId) } : {}),
+    ...(agent.parentAgentId ? { parentAgentId: cleanId(agent.parentAgentId) } : {}),
+    ...(agent.residentId !== undefined ? { residentId: cleanId(agent.residentId) } : {}),
+    ...(agent.archived !== undefined ? { archived: agent.archived } : {}),
+    ...(agent.createdAt !== undefined ? { createdAt: cleanMetadata(agent.createdAt) } : {}),
+    ...(agent.updatedAt !== undefined ? { updatedAt: cleanMetadata(agent.updatedAt) } : {}),
+    ...(agent.vmStatus !== undefined ? { vmStatus: cleanMetadata(agent.vmStatus) } : {}),
+    ...(vmErrorMessage !== undefined ? { vmErrorMessage } : {}),
     ...(messageCount !== undefined ? { messageCount } : {}),
   };
 }
@@ -1155,19 +1275,61 @@ export function summarizeResident(
   });
 }
 
-export function summarizeEnvironment(env: CosmosCloudEnvironment) {
-  return {
-    id: env.id,
-    kind: env.kind,
-    displayName: env.displayName,
-    ...(env.description !== undefined ? { description: env.description } : {}),
-    ...(env.visibility !== undefined ? { visibility: env.visibility } : {}),
-    ...(env.sandboxProviderId !== undefined ? { sandboxProviderId: env.sandboxProviderId } : {}),
-    ...(env.currentVersion !== undefined ? { currentVersion: env.currentVersion } : {}),
-    ...(env.status !== undefined ? { status: env.status } : {}),
-    ...(env.poolStatus !== undefined ? { poolStatus: env.poolStatus } : {}),
-    ...(env.unpooled !== undefined ? { unpooled: env.unpooled } : {}),
-  };
+export interface SummarizedEnvironment extends CosmosCloudEnvironment {
+  untrusted: true;
+  untrustedContentLabel: string;
+  displayNameTruncated?: boolean;
+  descriptionTruncated?: boolean;
+}
+
+export function summarizeEnvironment(
+  env: CosmosCloudEnvironment,
+  maxChars = MAX_TRANSCRIPT_TOTAL_CHARS,
+): SummarizedEnvironment {
+  return renderWithinBudget(maxChars, maxChars, (budget) => {
+    const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, budget));
+    const displayName = clipName(env.displayName, textCap);
+    const description = env.description !== undefined
+      ? clipTextToBudget(neutralizeText(env.description), textCap)
+      : undefined;
+    const currentVersion = env.currentVersion !== undefined
+      ? (typeof env.currentVersion === "string" ? cleanMetadata(env.currentVersion) : env.currentVersion)
+      : undefined;
+    return {
+      untrusted: true as const,
+      untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
+      id: cleanId(env.id) ?? "",
+      kind: env.kind,
+      displayName: displayName.text,
+      ...(displayName.truncated ? { displayNameTruncated: true } : {}),
+      ...(description !== undefined
+        ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+        : {}),
+      ...(env.visibility !== undefined ? { visibility: cleanMetadata(env.visibility) } : {}),
+      ...(env.sandboxProviderId !== undefined ? { sandboxProviderId: cleanId(env.sandboxProviderId) } : {}),
+      ...(currentVersion !== undefined ? { currentVersion } : {}),
+      ...(env.status !== undefined ? { status: cleanMetadata(env.status) } : {}),
+      ...(env.poolStatus !== undefined
+        ? {
+            poolStatus: {
+              ...(env.poolStatus.daemonsOnline !== undefined ? { daemonsOnline: env.poolStatus.daemonsOnline } : {}),
+              ...(env.poolStatus.slotsTotal !== undefined ? { slotsTotal: env.poolStatus.slotsTotal } : {}),
+              ...(env.poolStatus.slotsInUse !== undefined ? { slotsInUse: env.poolStatus.slotsInUse } : {}),
+            },
+          }
+        : {}),
+      ...(env.unpooled !== undefined
+        ? {
+            unpooled: {
+              ...(env.unpooled.vmId !== undefined ? { vmId: cleanId(env.unpooled.vmId) } : {}),
+              ...(env.unpooled.workspacePath !== undefined ? { workspacePath: cleanMetadata(env.unpooled.workspacePath) } : {}),
+              ...(env.unpooled.maxAgents !== undefined ? { maxAgents: env.unpooled.maxAgents } : {}),
+              ...(env.unpooled.currentAgentCount !== undefined ? { currentAgentCount: env.unpooled.currentAgentCount } : {}),
+            },
+          }
+        : {}),
+    };
+  });
 }
 
 export function trySaveAttachment(

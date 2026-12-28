@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+  MAX_TRANSCRIPT_TOTAL_CHARS,
   UNTRUSTED_EXPERT_LABEL,
+  UNTRUSTED_SPACE_LABEL,
   formatApprovalPrompt,
   formatSessionTranscript,
 } from "../format.ts";
@@ -36,9 +38,13 @@ import {
   MIN_POLL_TIMEOUT_SECONDS,
   SINGLE_LINE_SCHEMA_PATTERN,
   asParamsRecord,
+  budgetedFramedPayload,
   budgetedItemPayload,
   budgetedListPayload,
+  capArrayByBudget,
   clampInteger,
+  cleanId,
+  cleanNextPageTokenField,
   combineSignals,
   detailExpert,
   formatErrorMessage,
@@ -122,9 +128,10 @@ interface FinishTurnOptions {
 
 async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
   const baseExtra = opts.extraFields ?? {};
+  const displayAgentId = cleanId(opts.agentId) ?? "unknown";
   if (!opts.shouldWait) {
     return makeJsonResult({
-      agentId: opts.agentId,
+      agentId: displayAgentId,
       ...baseExtra,
       status: opts.initialStatus,
       settled: false,
@@ -136,7 +143,7 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
     });
   }
   const pollCtx = opts.ctx;
-  setCosmosWorkingMessage(pollCtx, `Cosmos: polling ${opts.agentId}…`);
+  setCosmosWorkingMessage(pollCtx, `Cosmos: polling ${displayAgentId}…`);
   try {
     const pollResult = await pollAgentUntilSettled({
       client: opts.client,
@@ -147,10 +154,10 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
       signal: opts.pollSignal,
       messageLimit: opts.settings.defaultListLimit,
       onProgress: (event) => {
-        setCosmosWorkingMessage(pollCtx, `Cosmos ${opts.agentId}: ${event.status}`);
+        setCosmosWorkingMessage(pollCtx, `Cosmos ${displayAgentId}: ${event.status}`);
         opts.onUpdate?.({
-          content: [{ type: "text", text: `Cosmos session ${opts.agentId}: ${event.status}` }],
-          details: { agentId: opts.agentId, status: event.status, ...baseExtra },
+          content: [{ type: "text", text: `Cosmos session ${displayAgentId}: ${event.status}` }],
+          details: { agentId: displayAgentId, status: event.status, ...baseExtra },
         });
       },
     });
@@ -160,7 +167,7 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
       maxCharsPerBlock: opts.settings.transcriptMaxCharsPerBlock,
     });
     return makeJsonResult({
-      agentId: opts.agentId,
+      agentId: displayAgentId,
       ...baseExtra,
       ...settledExtra,
       status: pollResult.status,
@@ -173,7 +180,7 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
     });
   } catch (err) {
     return makeJsonResult({
-      agentId: opts.agentId,
+      agentId: displayAgentId,
       ...baseExtra,
       status: "UNKNOWN",
       settled: false,
@@ -201,14 +208,15 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
   const finishCreatedSession = async (
     input: FinishCreatedSessionInput,
   ): Promise<CosmosToolResult> => {
+    const displayAgentId = cleanId(input.agentId) ?? "unknown";
     input.onUpdate?.({
-      content: [{ type: "text", text: `Launched Cosmos session ${input.agentId}` }],
-      details: { agentId: input.agentId, agentName: input.agentName },
+      content: [{ type: "text", text: `Launched Cosmos session ${displayAgentId}` }],
+      details: { agentId: displayAgentId, agentName: cleanId(input.agentName) ?? "" },
     });
 
     if (input.pollSignal?.aborted) {
       return makeJsonResult({
-        agentId: input.agentId,
+        agentId: displayAgentId,
         agentName: input.agentName,
         status: input.initialStatus ?? "STARTING",
         settled: false,
@@ -399,10 +407,15 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
     Type.Object({}, { additionalProperties: false }),
     async (_params, signal, _ctx, _settings, client) => {
       const res = await client.listSpaces(signal);
-      return {
-        spaces: res.spaces.map(summarizeSpace),
-        ...(res.unavailable ? { unavailable: true } : {}),
-      };
+      return budgetedListPayload(
+        {
+          untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
+          ...(res.unavailable ? { unavailable: true } : {}),
+        },
+        "spaces",
+        res.spaces,
+        (space, remaining) => summarizeSpace(space, remaining),
+      );
     },
   );
 
@@ -455,7 +468,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       const filtered = res.experts.filter((expert) => matchesExpertQuery(expert, query));
       return budgetedListPayload(
         {
-          ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}),
+          ...cleanNextPageTokenField(res.nextPageToken),
           ...(res.totalCount !== undefined ? { totalCount: res.totalCount } : {}),
         },
         "experts",
@@ -537,11 +550,15 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       const counts = includeMessageCounts && res.agents.length > 0
         ? await client.batchGetMessageCounts(res.agents.map((agent) => agent.agentId), signal)
         : {};
-      return {
-        sessions: res.agents.map((agent) => summarizeSession(agent, counts[agent.agentId])),
-        hasMore: res.hasMore,
-        ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}),
-      };
+      return budgetedListPayload(
+        {
+          hasMore: res.hasMore,
+          ...cleanNextPageTokenField(res.nextPageToken),
+        },
+        "sessions",
+        res.agents,
+        (agent) => summarizeSession(agent, counts[agent.agentId]),
+      );
     },
   );
 
@@ -571,24 +588,44 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
         client.getMessages({ agentId, limit: messageLimit, signal }),
         listWorkerSessions ? listWorkerSessions(agentId, { signal }) : Promise.resolve(undefined),
       ]);
-      const formatted = formatSessionTranscript(msgResult.messages, {
-        maxMessages: messageLimit,
-        maxCharsPerBlock: settings.transcriptMaxCharsPerBlock,
-        includeThinking,
-        includeToolBlocks,
+      const sessionSummary = summarizeSession(agent);
+      const workerSummaries = workersResult?.workers.map((worker) => summarizeSession(worker));
+      const workersBudget = workerSummaries
+        ? Math.min(Math.floor(MAX_TRANSCRIPT_TOTAL_CHARS / 2), Math.max(0, MAX_TRANSCRIPT_TOTAL_CHARS - 2_000))
+        : 0;
+      const cappedWorkers = workerSummaries ? capArrayByBudget(workerSummaries, workersBudget) : undefined;
+      const workersFields = cappedWorkers
+        ? {
+            workers: cappedWorkers.items,
+            workersTruncated: Boolean(workersResult?.truncated || cappedWorkers.omittedCount > 0),
+            ...(cappedWorkers.omittedCount > 0 ? { workersOmittedCount: cappedWorkers.omittedCount } : {}),
+          }
+        : {};
+      const overhead = JSON.stringify({
+        untrusted: true,
+        session: sessionSummary,
+        transcript: "",
+        truncatedCount: 999999,
+        totalTruncated: true,
+        ...workersFields,
+      }).length;
+      return budgetedFramedPayload((budget) => {
+        const transcriptMax = Math.max(0, Math.min(budget, MAX_TRANSCRIPT_TOTAL_CHARS - overhead));
+        const formatted = formatSessionTranscript(msgResult.messages, {
+          maxMessages: messageLimit,
+          maxCharsPerBlock: Math.min(settings.transcriptMaxCharsPerBlock, Math.max(1, transcriptMax)),
+          maxTotalChars: transcriptMax,
+          includeThinking,
+          includeToolBlocks,
+        });
+        return {
+          session: sessionSummary,
+          transcript: formatted.formatted,
+          truncatedCount: formatted.truncatedCount,
+          totalTruncated: formatted.totalTruncated,
+          ...workersFields,
+        };
       });
-      return {
-        session: summarizeSession(agent),
-        transcript: formatted.formatted,
-        truncatedCount: formatted.truncatedCount,
-        totalTruncated: formatted.totalTruncated,
-        ...(workersResult
-          ? {
-              workers: workersResult.workers.map((worker) => summarizeSession(worker)),
-              workersTruncated: workersResult.truncated,
-            }
-          : {}),
-      };
     },
   );
 

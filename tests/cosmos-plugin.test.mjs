@@ -9239,3 +9239,492 @@ test("cosmos/wave5r1: multi-file skill proposal preserves siblings, refuses part
     assert.deepEqual(expPromptRes, { handled: true });
   }
 });
+
+// ---------- Wave 0 Regression Tests (P1-2, P1-3, S3-11) ----------
+
+test("wave0 P1-3: convertCosmosMessagesToExtensionMessages sanitizes & clips all blocks, fallbacks, and decoded JSON tool args", () => {
+  const maxChars = 60;
+  const esc = "\x1b[31m";
+  const bidi = "\u202E";
+  const longBody = `START_${"x".repeat(200)}_END`;
+  const messages = [
+    // User msg.text fallback (blocks: [])
+    { id: "u-fb", role: "user", text: `hi ${esc}${bidi} ${longBody}`, blocks: [], createdAt: "2026-12-28T00:00:00Z" },
+    // Assistant msg.text fallback (blocks: [])
+    { id: "a-fb", role: "assistant", text: `resp ${esc}${bidi} ${longBody}`, blocks: [], createdAt: "2026-12-28T00:00:01Z" },
+    // Assistant with thinking, text, external_event, tool_use (escaped \u001b inside JSON + invalid JSON), tool_result
+    {
+      id: "a-rich",
+      role: "assistant",
+      text: "",
+      blocks: [
+        { kind: "thinking", content: `think ${esc} ${longBody}` },
+        { kind: "text", text: `text ${esc} ${longBody}` },
+        { kind: "external_event", source: `ci${esc}`, eventType: `build${bidi}`, summary: `sum ${esc} ${longBody}` },
+        {
+          kind: "tool_use",
+          toolUseId: `call-json-${esc}`,
+          toolName: `my_tool_${bidi}`,
+          inputJson: `{"k\\u001b[31m":"v\\u001b[31m ${longBody}","nested":{"arr":["\\u001b[32mok"]}}`,
+        },
+        {
+          kind: "tool_use",
+          toolUseId: "call-raw",
+          toolName: "bad_tool",
+          inputJson: `{broken ${esc} ${longBody}`,
+        },
+        {
+          kind: "tool_result",
+          toolUseId: "call-raw",
+          content: `res ${esc} ${longBody}`,
+          isError: true,
+        },
+      ],
+      createdAt: "2026-12-28T00:00:02Z",
+    },
+  ];
+
+  const out = convertCosmosMessagesToExtensionMessages(messages, {
+    seenIds: new Set(),
+    status: "IDLE",
+    model: "synth-model",
+    toolNameByCallId: new Map(),
+    transcriptMaxCharsPerBlock: maxChars,
+  });
+
+  // Walk decoded strings and keys directly (JSON.stringify escapes ESC as "\\u001b", masking leaks).
+  const assertNoEscOrBidi = (value, trail = "$") => {
+    if (typeof value === "string") {
+      assert.equal(value.includes("\u001b"), false, `decoded ESC leaked at ${trail}`);
+      assert.equal(value.includes("\u202E"), false, `raw bidi leaked at ${trail}`);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, idx) => assertNoEscOrBidi(item, `${trail}[${idx}]`));
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) {
+        assertNoEscOrBidi(k, `${trail}.<key>`);
+        assertNoEscOrBidi(v, `${trail}.${k}`);
+      }
+    }
+  };
+  assertNoEscOrBidi(out);
+
+  // User and assistant msg.text fallbacks are sanitized and clipped.
+  assert.equal(out[0].role, "user");
+  assert.ok(out[0].content.length < longBody.length);
+  assert.equal(out[1].role, "assistant");
+  assert.ok(out[1].content[0].text.length < longBody.length);
+
+  // Rich assistant message preserves thinking, clips text/external_event/tool_result, sanitizes decoded JSON tool args + _raw fallback.
+  const rich = out.find((m) => m.role === "assistant" && m.content.some((c) => c.type === "thinking"));
+  assert.ok(rich);
+  const thinkBlock = rich.content.find((c) => c.type === "thinking");
+  assert.ok(thinkBlock.thinking.length < longBody.length);
+  const textBlock = rich.content.find((c) => c.type === "text" && c.text.startsWith("text"));
+  assert.ok(textBlock.text.length < longBody.length);
+  const extBlock = rich.content.find((c) => c.type === "text" && c.text.includes("[external_event]"));
+  assert.ok(extBlock.text.length < longBody.length);
+
+  const jsonTool = rich.content.find((c) => c.type === "toolCall" && c.id.startsWith("call-json-"));
+  assert.ok(jsonTool);
+  assertNoEscOrBidi(jsonTool.arguments, "jsonTool.arguments");
+  assert.ok(JSON.stringify(jsonTool.arguments).length <= maxChars);
+  assert.equal(jsonTool.arguments._truncated, true);
+  const [argKey, argVal] = Object.entries(jsonTool.arguments).find(([k]) => k !== "_truncated");
+  assert.equal(argKey.includes("\u001b"), false);
+  assert.ok(argVal.length < longBody.length);
+
+  const rawTool = rich.content.find((c) => c.type === "toolCall" && c.id === "call-raw");
+  assert.ok(rawTool);
+  assert.equal(typeof rawTool.arguments._raw, "string");
+  assert.equal(rawTool.arguments._raw.includes("\x1b"), false);
+  assert.ok(rawTool.arguments._raw.length < longBody.length);
+
+  const toolResult = out.find((m) => m.role === "toolResult");
+  assert.ok(toolResult);
+  assert.equal(toolResult.content[0].text.includes("\u001b"), false);
+  assert.ok(toolResult.content[0].text.length < longBody.length);
+});
+
+test("wave0 A-10/A-11: tool args stay within shared per-block cap, preserve colliding keys, and keep long shared-prefix IDs distinct", () => {
+  const maxChars = 100;
+  const wideObj = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`key_${i}`, `val_${i}`]));
+  const largeArr = { items: Array.from({ length: 200 }, (_, i) => `item_${i}`) };
+  const colliding = JSON.stringify({ "a\u200b": 1, a: 2 });
+  const argOut = convertCosmosMessagesToExtensionMessages(
+    [
+      {
+        id: "m-a10-a11-args",
+        role: "assistant",
+        text: "",
+        blocks: [
+          { kind: "tool_use", toolUseId: "wide", toolName: "t_wide", inputJson: JSON.stringify(wideObj) },
+          { kind: "tool_use", toolUseId: "arr", toolName: "t_arr", inputJson: JSON.stringify(largeArr) },
+          { kind: "tool_use", toolUseId: "col", toolName: "t_col", inputJson: colliding },
+        ],
+        createdAt: "2026-12-28T00:00:00Z",
+      },
+    ],
+    {
+      seenIds: new Set(),
+      status: "IDLE",
+      model: "synth-model",
+      toolNameByCallId: new Map(),
+      transcriptMaxCharsPerBlock: maxChars,
+    },
+  );
+
+  const argAssistant = argOut.find((m) => m.role === "assistant");
+  assert.ok(argAssistant);
+  const wideCall = argAssistant.content.find((c) => c.id === "wide");
+  assert.ok(JSON.stringify(wideCall.arguments).length <= maxChars);
+  assert.equal(wideCall.arguments._truncated, true);
+
+  const arrCall = argAssistant.content.find((c) => c.id === "arr");
+  assert.ok(JSON.stringify(arrCall.arguments).length <= maxChars);
+  assert.equal(
+    arrCall.arguments._truncated === true || arrCall.arguments.items.includes("... [truncated]"),
+    true,
+  );
+
+  const colCall = argAssistant.content.find((c) => c.id === "col");
+  assert.equal(Object.keys(colCall.arguments).length, 2);
+  assert.deepEqual(Object.values(colCall.arguments).sort((x, y) => x - y), [1, 2]);
+
+  // Use a realistic block budget (>136-char tool_result header) for >120-char shared-prefix ID matching.
+  const sharedPrefix = "call_".repeat(30); // 150 chars
+  const longIdA = `${sharedPrefix}_alpha`;
+  const longIdB = `${sharedPrefix}_beta`;
+  const idOut = convertCosmosMessagesToExtensionMessages(
+    [
+      {
+        id: "m-a11-ids",
+        role: "assistant",
+        text: "",
+        blocks: [
+          { kind: "tool_use", toolUseId: longIdA, toolName: "tool_alpha", inputJson: "{}" },
+          { kind: "tool_use", toolUseId: longIdB, toolName: "tool_beta", inputJson: "{}" },
+        ],
+        createdAt: "2026-12-28T00:00:00Z",
+      },
+      {
+        id: "m-a11-results",
+        role: "user",
+        text: "",
+        blocks: [
+          { kind: "tool_result", toolUseId: longIdA, content: "ok-a", isError: false },
+          { kind: "tool_result", toolUseId: longIdB, content: "ok-b", isError: false },
+        ],
+        createdAt: "2026-12-28T00:00:01Z",
+      },
+    ],
+    {
+      seenIds: new Set(),
+      status: "IDLE",
+      model: "synth-model",
+      toolNameByCallId: new Map(),
+      transcriptMaxCharsPerBlock: 400,
+    },
+  );
+
+  const idAssistant = idOut.find((m) => m.role === "assistant");
+  assert.ok(idAssistant);
+  const alphaCall = idAssistant.content.find((c) => c.name === "tool_alpha");
+  const betaCall = idAssistant.content.find((c) => c.name === "tool_beta");
+  assert.notEqual(alphaCall.id, betaCall.id);
+  assert.ok(alphaCall.id.length <= 120);
+  assert.ok(betaCall.id.length <= 120);
+
+  const results = idOut.filter((m) => m.role === "toolResult");
+  const resA = results.find((r) => r.content[0].text === "ok-a");
+  const resB = results.find((r) => r.content[0].text === "ok-b");
+  assert.equal(resA.toolCallId, alphaCall.id);
+  assert.equal(resA.toolName, "tool_alpha");
+  assert.equal(resB.toolCallId, betaCall.id);
+  assert.equal(resB.toolName, "tool_beta");
+});
+
+test("wave0 A-10 edge cases: _raw wrapper/escaping and incoming _truncated collision stay within cap 500", () => {
+  const cap = 500;
+  const out = convertCosmosMessagesToExtensionMessages(
+    [
+      {
+        id: "m-a10-edge",
+        role: "assistant",
+        text: "",
+        blocks: [
+          { kind: "tool_use", toolUseId: "malformed", toolName: "t_bad", inputJson: "0".repeat(1_000) },
+          { kind: "tool_use", toolUseId: "root-arr", toolName: "t_arr", inputJson: JSON.stringify(Array(1_000).fill(0)) },
+          {
+            kind: "tool_use",
+            toolUseId: "trunc-col",
+            toolName: "t_trunc",
+            inputJson: JSON.stringify({ _truncated: false, a: "x".repeat(1_000) }),
+          },
+        ],
+        createdAt: "2026-12-28T00:00:00Z",
+      },
+    ],
+    {
+      seenIds: new Set(),
+      status: "IDLE",
+      model: "synth-model",
+      toolNameByCallId: new Map(),
+      transcriptMaxCharsPerBlock: cap,
+    },
+  );
+
+  const assistant = out.find((m) => m.role === "assistant");
+  assert.ok(assistant);
+
+  const malformed = assistant.content.find((c) => c.id === "malformed");
+  assert.ok(JSON.stringify(malformed.arguments).length <= cap);
+  assert.equal(typeof malformed.arguments._raw, "string");
+
+  const rootArr = assistant.content.find((c) => c.id === "root-arr");
+  assert.ok(JSON.stringify(rootArr.arguments).length <= cap);
+  assert.equal(typeof rootArr.arguments._raw, "string");
+
+  const truncCol = assistant.content.find((c) => c.id === "trunc-col");
+  assert.ok(JSON.stringify(truncCol.arguments).length <= cap);
+  assert.equal(truncCol.arguments._truncated, false);
+  const markerKey = Object.keys(truncCol.arguments).find((k) => k.startsWith("_truncated#"));
+  assert.ok(markerKey, "expected disambiguated _truncated#<hash> marker");
+  assert.equal(truncCol.arguments[markerKey], true);
+});
+
+test("wave0 R3-2: sanitized _truncated collision reserves hash marker and quote-heavy root array keeps _truncated: true", () => {
+  const cap = 500;
+  const arrCap = 200;
+  const quoteArr = Array.from({ length: 100 }, () => '"quoted\\"val"');
+  const nums = Array.from({ length: 500 }, (_, i) => i + 1);
+
+  const sanitizedOut = convertCosmosMessagesToExtensionMessages(
+    [
+      {
+        id: "m-r3-2-trunc",
+        role: "assistant",
+        text: "",
+        blocks: [
+          {
+            kind: "tool_use",
+            toolUseId: "sanitized-trunc",
+            toolName: "t_trunc",
+            inputJson: JSON.stringify({ "_truncated\u200b": false, nums }),
+          },
+        ],
+        createdAt: "2026-12-28T00:00:00Z",
+      },
+    ],
+    {
+      seenIds: new Set(),
+      status: "IDLE",
+      model: "synth-model",
+      toolNameByCallId: new Map(),
+      transcriptMaxCharsPerBlock: cap,
+    },
+  );
+
+  const sanitizedCall = sanitizedOut.find((m) => m.role === "assistant").content.find((c) => c.id === "sanitized-trunc");
+  assert.ok(JSON.stringify(sanitizedCall.arguments).length <= cap);
+  assert.equal(sanitizedCall.arguments._truncated, false);
+  const markerKey = Object.keys(sanitizedCall.arguments).find((k) => k.startsWith("_truncated#"));
+  assert.ok(markerKey, "expected disambiguated _truncated#<hash> marker");
+  assert.equal(sanitizedCall.arguments[markerKey], true);
+
+  const arrOut = convertCosmosMessagesToExtensionMessages(
+    [
+      {
+        id: "m-r3-2-arr",
+        role: "assistant",
+        text: "",
+        blocks: [
+          {
+            kind: "tool_use",
+            toolUseId: "quote-arr",
+            toolName: "t_arr",
+            inputJson: JSON.stringify(quoteArr),
+          },
+        ],
+        createdAt: "2026-12-28T00:00:00Z",
+      },
+    ],
+    {
+      seenIds: new Set(),
+      status: "IDLE",
+      model: "synth-model",
+      toolNameByCallId: new Map(),
+      transcriptMaxCharsPerBlock: arrCap,
+    },
+  );
+
+  const arrCall = arrOut.find((m) => m.role === "assistant").content.find((c) => c.id === "quote-arr");
+  assert.ok(JSON.stringify(arrCall.arguments).length <= arrCap);
+  assert.equal(arrCall.arguments._truncated, true);
+
+  // Paired sanitized-key collision ("_truncated\u200b" + "_truncated") keeps marker across caps.
+  for (const pairedCap of [495, 500]) {
+    const pairedOut = convertCosmosMessagesToExtensionMessages(
+      [
+        {
+          id: `m-r3-3-paired-${pairedCap}`,
+          role: "assistant",
+          text: "",
+          blocks: [
+            {
+              kind: "tool_use",
+              toolUseId: `paired-trunc-${pairedCap}`,
+              toolName: "t_paired",
+              inputJson: JSON.stringify({ "_truncated\u200b": false, _truncated: false, nums }),
+            },
+          ],
+          createdAt: "2026-12-28T00:00:00Z",
+        },
+      ],
+      {
+        seenIds: new Set(),
+        status: "IDLE",
+        model: "synth-model",
+        toolNameByCallId: new Map(),
+        transcriptMaxCharsPerBlock: pairedCap,
+      },
+    );
+    const pairedCall = pairedOut
+      .find((m) => m.role === "assistant")
+      .content.find((c) => c.id === `paired-trunc-${pairedCap}`);
+    assert.ok(JSON.stringify(pairedCall.arguments).length <= pairedCap);
+    const trueMarker = Object.entries(pairedCall.arguments).find(
+      ([k, v]) => k.startsWith("_truncated#") && v === true,
+    );
+    assert.ok(trueMarker, `expected collision-free _truncated#<hash>: true marker at cap ${pairedCap}`);
+  }
+});
+
+test("wave0 P1-2/S3-11: cosmos_list_spaces, cosmos_list_sessions, and cosmos_get_session frame untrusted outputs, scrub vmErrorMessage, and stay bounded", async () => {
+  const vmSecret = ["vm", "err", "canary", "42"].join("_");
+  const mock = makeMockPi(["read"]);
+  const client = makeMockClient({
+    listSpaces: async () => ({
+      spaces: [{
+        spaceId: "sp-1\x1b[31m",
+        displayName: `Space\u202E ${"S".repeat(1_000)}`,
+        slug: "space-one\x1b[31m",
+        pinnedExpertIds: ["exp-1\x1b[31m"],
+      }],
+    }),
+    listAgents: async () => ({
+      agents: [{
+        agentId: "ag-1\x1b[31m",
+        agentName: "Agent\u202E1",
+        status: "IDLE",
+        vmErrorMessage: `boot failed token=${vmSecret}`,
+      }],
+      hasMore: false,
+      nextPageToken: "tok\x1b[31m",
+    }),
+    getAgent: async () => ({
+      agentId: "ag-1\x1b[31m",
+      agentName: "Agent\u202E1",
+      status: "IDLE",
+      vmErrorMessage: `boot failed token=${vmSecret}`,
+    }),
+    getMessages: async () => ({
+      messages: [makeMessage("m1", "assistant", "M".repeat(40_000))],
+    }),
+    listWorkerSessions: async () => ({
+      workers: Array.from({ length: 10 }, (_, i) => ({
+        agentId: `wk-${i}\x1b[31m`,
+        agentName: `Worker\u202E${i}`,
+        status: "IDLE",
+        vmErrorMessage: `worker error token=${vmSecret}`,
+      })),
+      truncated: false,
+    }),
+  });
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
+    clientFactory: async () => client,
+    getAttachment: () => null,
+    onAttachment: () => {},
+    getLifecycleSignal: () => new AbortController().signal,
+  });
+  const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: () => {} } };
+
+  const spacesRes = await mock.state.tools.get("cosmos_list_spaces").execute("sp", {}, undefined, undefined, ctx);
+  assert.equal(spacesRes.details.untrusted, true);
+  assert.equal(spacesRes.details.spaces[0].spaceId.includes("\x1b"), false);
+  assert.equal(spacesRes.details.spaces[0].displayName.includes("\u202E"), false);
+  assert.ok(JSON.stringify(spacesRes.details).length <= MAX_TRANSCRIPT_TOTAL_CHARS);
+
+  const sessListRes = await mock.state.tools.get("cosmos_list_sessions").execute("sl", {}, undefined, undefined, ctx);
+  assert.equal(sessListRes.details.untrusted, true);
+  assert.equal(sessListRes.details.nextPageTokenOmitted, true);
+  assert.equal(sessListRes.details.sessions[0].agentId.includes("\x1b"), false);
+  assert.equal(sessListRes.details.sessions[0].agentName.includes("\u202E"), false);
+  assert.equal(sessListRes.details.sessions[0].vmErrorMessage.includes(vmSecret), false);
+  assert.ok(JSON.stringify(sessListRes.details).length <= MAX_TRANSCRIPT_TOTAL_CHARS);
+
+  const sessGetRes = await mock.state.tools.get("cosmos_get_session").execute("sg", { agentId: AGENT_ID, includeWorkers: true }, undefined, undefined, ctx);
+  assert.equal(sessGetRes.details.untrusted, true);
+  assert.equal(sessGetRes.details.session.agentId.includes("\x1b"), false);
+  assert.equal(sessGetRes.details.session.vmErrorMessage.includes(vmSecret), false);
+  assert.equal(sessGetRes.details.workers[0].agentId.includes("\x1b"), false);
+  assert.equal(sessGetRes.details.workers[0].vmErrorMessage.includes(vmSecret), false);
+  assert.ok(JSON.stringify(sessGetRes.details).length <= MAX_TRANSCRIPT_TOTAL_CHARS);
+});
+
+test("wave0 A-4: cosmos_get_session keeps newest message and single footer on 20 newline-heavy messages with and without workers", async () => {
+  const nlMessages = Array.from({ length: 20 }, (_, i) =>
+    makeMessage(`m${i}`, "assistant", `MSG${i}\n${"line\n".repeat(250)}`),
+  );
+  const mock = makeMockPi(["read"]);
+  const client = makeMockClient({
+    getAgent: async () => ({
+      agentId: AGENT_ID,
+      agentName: "Synthetic Session",
+      status: "IDLE",
+    }),
+    getMessages: async () => ({ messages: nlMessages }),
+    listWorkerSessions: async () => ({
+      workers: Array.from({ length: 6 }, (_, i) => ({
+        agentId: `wk-${i}`,
+        agentName: `Worker ${i}`,
+        status: "IDLE",
+      })),
+      truncated: false,
+    }),
+  });
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
+    clientFactory: async () => client,
+    getAttachment: () => null,
+    onAttachment: () => {},
+    getLifecycleSignal: () => new AbortController().signal,
+  });
+  const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: () => {} } };
+  const getSession = mock.state.tools.get("cosmos_get_session");
+
+  for (const includeWorkers of [false, true]) {
+    const res = await getSession.execute(
+      `a4-${includeWorkers}`,
+      { agentId: AGENT_ID, includeWorkers },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const { transcript } = res.details;
+    assert.ok(transcript.includes("MSG19"), `missing MSG19 (includeWorkers=${includeWorkers})`);
+    assert.equal(
+      transcript.split(UNTRUSTED_TRANSCRIPT_FOOTER).length - 1,
+      1,
+      `expected exactly one footer (includeWorkers=${includeWorkers})`,
+    );
+    assert.ok(
+      JSON.stringify(res.details).length <= MAX_TRANSCRIPT_TOTAL_CHARS,
+      `payload exceeded cap (includeWorkers=${includeWorkers})`,
+    );
+  }
+});

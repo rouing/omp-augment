@@ -2,7 +2,15 @@
 
 import { createHash } from "node:crypto";
 import { CosmosApiError, sanitizeErrorSnippet } from "./client-core.ts";
-import { cleanOneLine, formatApprovalPrompt, formatSessionTranscript } from "./format.ts";
+import {
+  DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
+  cleanOneLine,
+  clipBlock,
+  clipTextToBudget,
+  formatApprovalPrompt,
+  formatSessionTranscript,
+  sanitizeBlock,
+} from "./format.ts";
 import {
   isInteractiveTuiMainSession,
   requestOneShotApproval,
@@ -10,7 +18,7 @@ import {
 } from "./guards.ts";
 import { pollAgentUntilSettled } from "./poller.ts";
 import type { CosmosSettings } from "./settings.ts";
-import { combineSignals, formatErrorMessage, type CosmosClientLike } from "./tools-shared.ts";
+import { combineSignals, formatErrorMessage, neutralizeText, type CosmosClientLike } from "./tools-shared.ts";
 import {
   isRecord,
   type CosmosAgent,
@@ -27,6 +35,11 @@ const MID_TURN_IDLE_POLLS = 3;
 const MAX_SUBAGENT_NAME_CHARS = 32;
 const SUBAGENT_SUMMARY_MAX_MESSAGES = 50;
 const MAX_WORKER_FOOTER_LINKS = 20;
+const MAX_TOOL_ARG_DEPTH = 16;
+const MAX_TOOL_ID_CHARS = 120;
+const TOOL_ID_HASH_SUFFIX_LEN = 8;
+const TRUNCATED_ARRAY_MARKER = "... [truncated]";
+const TRUNCATED_FIELD_RESERVE = ',"_truncated":true'.length;
 const WORKER_ID_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
 const SETTLED_STATUS_MAP: Readonly<Partial<Record<CosmosAgentStatus, true>>> = {
   IDLE: true,
@@ -126,6 +139,7 @@ export interface ConvertCosmosMessagesOptions {
   status: CosmosAgentStatus;
   model?: string;
   toolNameByCallId: Map<string, string>;
+  transcriptMaxCharsPerBlock?: number;
 }
 
 function makeZeroUsage(): CosmosExtensionAssistantMessage["usage"] {
@@ -152,14 +166,244 @@ function parseTimestamp(createdAt: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function parseToolCallArguments(inputJson: string): Record<string, unknown> {
+function sanitizeAndClipText(text: string, maxChars: number): string {
+  return clipTextToBudget(neutralizeText(text), maxChars).text;
+}
+
+interface JsonBudget {
+  remaining: number;
+  truncated: boolean;
+}
+
+function shortIdHash(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex").slice(0, TOOL_ID_HASH_SUFFIX_LEN);
+}
+
+// Append a deterministic hash whenever cleaning or clipping altered the ID so long shared-prefix IDs stay distinct.
+function cleanToolId(rawId: string): string {
+  const cleaned = neutralizeText(cleanOneLine(rawId, "", MAX_TOOL_ID_CHARS));
+  if (cleaned === rawId) return cleaned;
+  const maxPrefix = Math.max(0, MAX_TOOL_ID_CHARS - TOOL_ID_HASH_SUFFIX_LEN - 1);
+  return `${cleaned.slice(0, maxPrefix)}-${shortIdHash(rawId)}`;
+}
+
+function clipJsonStringToBudget(text: string, budget: JsonBudget): string | undefined {
+  const safe = neutralizeText(text);
+  const fullLen = JSON.stringify(safe).length;
+  if (fullLen <= budget.remaining) {
+    budget.remaining -= fullLen;
+    return safe;
+  }
+  budget.truncated = true;
+  if (budget.remaining < 2) return undefined;
+  let candidate = clipTextToBudget(safe, budget.remaining - 2).text;
+  while (candidate.length > 0 && JSON.stringify(candidate).length > budget.remaining) {
+    candidate = candidate.slice(0, Math.floor(candidate.length * 0.75));
+  }
+  budget.remaining = Math.max(0, budget.remaining - JSON.stringify(candidate).length);
+  return candidate;
+}
+
+function uniqueObjectKey(out: Record<string, unknown>, baseKey: string, rawKey: string): string {
+  if (!Object.prototype.hasOwnProperty.call(out, baseKey)) return baseKey;
+  const hash = shortIdHash(rawKey);
+  let candidate = `${baseKey}#${hash}`;
+  let n = 2;
+  while (Object.prototype.hasOwnProperty.call(out, candidate)) {
+    candidate = `${baseKey}#${hash}-${n++}`;
+  }
+  return candidate;
+}
+
+function sanitizeAndClipJsonValue(value: unknown, budget: JsonBudget, depth = 0): unknown {
+  if (typeof value === "string") {
+    return clipJsonStringToBudget(value, budget);
+  }
+  if (value === null || typeof value !== "object") {
+    const encodedLen = (JSON.stringify(value) ?? "null").length;
+    if (encodedLen > budget.remaining) {
+      budget.truncated = true;
+      return undefined;
+    }
+    budget.remaining -= encodedLen;
+    return value;
+  }
+  if (depth >= MAX_TOOL_ARG_DEPTH) {
+    budget.truncated = true;
+    const markerLen = JSON.stringify("[truncated]").length;
+    if (markerLen <= budget.remaining) {
+      budget.remaining -= markerLen;
+      return "[truncated]";
+    }
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    if (budget.remaining < 2) {
+      budget.truncated = true;
+      return undefined;
+    }
+    budget.remaining -= 2; // "[]"
+    const arr: unknown[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const sepCost = arr.length > 0 ? 1 : 0;
+      if (budget.remaining <= sepCost) {
+        budget.truncated = true;
+        break;
+      }
+      budget.remaining -= sepCost;
+      const before = budget.remaining;
+      const item = sanitizeAndClipJsonValue(value[i], budget, depth + 1);
+      if (item === undefined) {
+        budget.remaining = before + sepCost;
+        budget.truncated = true;
+        break;
+      }
+      arr.push(item);
+      if (budget.truncated) break;
+    }
+    if (budget.truncated) {
+      const markerCost = JSON.stringify(TRUNCATED_ARRAY_MARKER).length + (arr.length > 0 ? 1 : 0);
+      if (budget.remaining >= markerCost) {
+        budget.remaining -= markerCost;
+        arr.push(TRUNCATED_ARRAY_MARKER);
+      }
+    }
+    return arr;
+  }
+  if (isRecord(value)) {
+    if (budget.remaining < 2) {
+      budget.truncated = true;
+      return undefined;
+    }
+    budget.remaining -= 2; // "{}"
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [rawKey, entry] of Object.entries(value)) {
+      const sepCost = count > 0 ? 1 : 0;
+      // Need room for separator + ":" + minimal key '""' (2) + minimal value (1).
+      if (budget.remaining < sepCost + 4) {
+        budget.truncated = true;
+        break;
+      }
+      const cleanKey = neutralizeText(rawKey);
+      const maxKeyEncoded = budget.remaining - sepCost - 2; // leave room for ":" and at least 1 value char
+      let safeKey = cleanKey;
+      if (JSON.stringify(safeKey).length > maxKeyEncoded) {
+        budget.truncated = true;
+        safeKey = clipTextToBudget(cleanKey, Math.max(0, maxKeyEncoded - 2)).text;
+        while (safeKey.length > 0 && JSON.stringify(safeKey).length > maxKeyEncoded) {
+          safeKey = safeKey.slice(0, Math.floor(safeKey.length * 0.75));
+        }
+      }
+      safeKey = uniqueObjectKey(out, safeKey, rawKey);
+      const entryOverhead = sepCost + JSON.stringify(safeKey).length + 1;
+      if (entryOverhead >= budget.remaining) {
+        budget.truncated = true;
+        break;
+      }
+      const before = budget.remaining;
+      budget.remaining -= entryOverhead;
+      const sanitizedEntry = sanitizeAndClipJsonValue(entry, budget, depth + 1);
+      if (sanitizedEntry === undefined) {
+        budget.remaining = before;
+        budget.truncated = true;
+        break;
+      }
+      Object.defineProperty(out, safeKey, {
+        value: sanitizedEntry,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      count++;
+      if (budget.truncated) break;
+    }
+    return out;
+  }
+  return value;
+}
+
+const RAW_WRAPPER_OVERHEAD = '{"_raw":}'.length;
+
+function pickTruncatedMarkerKey(parsed: Record<string, unknown>): string {
+  const occupied = new Set<string>();
+  for (const rawKey of Object.keys(parsed)) {
+    const base = neutralizeText(rawKey);
+    if (!occupied.has(base)) {
+      occupied.add(base);
+    } else {
+      const hash = shortIdHash(rawKey);
+      let candidate = `${base}#${hash}`;
+      let n = 2;
+      while (occupied.has(candidate)) {
+        candidate = `${base}#${hash}-${n++}`;
+      }
+      occupied.add(candidate);
+    }
+  }
+  if (!occupied.has("_truncated")) return "_truncated";
+  const markerHash = shortIdHash("_truncated\0marker");
+  let candidate = `_truncated#${markerHash}`;
+  let n = 2;
+  while (occupied.has(candidate)) {
+    candidate = `_truncated#${markerHash}-${n++}`;
+  }
+  return candidate;
+}
+
+function buildRawToolArgs(inputJson: string, maxChars: number): Record<string, unknown> {
+  const safe = neutralizeText(inputJson);
+  if (JSON.stringify(safe).length <= Math.max(0, maxChars - RAW_WRAPPER_OVERHEAD)) {
+    return { _raw: safe };
+  }
+  const truncRemaining = maxChars - RAW_WRAPPER_OVERHEAD - TRUNCATED_FIELD_RESERVE;
+  if (truncRemaining >= 2) {
+    const budget: JsonBudget = { remaining: truncRemaining, truncated: true };
+    const raw = clipJsonStringToBudget(safe, budget);
+    if (raw !== undefined) return { _raw: raw, _truncated: true };
+  }
+  return maxChars >= TRUNCATED_FIELD_RESERVE + 1 ? { _truncated: true } : {};
+}
+
+// Parse raw JSON before clipping so valid payloads keep structure and \u001b escapes are sanitized after decode.
+function parseToolCallArguments(inputJson: string, maxChars: number): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(inputJson);
-    if (isRecord(parsed)) return parsed;
-    return { _raw: inputJson };
+    if (isRecord(parsed)) {
+      const truncKey = pickTruncatedMarkerKey(parsed);
+      const truncEntryLen = `,${JSON.stringify(truncKey)}:true`.length;
+      const reserve = maxChars >= truncEntryLen + 4 ? truncEntryLen : 0;
+      const budget: JsonBudget = { remaining: Math.max(0, maxChars - reserve), truncated: false };
+      const result = sanitizeAndClipJsonValue(parsed, budget);
+      if (isRecord(result)) {
+        if (budget.truncated) {
+          const finalKey = Object.prototype.hasOwnProperty.call(result, truncKey)
+            ? uniqueObjectKey(result, "_truncated", "_truncated\0marker")
+            : truncKey;
+          const finalEntryLen = `,${JSON.stringify(finalKey)}:true`.length;
+          if (JSON.stringify(result).length + finalEntryLen <= maxChars) {
+            Object.defineProperty(result, finalKey, {
+              value: true,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+        }
+        return result;
+      }
+      return maxChars >= TRUNCATED_FIELD_RESERVE + 1 ? { _truncated: true } : {};
+    }
+    return buildRawToolArgs(inputJson, maxChars);
   } catch {
-    return { _raw: inputJson };
+    return buildRawToolArgs(inputJson, maxChars);
   }
+}
+
+function sanitizeAndClipBlock(block: CosmosContentBlock, maxChars: number): CosmosContentBlock | null {
+  const sanitized = sanitizeBlock(block, true, true);
+  if (!sanitized) return null;
+  return clipBlock(sanitized, maxChars)?.block ?? null;
 }
 
 function formatExternalEvent(block: Extract<CosmosContentBlock, { kind: "external_event" }>): string {
@@ -168,13 +412,15 @@ function formatExternalEvent(block: Extract<CosmosContentBlock, { kind: "externa
 
 function toToolResultMessage(
   block: Extract<CosmosContentBlock, { kind: "tool_result" }>,
+  rawToolUseId: string,
   toolNameByCallId: ReadonlyMap<string, string>,
   timestamp: number,
 ): CosmosExtensionToolResultMessage {
+  const toolCallId = rawToolUseId.length > 0 ? cleanToolId(rawToolUseId) : "";
   return {
     role: "toolResult",
-    toolCallId: block.toolUseId,
-    toolName: toolNameByCallId.get(block.toolUseId) ?? "cosmos_tool",
+    toolCallId,
+    toolName: toolNameByCallId.get(toolCallId) ?? "cosmos_tool",
     content: [{ type: "text", text: block.content }],
     isError: block.isError,
     timestamp,
@@ -187,6 +433,10 @@ export function convertCosmosMessagesToExtensionMessages(
   messages: readonly CosmosMessage[],
   opts: ConvertCosmosMessagesOptions,
 ): CosmosExtensionAgentMessage[] {
+  const rawMax = opts.transcriptMaxCharsPerBlock;
+  const maxCharsPerBlock = rawMax !== undefined && Number.isFinite(rawMax)
+    ? Math.max(1, Math.floor(rawMax))
+    : DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK;
   const holdBackIndex =
     opts.status === "PROCESSING" &&
     messages.length > 0 &&
@@ -210,20 +460,24 @@ export function convertCosmosMessagesToExtensionMessages(
       const parts: string[] = [];
       const toolResults: CosmosExtensionToolResultMessage[] = [];
       for (const block of msg.blocks) {
-        if (block.kind === "text") {
-          if (block.text.length > 0) parts.push(block.text);
+        const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
+        if (!clean) continue;
+        if (clean.kind === "text") {
+          if (clean.text.length > 0) parts.push(clean.text);
           continue;
         }
-        if (block.kind === "external_event") {
-          parts.push(formatExternalEvent(block));
+        if (clean.kind === "external_event") {
+          parts.push(formatExternalEvent(clean));
           continue;
         }
-        if (block.kind === "tool_result") {
-          toolResults.push(toToolResultMessage(block, opts.toolNameByCallId, timestamp));
+        if (clean.kind === "tool_result" && block.kind === "tool_result") {
+          toolResults.push(toToolResultMessage(clean, block.toolUseId, opts.toolNameByCallId, timestamp));
         }
       }
       out.push(...toolResults);
-      const content = msg.blocks.length > 0 ? parts.join("\n\n") : msg.text;
+      const content = msg.blocks.length > 0
+        ? parts.join("\n\n")
+        : sanitizeAndClipText(msg.text, maxCharsPerBlock);
       if (content.length > 0) {
         out.push({ role: "user", content, timestamp });
       }
@@ -236,37 +490,47 @@ export function convertCosmosMessagesToExtensionMessages(
       let hasToolCalls = false;
 
       for (const block of msg.blocks) {
-        if (block.kind === "text") {
-          content.push({ type: "text", text: block.text });
-          continue;
-        }
-        if (block.kind === "thinking") {
-          content.push({ type: "thinking", thinking: block.content || block.summary || "" });
-          continue;
-        }
         if (block.kind === "tool_use") {
-          const toolName = block.toolName || "cosmos_tool";
-          if (block.toolUseId.length > 0) {
-            opts.toolNameByCallId.set(block.toolUseId, toolName);
+          const sanitizedMeta = sanitizeBlock({ ...block, inputJson: "" }, true, true);
+          if (!sanitizedMeta || sanitizedMeta.kind !== "tool_use") continue;
+          const toolName = sanitizedMeta.toolName || "cosmos_tool";
+          const toolUseId = block.toolUseId.length > 0 ? cleanToolId(block.toolUseId) : "";
+          if (toolUseId.length > 0) {
+            opts.toolNameByCallId.set(toolUseId, toolName);
           }
           content.push({
             type: "toolCall",
-            id: block.toolUseId,
+            id: toolUseId,
             name: toolName,
-            arguments: parseToolCallArguments(block.inputJson),
+            arguments: parseToolCallArguments(block.inputJson, maxCharsPerBlock),
           });
           hasToolCalls = true;
           continue;
         }
-        if (block.kind === "tool_result") {
-          toolResults.push(toToolResultMessage(block, opts.toolNameByCallId, timestamp));
+        const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
+        if (!clean) continue;
+        if (clean.kind === "text") {
+          content.push({ type: "text", text: clean.text });
           continue;
         }
-        content.push({ type: "text", text: formatExternalEvent(block) });
+        if (clean.kind === "thinking") {
+          content.push({ type: "thinking", thinking: clean.content });
+          continue;
+        }
+        if (clean.kind === "tool_result" && block.kind === "tool_result") {
+          toolResults.push(toToolResultMessage(clean, block.toolUseId, opts.toolNameByCallId, timestamp));
+          continue;
+        }
+        if (clean.kind === "external_event") {
+          content.push({ type: "text", text: formatExternalEvent(clean) });
+        }
       }
 
       if (content.length === 0 && msg.text.length > 0) {
-        content.push({ type: "text", text: msg.text });
+        const fallbackText = sanitizeAndClipText(msg.text, maxCharsPerBlock);
+        if (fallbackText.length > 0) {
+          content.push({ type: "text", text: fallbackText });
+        }
       }
       if (content.length > 0) {
         out.push({
@@ -287,7 +551,9 @@ export function convertCosmosMessagesToExtensionMessages(
     if (role === "tool") {
       for (const block of msg.blocks) {
         if (block.kind !== "tool_result") continue;
-        out.push(toToolResultMessage(block, opts.toolNameByCallId, timestamp));
+        const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
+        if (!clean || clean.kind !== "tool_result") continue;
+        out.push(toToolResultMessage(clean, block.toolUseId, opts.toolNameByCallId, timestamp));
       }
     }
   }
@@ -536,6 +802,7 @@ export async function startCosmosSubagent(
       status,
       model: currentAgent.model,
       toolNameByCallId,
+      transcriptMaxCharsPerBlock: opts.settings.transcriptMaxCharsPerBlock,
     });
     if (converted.length > 0) {
       turn.append(converted);

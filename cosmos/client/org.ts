@@ -1,5 +1,5 @@
 // Transport-backed Organization operations (/cloud-spaces/*, /cloud-projects/*, /cloud-groups/*) for Augment Cosmos.
-// Acyclic leaf over client-core/types; NEVER echoes arbitrary remote values in error messages.
+// Acyclic leaf over client-core/types; org routes are not in SUPPRESS_ERROR_BODY_PREFIXES (transport sanitizes error bodies; local errors never echo raw remote values).
 
 import {
   CosmosApiError,
