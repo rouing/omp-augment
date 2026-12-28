@@ -130,6 +130,7 @@ import {
   createCosmosLinkActivateHandler,
   measureDisplayWidth,
   parseCosmosLinkUrl,
+  parseHubShortcut,
   syncAttachedComposerCue,
 } from "../cosmos/ux.ts";
 import {
@@ -4338,6 +4339,87 @@ test("cosmos/wave3: getShortcutConflict is never called during load; warns once 
   const disabledStatus = disabledNotices.find((n) => n.level === "info" && n.msg.includes("Shortcut:"));
   assert.ok(disabledStatus);
   assert.match(disabledStatus.msg, /\(disabled\)/);
+});
+
+test("cosmos: invalid hubShortcut skips registration, warns once, and reports (invalid) in status", async () => {
+  assert.equal(parseHubShortcut("alt+shift+a"), "alt+shift+a");
+  assert.equal(parseHubShortcut("Ctrl+PageUp"), "ctrl+pageUp");
+  assert.equal(parseHubShortcut("shift+ctrl+pagedown"), "shift+ctrl+pageDown");
+  assert.equal(parseHubShortcut("+"), "+");
+  assert.equal(parseHubShortcut("ctrl++"), "ctrl++");
+  assert.equal(parseHubShortcut(""), undefined);
+  assert.equal(parseHubShortcut("alt+shft+a"), undefined);
+  assert.equal(parseHubShortcut("ctrl+ctrl+a"), undefined);
+  assert.equal(parseHubShortcut("ctrl+"), undefined);
+  assert.equal(parseHubShortcut("++"), undefined);
+  assert.equal(parseHubShortcut("+a"), undefined);
+  assert.equal(parseHubShortcut('alt+"'), undefined);
+  assert.equal(parseHubShortcut("ctrl+f13"), undefined);
+
+  const mock = makeMockPi(["read"]);
+  const registeredShortcuts = [];
+  const notices = [];
+  mock.pi.registerShortcut = (shortcut, opts) => { registeredShortcuts.push({ shortcut, opts }); };
+  mock.pi.getShortcutConflict = () => {
+    throw new Error("should not be called for invalid shortcut");
+  };
+  createCosmosExtensionRuntime(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings({ hubShortcut: "alt+shft+a" }), sources: makeSources() }),
+    clientFactory: async () => makeMockClient(),
+    checkAuth: async () => true,
+  });
+  assert.equal(registeredShortcuts.length, 0);
+
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    sessionManager: { getBranch: () => [] },
+    ui: {
+      setStatus: () => {},
+      notify: (msg, level) => { notices.push({ msg, level }); },
+    },
+  };
+  await mock.state.hooks.get("session_start")[0]({}, ctx);
+  await mock.state.hooks.get("session_start")[0]({}, ctx);
+
+  const warnings = notices.filter((n) => n.level === "warning");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].msg, /alt\+shft\+a/);
+  assert.match(warnings[0].msg, /not a valid key chord/i);
+
+  await mock.state.commands.get("cosmos").handler("status", ctx);
+  const statusInfo = notices.find((n) => n.level === "info" && n.msg.includes("Shortcut:"));
+  assert.ok(statusInfo);
+  assert.match(statusInfo.msg, /alt\+shft\+a/);
+  assert.match(statusInfo.msg, /\(invalid:/);
+  assert.doesNotMatch(statusInfo.msg, /\(OK\)/);
+
+  const hostileShortcut = `\x1b[31mfake\nforged line ${"x".repeat(80)}`;
+  const hostileMock = makeMockPi(["read"]);
+  const hostileRegistered = [];
+  const hostileNotices = [];
+  hostileMock.pi.registerShortcut = (shortcut, opts) => { hostileRegistered.push({ shortcut, opts }); };
+  createCosmosExtensionRuntime(hostileMock.pi, {
+    loadSettings: () => ({ settings: makeSettings({ hubShortcut: hostileShortcut }), sources: makeSources() }),
+    clientFactory: async () => makeMockClient(),
+    checkAuth: async () => true,
+  });
+  assert.equal(hostileRegistered.length, 0);
+  await hostileMock.state.hooks.get("session_start")[0]({}, {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    sessionManager: { getBranch: () => [] },
+    ui: {
+      setStatus: () => {},
+      notify: (msg, level) => { hostileNotices.push({ msg, level }); },
+    },
+  });
+  const hostileWarnings = hostileNotices.filter((n) => n.level === "warning");
+  assert.equal(hostileWarnings.length, 1);
+  assert.doesNotMatch(hostileWarnings[0].msg, /\x1b|\r|\n/);
+  assert.ok(hostileWarnings[0].msg.length < 220);
 });
 
 test("cosmos/wave3: convertCosmosMessagesToExtensionMessages maps blocks, hashes empty IDs, and holds back PROCESSING assistant", () => {

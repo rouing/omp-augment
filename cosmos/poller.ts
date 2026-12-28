@@ -81,7 +81,8 @@ export function computeNewMessages(
   if (previousMessageIds.size === 0) return messages;
   let lastBaselineIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (previousMessageIds.has(messages[i].id)) {
+    const msg = messages[i];
+    if (msg && previousMessageIds.has(msg.id)) {
       lastBaselineIdx = i;
       break;
     }

@@ -232,6 +232,7 @@ async function pickImportCandidatePaths(
   const shaSuffix = commitSha ? ` (${cleanOneLine(commitSha, "", 12)})` : "";
   if (candidates.length === 1) {
     const only = candidates[0];
+    if (!only) return undefined;
     const picked = await pickFromList(
       ctx,
       `Select Skill to Import${shaSuffix}`,
@@ -1925,6 +1926,7 @@ function formatWebhookSetupLines(webhookId: string, setup: CosmosWebhookSetupIns
     lines.push("", "Steps:");
     for (let i = 0; i < setup.steps.length; i++) {
       const step = setup.steps[i];
+      if (!step) continue;
       lines.push(`${i + 1}. ${cleanOneLine(step.title, "Step", 120)}`);
       if (step.bodyMarkdown.length > 0) {
         lines.push(neutralizeUntrustedMarkers(step.bodyMarkdown));
@@ -2805,6 +2807,7 @@ export async function browseIntegrations(
   if (canMutate) {
     for (let i = 0; i < integration.actions.length; i++) {
       const act = integration.actions[i];
+      if (!act) continue;
       const key = `action:${i}`;
       actionMap.set(key, act);
       extraActions.push({

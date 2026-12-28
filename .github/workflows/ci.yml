@@ -13,60 +13,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
 
-      - name: Install CI verification tools (ephemeral)
-        run: |
-          npm install --no-save --prefix /tmp/ci-tools typescript @types/node @ast-grep/cli
-          echo "/tmp/ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify TypeScript 7 compiler
+        run: ./node_modules/.bin/tsc --version | grep -q '^Version 7\.'
 
       - name: Strict TypeScript check
-        run: |
-          mapfile -t cosmos_files < <(find cosmos -name '*.ts' ! -path 'cosmos/index.ts' | sort)
-          /tmp/ci-tools/node_modules/.bin/tsc \
-            --noEmit \
-            --target ES2024 \
-            --module NodeNext \
-            --moduleResolution NodeNext \
-            --strict \
-            --noUnusedLocals \
-            --noUnusedParameters \
-            --verbatimModuleSyntax \
-            --erasableSyntaxOnly \
-            --allowImportingTsExtensions \
-            --skipLibCheck \
-            --types node \
-            --typeRoots /tmp/ci-tools/node_modules/@types \
-            "${cosmos_files[@]}" \
-            shared/auth.ts \
-            provider/models.ts \
-            provider/history.ts \
-            provider/stream.ts
+        run: npm run typecheck
 
       - name: Run unit, integration, security-parity & architecture suites
         run: |
-          node --test \
-            tests/augment-provider.test.mjs \
-            tests/cosmos-plugin.test.mjs \
-            tests/cosmos/architecture-cycles.test.mjs \
-            tests/cosmos/automation.test.mjs \
-            tests/cosmos/env-tunnels-networks.test.mjs \
-            tests/cosmos/experts-residents.test.mjs \
-            tests/cosmos/org.test.mjs \
-            tests/cosmos/security-parity.test.mjs \
-            tests/cosmos/sessions-vfs-kb.test.mjs
+          mapfile -t test_files < <(find tests -name '*.test.mjs' ! -path 'tests/cosmos/redaction.test.mjs' | sort)
+          node --test "${test_files[@]}"
 
       - name: Run structured redaction & O(N) timing suite (uncontended)
-        run: node --test tests/cosmos/redaction.test.mjs
+        run: npm run test:redaction
 
       - name: Secret hygiene scan (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

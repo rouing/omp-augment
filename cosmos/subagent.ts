@@ -1,6 +1,21 @@
 // Native OMP agent://<id> subagent lifecycle bridge (zero runtime facade or @oh-my-pi/* imports).
 
 import { createHash } from "node:crypto";
+import type {
+  AssistantMessage,
+  TextContent,
+  ThinkingContent,
+  ToolCall,
+  ToolResultMessage,
+} from "@oh-my-pi/pi-ai";
+import type {
+  ExtensionAgentIncomingMessage,
+  ExtensionAgentMessage,
+  ExtensionAgentRunContext,
+  ExtensionAgentSpec,
+  ExtensionAgentStarted,
+  ExtensionContext,
+} from "@oh-my-pi/pi-coding-agent";
 import { CosmosApiError, sanitizeErrorSnippet } from "./client-core.ts";
 import {
   DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
@@ -48,91 +63,25 @@ const SETTLED_STATUS_MAP: Readonly<Partial<Record<CosmosAgentStatus, true>>> = {
   TERMINATED: true,
 };
 
-export interface CosmosExtensionAgentIncomingMessage {
-  from: string;
-  text: string;
-  operator?: true;
-  broadcast?: true;
-}
+export type CosmosExtensionAgentIncomingMessage = ExtensionAgentIncomingMessage;
 
-export interface CosmosExtensionUserMessage {
-  role: "user";
-  content: string;
-  timestamp: number;
-}
+export type CosmosExtensionAssistantBlock = TextContent | ThinkingContent | ToolCall;
 
-export type CosmosExtensionAssistantBlock =
-  | { type: "text"; text: string }
-  | { type: "thinking"; thinking: string }
-  | { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> };
+export type CosmosExtensionAssistantMessage = AssistantMessage;
 
-export interface CosmosExtensionAssistantMessage {
-  role: "assistant";
-  content: CosmosExtensionAssistantBlock[];
-  api: "augment-chat";
-  provider: "augment";
-  model: string;
-  usage: {
-    input: 0;
-    output: 0;
-    cacheRead: 0;
-    cacheWrite: 0;
-    totalTokens: 0;
-    cost: { input: 0; output: 0; cacheRead: 0; cacheWrite: 0; total: 0 };
-  };
-  stopReason: "stop" | "toolUse";
-  timestamp: number;
-}
+export type CosmosExtensionToolResultMessage = ToolResultMessage;
 
-export interface CosmosExtensionToolResultMessage {
-  role: "toolResult";
-  toolCallId: string;
-  toolName: string;
-  content: Array<{ type: "text"; text: string }>;
-  isError: boolean;
-  timestamp: number;
-}
+export type CosmosExtensionAgentMessage = ExtensionAgentMessage;
 
-export type CosmosExtensionAgentMessage =
-  | CosmosExtensionUserMessage
-  | CosmosExtensionAssistantMessage
-  | CosmosExtensionToolResultMessage;
+export type CosmosExtensionAgentRunContext = ExtensionAgentRunContext;
 
-export interface CosmosExtensionAgentRunContext {
-  id: string;
-  jobId: string;
-  signal: AbortSignal;
-  isShutdown(): boolean;
-  append(messages: CosmosExtensionAgentMessage | readonly CosmosExtensionAgentMessage[]): void;
-  setActivity(text: string): void;
-}
+export type CosmosExtensionAgentSpec = ExtensionAgentSpec;
 
-export interface CosmosExtensionAgentSpec {
-  name?: string;
-  agent?: string;
-  description?: string;
-  task?: string;
-  model?: string;
-  onMessage?(message: CosmosExtensionAgentIncomingMessage): void | Promise<void>;
-  onFollowUp?(
-    message: CosmosExtensionAgentIncomingMessage,
-    turn: CosmosExtensionAgentRunContext,
-  ): Promise<string>;
-  recordOperatorMessages?: boolean;
-}
+export type CosmosExtensionAgentStarted = ExtensionAgentStarted;
 
-export interface CosmosExtensionAgentStarted {
-  id: string;
-  jobId: string;
-  close(): Promise<void>;
-}
-
-export interface CosmosStartAgentContextLike extends CosmosExtensionContextLike {
-  startAgent?: (
-    spec: CosmosExtensionAgentSpec,
-    run: (turn: CosmosExtensionAgentRunContext) => Promise<string>,
-  ) => Promise<CosmosExtensionAgentStarted> | CosmosExtensionAgentStarted;
-}
+export interface CosmosStartAgentContextLike
+  extends CosmosExtensionContextLike,
+    Partial<Pick<ExtensionContext, "startAgent">> {}
 
 export interface ConvertCosmosMessagesOptions {
   seenIds: Set<string>;
@@ -437,10 +386,11 @@ export function convertCosmosMessagesToExtensionMessages(
   const maxCharsPerBlock = rawMax !== undefined && Number.isFinite(rawMax)
     ? Math.max(1, Math.floor(rawMax))
     : DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK;
+  const lastMessage = messages[messages.length - 1];
   const holdBackIndex =
     opts.status === "PROCESSING" &&
-    messages.length > 0 &&
-    messages[messages.length - 1].role.toLowerCase() === "assistant"
+    lastMessage !== undefined &&
+    lastMessage.role.toLowerCase() === "assistant"
       ? messages.length - 1
       : -1;
   const out: CosmosExtensionAgentMessage[] = [];
@@ -449,6 +399,7 @@ export function convertCosmosMessagesToExtensionMessages(
   for (let i = 0; i < messages.length; i++) {
     if (i === holdBackIndex) continue;
     const msg = messages[i];
+    if (!msg) continue;
     const key = messageDedupKey(msg);
     if (opts.seenIds.has(key)) continue;
     opts.seenIds.add(key);
@@ -676,7 +627,7 @@ function hasReplyToPendingSteer(
   let echoIdx = -1;
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    if (msg.role.toLowerCase() !== "user") continue;
+    if (!msg || msg.role.toLowerCase() !== "user") continue;
     if (getUserMessageText(msg) !== target) continue;
     seenMatches += 1;
     if (seenMatches === pending.priorSameTextCount + 1) {
@@ -686,7 +637,7 @@ function hasReplyToPendingSteer(
   }
   if (echoIdx === -1) return false;
   for (let i = echoIdx + 1; i < messages.length; i++) {
-    if (messages[i].role.toLowerCase() === "assistant") return true;
+    if (messages[i]?.role.toLowerCase() === "assistant") return true;
   }
   return false;
 }

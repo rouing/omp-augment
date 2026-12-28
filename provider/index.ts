@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createAssistantMessageEventStream, toolWireSchema } from "@oh-my-pi/pi-ai";
 import { Flag, create } from "@oh-my-pi/pi-ai/error";
 import { parseAugmentAuth, runAugmentOAuthLogin } from "../shared/auth.ts";
+import { emptyUsage } from "../shared/utils.ts";
 import { fetchAugmentModels } from "./models.ts";
 import {
   AugmentRequestError,
@@ -51,14 +52,7 @@ function makeErrorMessage(modelId: string, message: string, errorId: number, err
     api: "augment-chat-stream" as const,
     provider: "augment",
     model: modelId,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: emptyUsage(),
     stopReason: "error" as const,
     errorMessage: message,
     errorId,

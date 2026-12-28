@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isPlainObject } from "../shared/utils.ts";
 
 export const MAX_REQUEST_BYTES = 14_680_064;
 export const MAX_IMAGE_BYTES = 4_718_592;
 export const MAX_IMAGE_DIM = 2000;
+export const IMAGE_VALIDATION_CACHE_LIMIT = 64;
 export const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
 
 export const OMP_ERROR_FLAG = {
@@ -201,10 +203,10 @@ export interface ModelLike {
   };
 }
 
-export interface ContextLike {
+export interface ContextLike<TTool extends ToolLike = ToolLike> {
   systemPrompt?: readonly string[] | string;
   messages: readonly MessageLike[];
-  tools?: readonly ToolLike[];
+  tools?: readonly TTool[];
 }
 
 export interface BuildRequestOptions {
@@ -214,8 +216,8 @@ export interface BuildRequestOptions {
   toolChoice?: unknown;
 }
 
-export interface BuildRequestConfig {
-  toolSchemaConverter: (tool: ToolLike) => unknown;
+export interface BuildRequestConfig<TTool extends ToolLike = ToolLike> {
+  toolSchemaConverter: (tool: TTool) => unknown;
   idGenerator?: () => string;
 }
 
@@ -247,33 +249,39 @@ export class AugmentRequestError extends Error {
   }
 }
 
+// Returns a shallow copy with well-formed keys when any own key contains a lone UTF-16 surrogate.
+function sanitizePlainObjectKeys(record: Record<string, unknown>): Record<string, unknown> {
+  let hasMalformedKey = false;
+  for (const k in record) {
+    if (Object.hasOwn(record, k) && !k.isWellFormed()) {
+      hasMalformedKey = true;
+      break;
+    }
+  }
+  if (!hasMalformedKey) {
+    return record;
+  }
+  const copy: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const k in record) {
+    if (Object.hasOwn(record, k)) {
+      copy[k.toWellFormed()] = record[k];
+    }
+  }
+  return copy;
+}
+
 // Serializes JSON while replacing unpaired UTF-16 surrogates in string values and plain-object keys.
 function stringifySanitized(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (typeof item === "string") {
       return item.toWellFormed();
     }
-    if (typeof item === "object" && item !== null && !Array.isArray(item)) {
-      const proto = Object.getPrototypeOf(item);
-      if (proto === Object.prototype || proto === null) {
-        const record = item as Record<string, unknown>;
-        let hasMalformedKey = false;
-        for (const k in record) {
-          if (Object.hasOwn(record, k) && !k.isWellFormed()) {
-            hasMalformedKey = true;
-            break;
-          }
-        }
-        if (hasMalformedKey) {
-          const copy: Record<string, unknown> = Object.create(null);
-          for (const k in record) {
-            if (Object.hasOwn(record, k)) {
-              copy[k.toWellFormed()] = record[k];
-            }
-          }
-          return copy;
-        }
-      }
+    if (!isPlainObject(item)) {
+      return item;
+    }
+    const proto: unknown = Object.getPrototypeOf(item);
+    if (proto === Object.prototype || proto === null) {
+      return sanitizePlainObjectKeys(item);
     }
     return item;
   });
@@ -291,8 +299,8 @@ export function toUuidV5(input: string): string {
   }
   const digest = createHash("sha1").update(AUGMENT_UUID_NAMESPACE).update(input, "utf8").digest();
   const bytes = Buffer.from(digest.subarray(0, 16));
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
@@ -313,10 +321,10 @@ export function unpackThinkingSignature(raw: string | undefined): { provider?: s
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     return null;
   }
-  const record = parsed as Record<string, unknown>;
+  const record = parsed;
   if (record.v !== 1 || typeof record.p !== "string" || typeof record.s !== "string" || record.s.length === 0) {
     return null;
   }
@@ -329,7 +337,10 @@ export function unpackThinkingSignature(raw: string | undefined): { provider?: s
 function readAscii(bytes: Uint8Array, offset: number, len: number): string {
   let text = "";
   for (let i = 0; i < len; i += 1) {
-    text += String.fromCharCode(bytes[offset + i]!);
+    const byte = bytes[offset + i];
+    if (byte !== undefined) {
+      text += String.fromCharCode(byte);
+    }
   }
   return text;
 }
@@ -379,10 +390,10 @@ function inspectJpegDimensions(bytes: Uint8Array, view: DataView): { width: numb
     while (offset < bytes.length && bytes[offset] === 0xff) {
       offset += 1;
     }
-    if (offset >= bytes.length) {
+    const marker = bytes[offset];
+    if (marker === undefined) {
       return null;
     }
-    const marker = bytes[offset]!;
     offset += 1;
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue;
@@ -428,8 +439,8 @@ function inspectWebpDimensions(bytes: Uint8Array, view: DataView): { width: numb
       if (chunkSize < 10) {
         return null;
       }
-      const width = 1 + (bytes[start + 4]! | (bytes[start + 5]! << 8) | (bytes[start + 6]! << 16));
-      const height = 1 + (bytes[start + 7]! | (bytes[start + 8]! << 8) | (bytes[start + 9]! << 16));
+      const width = 1 + (view.getUint8(start + 4) | (view.getUint8(start + 5) << 8) | (view.getUint8(start + 6) << 16));
+      const height = 1 + (view.getUint8(start + 7) | (view.getUint8(start + 8) << 8) | (view.getUint8(start + 9) << 16));
       return { width, height };
     }
     if (fourcc === "VP8L") {
@@ -445,7 +456,7 @@ function inspectWebpDimensions(bytes: Uint8Array, view: DataView): { width: numb
       if (chunkSize < 10) {
         return null;
       }
-      if ((bytes[start]! & 1) !== 0 || bytes[start + 3] !== 0x9d || bytes[start + 4] !== 0x01 || bytes[start + 5] !== 0x2a) {
+      if ((view.getUint8(start) & 1) !== 0 || bytes[start + 3] !== 0x9d || bytes[start + 4] !== 0x01 || bytes[start + 5] !== 0x2a) {
         return null;
       }
       const width = view.getUint16(start + 6, true) & 0x3fff;
@@ -546,6 +557,11 @@ export function createToolCallIdNormalizer(): ToolCallIdNormalizer {
   };
 }
 
+// Preserves readonly element typing where lib Array.isArray widens to any[].
+function isReadonlyArray<T>(value: unknown): value is readonly T[] {
+  return Array.isArray(value);
+}
+
 // Joins systemPrompt strings with blank lines without escaping braces.
 function joinSystemPrompt(systemPrompt: readonly string[] | string | undefined): string {
   if (Array.isArray(systemPrompt)) {
@@ -559,19 +575,52 @@ function appendInstruction(guidelines: string | undefined, instruction: string):
   return guidelines && guidelines.length > 0 ? `${guidelines}\n\n${instruction}` : instruction;
 }
 
-// Decodes and validates a base64 image block against MIME, byte size, and header dimension limits.
-function validateImageBlock(
-  block: ImageBlockLike,
-): { ok: true; image: AugmentImage } | { ok: false; reason: string } {
-  const mime = typeof block.mimeType === "string" ? block.mimeType.toLowerCase().split(";")[0]?.trim() ?? "" : "";
-  const format = Object.hasOwn(IMAGE_FORMAT_BY_MIME, mime) ? IMAGE_FORMAT_BY_MIME[mime] : undefined;
-  if (!format) {
-    return { ok: false, reason: `unsupported MIME type "${mime || "unknown"}"` };
+export type ImageValidationOutcome =
+  | { readonly ok: true; readonly format: 1 | 2 | 3 | 4 }
+  | { readonly ok: false; readonly reason: string };
+
+// Bounded LRU cache storing only validation outcomes keyed by `${mime}\0${sha256(data)}` (never raw base64).
+const imageValidationCache = new Map<string, ImageValidationOutcome>();
+
+function getCachedImageValidation(key: string): ImageValidationOutcome | undefined {
+  const hit = imageValidationCache.get(key);
+  if (hit === undefined) {
+    return undefined;
   }
-  if (typeof block.data !== "string") {
-    return { ok: false, reason: "missing image data" };
+  imageValidationCache.delete(key);
+  imageValidationCache.set(key, hit);
+  return hit;
+}
+
+function setCachedImageValidation(key: string, outcome: ImageValidationOutcome): void {
+  if (imageValidationCache.size >= IMAGE_VALIDATION_CACHE_LIMIT) {
+    const oldestKey = imageValidationCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      imageValidationCache.delete(oldestKey);
+    }
   }
-  const cleaned = block.data.replace(/\s+/g, "");
+  imageValidationCache.set(key, outcome);
+}
+
+// Clears the bounded image validation LRU cache (used by deterministic tests).
+export function clearImageValidationCache(): void {
+  imageValidationCache.clear();
+}
+
+// Returns a read-only snapshot of cached image validation keys and outcomes in LRU-to-MRU order.
+export function getImageValidationCacheSnapshot(): {
+  size: number;
+  keys: string[];
+  outcomes: ImageValidationOutcome[];
+} {
+  return {
+    size: imageValidationCache.size,
+    keys: [...imageValidationCache.keys()],
+    outcomes: [...imageValidationCache.values()],
+  };
+}
+
+function computeImageValidationOutcome(cleaned: string, mime: string, format: 1 | 2 | 3 | 4): ImageValidationOutcome {
   if (cleaned.length === 0 || cleaned.length % 4 === 1 || !BASE64_RE.test(cleaned)) {
     return { ok: false, reason: "invalid base64 image data" };
   }
@@ -589,7 +638,37 @@ function validateImageBlock(
   if (dims.width > MAX_IMAGE_DIM || dims.height > MAX_IMAGE_DIM) {
     return { ok: false, reason: `image dimensions ${dims.width}x${dims.height} exceed ${MAX_IMAGE_DIM}x${MAX_IMAGE_DIM}` };
   }
-  return { ok: true, image: { image_data: cleaned, format } };
+  return { ok: true, format };
+}
+
+// Decodes and validates a base64 image block against MIME, byte size, and header dimension limits.
+export function validateImageBlock(
+  block: ImageBlockLike,
+): { ok: true; image: AugmentImage } | { readonly ok: false; readonly reason: string } {
+  const mime = typeof block.mimeType === "string" ? block.mimeType.toLowerCase().split(";")[0]?.trim() ?? "" : "";
+  const format = Object.hasOwn(IMAGE_FORMAT_BY_MIME, mime) ? IMAGE_FORMAT_BY_MIME[mime] : undefined;
+  if (!format) {
+    return { ok: false, reason: `unsupported MIME type "${mime || "unknown"}"` };
+  }
+  if (typeof block.data !== "string") {
+    return { ok: false, reason: "missing image data" };
+  }
+  const cacheKey = `${mime}\0${createHash("sha256").update(block.data, "utf8").digest("hex")}`;
+  const cached = getCachedImageValidation(cacheKey);
+  if (cached !== undefined) {
+    if (!cached.ok) {
+      return cached;
+    }
+    const cleaned = block.data.replace(/\s+/g, "");
+    return { ok: true, image: { image_data: cleaned, format: cached.format } };
+  }
+  const cleaned = block.data.replace(/\s+/g, "");
+  const outcome = computeImageValidationOutcome(cleaned, mime, format);
+  setCachedImageValidation(cacheKey, outcome);
+  if (!outcome.ok) {
+    return outcome;
+  }
+  return { ok: true, image: { image_data: cleaned, format: outcome.format } };
 }
 
 // Computes the index of the last user-role message (hard failure on invalid images applies strictly there).
@@ -704,7 +783,7 @@ function appendUserLikeMessage(
     }
     return;
   }
-  if (!Array.isArray(msg.content)) {
+  if (!isReadonlyArray<UserContentBlockLike>(msg.content)) {
     return;
   }
   for (const block of msg.content) {
@@ -739,7 +818,7 @@ function buildToolResultNode(msg: ToolResultMessageLike, toolUseId: string): Aug
   if (typeof msg.content === "string") {
     textParts.push(msg.content);
   }
-  if (Array.isArray(msg.content)) {
+  if (isReadonlyArray<UserContentBlockLike>(msg.content)) {
     for (const block of msg.content) {
       if (!block || typeof block !== "object") {
         continue;
@@ -795,7 +874,7 @@ function buildAssistantReplay(
   const isAugmentTurn = msg.provider === "augment" && msg.api === "augment-chat-stream";
   const responseNodes: AugmentReplayNode[] = [];
   let responseText = "";
-  const blocks = Array.isArray(msg.content) ? msg.content : [];
+  const blocks = isReadonlyArray<AssistantContentBlockLike>(msg.content) ? msg.content : [];
 
   for (const block of blocks) {
     if (!block || typeof block !== "object" || block.type === "redactedThinking") {
@@ -894,17 +973,17 @@ function reconcileToolPairing(
 
 // Assigns sequential 0-based IDs across a node array.
 function renumberNodes<T extends { id: number }>(nodes: T[]): void {
-  for (let i = 0; i < nodes.length; i += 1) {
-    nodes[i]!.id = i;
+  for (const [i, node] of nodes.entries()) {
+    node.id = i;
   }
 }
 
 // Builds a sanitized, size-checked Augment /chat-stream request payload from OMP context.
-export function buildChatStreamRequest(
+export function buildChatStreamRequest<TTool extends ToolLike = ToolLike>(
   model: ModelLike,
-  context: ContextLike,
+  context: ContextLike<TTool>,
   options: BuildRequestOptions = {},
-  config: BuildRequestConfig,
+  config: BuildRequestConfig<TTool>,
 ): BuiltChatStreamPayload {
   const idGenerator = config.idGenerator ?? randomUUID;
   const normalizer = createToolCallIdNormalizer();
@@ -957,17 +1036,23 @@ export function buildChatStreamRequest(
   let topLevelNodes = chatHistory.length === 0
     ? reconcileToolPairing(pendingNodes, [])
     : pendingNodes;
-  if (chatHistory.length > 0) {
-    chatHistory[0]!.request_nodes = reconcileToolPairing(chatHistory[0]!.request_nodes, []);
+  const firstExchange = chatHistory[0];
+  if (firstExchange) {
+    firstExchange.request_nodes = reconcileToolPairing(firstExchange.request_nodes, []);
     for (let i = 0; i < chatHistory.length; i += 1) {
+      const exchange = chatHistory[i];
+      if (!exchange) {
+        continue;
+      }
       const toolUseIds: string[] = [];
-      for (const node of chatHistory[i]!.response_nodes) {
+      for (const node of exchange.response_nodes) {
         if (node.type === 5) {
           toolUseIds.push(node.tool_use.tool_use_id);
         }
       }
-      if (i < chatHistory.length - 1) {
-        chatHistory[i + 1]!.request_nodes = reconcileToolPairing(chatHistory[i + 1]!.request_nodes, toolUseIds);
+      const nextExchange = chatHistory[i + 1];
+      if (nextExchange) {
+        nextExchange.request_nodes = reconcileToolPairing(nextExchange.request_nodes, toolUseIds);
         continue;
       }
       topLevelNodes = reconcileToolPairing(topLevelNodes, toolUseIds);

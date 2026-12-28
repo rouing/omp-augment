@@ -207,7 +207,7 @@ function buildLps(bytes: Uint8Array): Int32Array {
   let len = 0;
   for (let i = 1; i < bytes.length; i++) {
     const val = bytes[i];
-    while (len > 0 && val !== bytes[len]) len = lps[len - 1];
+    while (len > 0 && val !== bytes[len]) len = lps[len - 1] ?? 0;
     if (val === bytes[len]) {
       len++;
       lps[i] = len;
@@ -307,7 +307,7 @@ function matchesBytesStreaming(
   let found = false;
 
   walkDecodedBytes(text, plusAsSpace, (byte) => {
-    while (j > 0 && byte !== needle[j]) j = lps[j - 1];
+    while (j > 0 && byte !== needle[j]) j = lps[j - 1] ?? 0;
     if (byte === needle[j]) j++;
     if (j === m) {
       found = true;
@@ -337,11 +337,12 @@ function matchesSuffixAfterPercent(
 
   walkDecodedBytes(text, plusAsSpace, (byte, start) => {
     ring[bi % m] = start;
-    while (j > 0 && byte !== needle[j]) j = lps[j - 1];
+    while (j > 0 && byte !== needle[j]) j = lps[j - 1] ?? 0;
     if (byte === needle[j]) j++;
     if (j === m) {
       const matchStart = ring[(bi - m + 1) % m];
       if (
+        matchStart !== undefined &&
         matchStart >= 3 &&
         text.charCodeAt(matchStart - 3) === 0x25 &&
         (skip === 2
@@ -353,7 +354,7 @@ function matchesSuffixAfterPercent(
         found = true;
         return true;
       }
-      j = lps[j - 1];
+      j = lps[j - 1] ?? 0;
     }
     bi++;
     return false;
@@ -393,9 +394,14 @@ function prepareSecretScrubber(secrets: readonly string[]): PreparedSecretScrubb
     let pattern = patterns.get(literal);
     if (!pattern) {
       const bytes = UTF8_ENCODER.encode(literal);
-      const firstHex = bytes.length >= 2 && hexVal(bytes[0]) >= 0;
+      const firstByte = bytes[0];
+      const firstHex = firstByte !== undefined && bytes.length >= 2 && hexVal(firstByte) >= 0;
       const suffix1Bytes = firstHex ? bytes.subarray(1) : undefined;
-      const suffix2Bytes = firstHex && bytes.length >= 3 && hexVal(bytes[1]) >= 0 ? bytes.subarray(2) : undefined;
+      const secondByte = bytes[1];
+      const suffix2Bytes =
+        firstHex && secondByte !== undefined && bytes.length >= 3 && hexVal(secondByte) >= 0
+          ? bytes.subarray(2)
+          : undefined;
       pattern = {
         literal,
         bytes,
@@ -415,7 +421,8 @@ function prepareSecretScrubber(secrets: readonly string[]): PreparedSecretScrubb
     if (!secret) continue;
     const forms: Array<SecretPattern | undefined> = [getPattern(secret)];
     for (let formIdx = 1; formIdx < OUTPUT_FORMS.length; formIdx++) {
-      const literal = OUTPUT_FORMS[formIdx](secret);
+      const form = OUTPUT_FORMS[formIdx];
+      const literal = form ? form(secret) : undefined;
       forms.push(literal ? getPattern(literal) : undefined);
     }
     entries.push(forms);
@@ -453,7 +460,9 @@ function scrubPrepared(text: string, scrubber: PreparedSecretScrubber): string {
 
   const checkedByNorm = new Map<string, Set<string>>();
   for (let formIdx = 0; formIdx < OUTPUT_FORMS.length; formIdx++) {
-    const norm = OUTPUT_FORMS[formIdx](text);
+    const form = OUTPUT_FORMS[formIdx];
+    if (!form) continue;
+    const norm = form(text);
     if (!norm) continue;
     let seen = checkedByNorm.get(norm);
     if (!seen) {
@@ -827,11 +836,13 @@ function normalizeWebhookType(raw: unknown): CosmosWebhookType {
   if (typeof raw === "number") return COSMOS_WEBHOOK_TYPE_FROM_NUMERIC[raw] ?? "bearer";
   if (typeof raw === "string") {
     if (Object.hasOwn(COSMOS_WEBHOOK_TYPE_FROM_PROTO, raw)) {
-      return COSMOS_WEBHOOK_TYPE_FROM_PROTO[raw];
+      const mapped = COSMOS_WEBHOOK_TYPE_FROM_PROTO[raw];
+      if (mapped !== undefined) return mapped;
     }
     const upper = raw.toUpperCase();
     if (Object.hasOwn(COSMOS_WEBHOOK_TYPE_FROM_PROTO, upper)) {
-      return COSMOS_WEBHOOK_TYPE_FROM_PROTO[upper];
+      const mapped = COSMOS_WEBHOOK_TYPE_FROM_PROTO[upper];
+      if (mapped !== undefined) return mapped;
     }
     if (Object.hasOwn(COSMOS_WEBHOOK_TYPE_TO_PROTO, raw)) {
       return raw as CosmosWebhookType;

@@ -285,8 +285,9 @@ export function parseCosmosCommandArgs(rawArgs: string): ParsedCosmosCommand {
     }
     const rawFromFile = (flagMatch[1] ?? "").trim();
     let fromFile = "";
-    if (rawFromFile.startsWith("\"") || rawFromFile.startsWith("'")) {
-      const closeIdx = rawFromFile.indexOf(rawFromFile[0], 1);
+    const quote = rawFromFile[0];
+    if (quote === "\"" || quote === "'") {
+      const closeIdx = rawFromFile.indexOf(quote, 1);
       if (closeIdx === -1) {
         return {
           kind: "invalid",
@@ -903,7 +904,9 @@ export function createCosmosCommandHandlerCore(
       ? "(disabled)"
       : shortcutCheck.conflict
         ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (conflict: ${cleanOneLine(shortcutCheck.warning ?? shortcutCheck.conflict.kind, "conflict", 240)})`
-        : `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (OK)`;
+        : shortcutCheck.warning
+          ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (invalid: ${cleanOneLine(shortcutCheck.warning, "invalid chord", 240)})`
+          : `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (OK)`;
     const activeSubagents = runtime.subagentTracker
       ? runtime.subagentTracker.list().map((entry) => `agent://${cleanOneLine(entry.info.id)}`)
       : [];

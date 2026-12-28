@@ -29,19 +29,23 @@ import {
 } from "../provider/models.ts";
 import {
   AugmentRequestError,
+  IMAGE_VALIDATION_CACHE_LIMIT,
   MAX_IMAGE_BYTES,
   MAX_REQUEST_BYTES,
   OMP_ERROR_FLAG,
   SKIP_THOUGHT_SIGNATURE,
   buildChatStreamRequest,
+  clearImageValidationCache,
   createErrorId,
   createToolCallIdNormalizer,
+  getImageValidationCacheSnapshot,
   inspectImageDimensions,
   normalizeToolCallId,
   packThinkingSignature,
   sanitizeSurrogates,
   toUuidV5,
   unpackThinkingSignature,
+  validateImageBlock,
 } from "../provider/history.ts";
 import {
   classifyHttpFailure,
@@ -1847,7 +1851,7 @@ test("streamAugmentChat does zero retries for HTTP 401, 402, and 403", async () 
   }
 });
 
-test("HTTP 429 retries once reusing x-request-id when Retry-After <= 10s and skips retry when > 10s", async () => {
+test("HTTP 429 retries once rotating x-request-id when Retry-After <= 10s and skips retry when > 10s", async () => {
   const seenIds = [];
   const delays1 = [];
   const retried = makeStreamParams(async (_url, init) => {
@@ -1863,7 +1867,8 @@ test("HTTP 429 retries once reusing x-request-id when Retry-After <= 10s and ski
   });
   const res1 = await streamAugmentChat(retried.params);
   assert.equal(seenIds.length, 2);
-  assert.equal(seenIds[0], seenIds[1]);
+  assert.notEqual(seenIds[0], seenIds[1]);
+  assert.equal(res1.requestId, seenIds[1]);
   assert.deepEqual(delays1, [2000]);
   assert.notEqual(res1.errorId & OMP_ERROR_FLAG.UsageLimit, 0);
   assert.notEqual(res1.errorId & OMP_ERROR_FLAG.RetriesExhausted, 0);
@@ -2098,7 +2103,7 @@ test("RetriesExhausted is stamped only for pre-content retriable second-attempt 
   assert.equal(resCap.errorId & OMP_ERROR_FLAG.RetriesExhausted, 0);
 });
 
-test("pre-first-byte reset and rejected fetch each retry once reusing x-request-id", async () => {
+test("pre-first-byte reset and rejected fetch each retry once rotating x-request-id", async () => {
   const resetIds = [];
   const resetRun = makeStreamParams(async (_url, init) => {
     resetIds.push(init.headers["x-request-id"]);
@@ -2113,7 +2118,8 @@ test("pre-first-byte reset and rejected fetch each retry once reusing x-request-
   });
   const resetRes = await streamAugmentChat(resetRun.params);
   assert.equal(resetIds.length, 2);
-  assert.equal(resetIds[0], resetIds[1]);
+  assert.notEqual(resetIds[0], resetIds[1]);
+  assert.equal(resetRes.requestId, resetIds[1]);
   assert.equal(resetRes.stopReason, "stop");
 
   const netIds = [];
@@ -2126,7 +2132,8 @@ test("pre-first-byte reset and rejected fetch each retry once reusing x-request-
   });
   const netRes = await streamAugmentChat(netRun.params);
   assert.equal(netIds.length, 2);
-  assert.equal(netIds[0], netIds[1]);
+  assert.notEqual(netIds[0], netIds[1]);
+  assert.equal(netRes.requestId, netIds[1]);
   assert.equal(netRes.stopReason, "stop");
 });
 
@@ -2308,4 +2315,173 @@ test("caller AbortSignal returns aborted stopReason with Abort flag", async () =
   const res = await streamAugmentChat(params);
   assert.equal(res.stopReason, "aborted");
   assert.notEqual(res.errorId & OMP_ERROR_FLAG.Abort, 0);
+});
+
+test("pre-first-byte retries rotate x-request-id on HTTP 503, network error, and retriable chunk error", async () => {
+  const cases = [
+    {
+      name: "http 503",
+      handler: (attempt) => (attempt === 1
+        ? new Response("temporary", { status: 503 })
+        : makeNdjsonResponse([{ text: "ok", stop_reason: 1 }])),
+    },
+    {
+      name: "network error",
+      handler: (attempt) => {
+        if (attempt === 1) {
+          throw new TypeError("socket hang up");
+        }
+        return makeNdjsonResponse([{ text: "ok", stop_reason: 1 }]);
+      },
+    },
+    {
+      name: "retriable chunk error",
+      handler: (attempt) => (attempt === 1
+        ? makeNdjsonResponse([{ error: { display_error_message: "retry me", is_retriable: true } }])
+        : makeNdjsonResponse([{ text: "ok", stop_reason: 1 }])),
+    },
+  ];
+
+  for (const tc of cases) {
+    const seenIds = [];
+    const { params } = makeStreamParams(async (_url, init) => {
+      seenIds.push(init.headers["x-request-id"]);
+      return tc.handler(seenIds.length);
+    });
+    const res = await streamAugmentChat(params);
+    assert.equal(res.stopReason, "stop", tc.name);
+    assert.equal(seenIds.length, 2, tc.name);
+    assert.notEqual(seenIds[0], seenIds[1], tc.name);
+    assert.equal(res.requestId, seenIds[1], tc.name);
+  }
+});
+
+test("retriable chunk whose stream cancel aborts caller keeps original requestId across header, result, and error event", async () => {
+  const controller = new AbortController();
+  const seenIds = [];
+  const encoder = new TextEncoder();
+  const { sink, params } = makeStreamParams(
+    async (_url, init) => {
+      seenIds.push(init.headers["x-request-id"]);
+      const body = new ReadableStream({
+        start(streamController) {
+          streamController.enqueue(
+            encoder.encode(`${JSON.stringify({ error: { display_error_message: "retry me", is_retriable: true } })}\n`),
+          );
+        },
+        cancel() {
+          controller.abort();
+        },
+      });
+      return new Response(body, { status: 200 });
+    },
+    { signal: controller.signal },
+  );
+
+  const res = await streamAugmentChat(params);
+  assert.equal(seenIds.length, 1);
+  assert.equal(res.stopReason, "aborted");
+  assert.equal(res.requestId, seenIds[0]);
+  const errorEvent = sink.events.find((e) => e.type === "error");
+  assert.ok(errorEvent);
+  assert.equal(errorEvent.error.requestId, seenIds[0]);
+});
+
+test("unsupported MIME type is rejected before data check and never enters image validation cache", () => {
+  clearImageValidationCache();
+  try {
+    const missingData = validateImageBlock({ type: "image", mimeType: "image/bmp" });
+    assert.equal(missingData.ok, false);
+    assert.match(missingData.reason, /unsupported MIME type "image\/bmp"/);
+
+    const nonStringData = validateImageBlock({ type: "image", mimeType: "image/bmp", data: 123 });
+    assert.equal(nonStringData.ok, false);
+    assert.match(nonStringData.reason, /unsupported MIME type "image\/bmp"/);
+
+    const withData = validateImageBlock({
+      type: "image",
+      mimeType: "image/bmp",
+      data: makePng(4, 4).toString("base64"),
+    });
+    assert.equal(withData.ok, false);
+    assert.match(withData.reason, /unsupported MIME type "image\/bmp"/);
+
+    assert.deepEqual(getImageValidationCacheSnapshot(), { size: 0, keys: [], outcomes: [] });
+  } finally {
+    clearImageValidationCache();
+  }
+});
+
+test("image validation uses a bounded 64-entry LRU cache without retaining raw base64 data", () => {
+  assert.equal(IMAGE_VALIDATION_CACHE_LIMIT, 64);
+  clearImageValidationCache();
+
+  const origBufferFrom = Buffer.from;
+  let base64Decodes = 0;
+  Buffer.from = function patchedBufferFrom(value, encoding, ...rest) {
+    if (encoding === "base64") {
+      base64Decodes += 1;
+    }
+    return origBufferFrom.call(Buffer, value, encoding, ...rest);
+  };
+
+  try {
+    const validPngB64 = makePng(12, 12).toString("base64");
+    const firstValid = validateImageBlock({ type: "image", mimeType: "image/png", data: validPngB64 });
+    assert.equal(firstValid.ok, true);
+    assert.equal(base64Decodes, 1);
+
+    const secondValid = validateImageBlock({ type: "image", mimeType: "image/png", data: validPngB64 });
+    assert.deepEqual(secondValid, firstValid);
+    assert.equal(base64Decodes, 1);
+
+    const invalidPngB64 = Buffer.from("not-a-real-png").toString("base64");
+    const firstInvalid = validateImageBlock({ type: "image", mimeType: "image/png", data: invalidPngB64 });
+    assert.equal(firstInvalid.ok, false);
+    assert.equal(base64Decodes, 2);
+
+    const secondInvalid = validateImageBlock({ type: "image", mimeType: "image/png", data: invalidPngB64 });
+    assert.deepEqual(secondInvalid, firstInvalid);
+    assert.equal(base64Decodes, 2);
+
+    const snapAfterTwo = getImageValidationCacheSnapshot();
+    assert.equal(snapAfterTwo.size, 2);
+    for (const key of snapAfterTwo.keys) {
+      assert.match(key, /^image\/png\0[0-9a-f]{64}$/);
+      assert.equal(key.includes(validPngB64), false);
+      assert.equal(key.includes(invalidPngB64), false);
+    }
+    const serializedOutcomes = JSON.stringify(snapAfterTwo.outcomes);
+    assert.equal(serializedOutcomes.includes(validPngB64), false);
+    assert.equal(serializedOutcomes.includes(invalidPngB64), false);
+
+    // Fill cache to exactly 64 entries, touch entry 0 to make it MRU, then add entry 64 so entry 1 is evicted.
+    clearImageValidationCache();
+    const images = [];
+    for (let i = 1; i <= 65; i += 1) {
+      images.push(makePng(i, 10).toString("base64"));
+    }
+    for (let i = 0; i < 64; i += 1) {
+      const res = validateImageBlock({ type: "image", mimeType: "image/png", data: images[i] });
+      assert.equal(res.ok, true);
+    }
+    const beforeTouch = getImageValidationCacheSnapshot();
+    assert.equal(beforeTouch.size, 64);
+    const key0 = beforeTouch.keys[0];
+    const key1 = beforeTouch.keys[1];
+
+    // Touch entry 0 so it moves from LRU to MRU.
+    validateImageBlock({ type: "image", mimeType: "image/png", data: images[0] });
+    // Insert 65th distinct image, which must evict entry 1 (now LRU).
+    validateImageBlock({ type: "image", mimeType: "image/png", data: images[64] });
+
+    const afterEvict = getImageValidationCacheSnapshot();
+    assert.equal(afterEvict.size, 64);
+    assert.equal(afterEvict.keys.includes(key0), true);
+    assert.equal(afterEvict.keys.includes(key1), false);
+    assert.equal(afterEvict.outcomes.every((o) => o.ok && !("image_data" in o)), true);
+  } finally {
+    Buffer.from = origBufferFrom;
+    clearImageValidationCache();
+  }
 });

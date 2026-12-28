@@ -8,7 +8,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = path.resolve(__dirname, "../..");
 const COSMOS_DIR = path.join(PLUGIN_DIR, "cosmos");
-const AST_GREP_BIN = process.env.AST_GREP_BIN || "ast-grep";
+const LOCAL_AST_GREP_BIN = path.join(PLUGIN_DIR, "node_modules/.bin/ast-grep");
+const AST_GREP_BIN = fs.existsSync(LOCAL_AST_GREP_BIN)
+  ? LOCAL_AST_GREP_BIN
+  : process.env.AST_GREP_BIN || "ast-grep";
 
 const AST_IMPORT_RULES = [
   "id: import-stmt",
@@ -248,20 +251,25 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
 });
 
 test("cosmos/architecture: zero explicit any, enum, non-null assertion (!), or legacy flat *-ops/ui-flows modules", () => {
-  const files = listTsFilesRecursive(COSMOS_DIR);
+  const cosmosFiles = listTsFilesRecursive(COSMOS_DIR);
   const removedLegacy = ["types-ops.ts", "client-ops.ts", "tools-ops.ts", "ui-flows.ts"];
   for (const legacy of removedLegacy) {
-    assert.equal(files.includes(legacy), false, `Legacy flat file cosmos/${legacy} must be deleted`);
+    assert.equal(cosmosFiles.includes(legacy), false, `Legacy flat file cosmos/${legacy} must be deleted`);
   }
 
-  for (const relFile of files) {
-    const src = fs.readFileSync(path.join(COSMOS_DIR, relFile), "utf8");
-    const matches = runAstGrepScan(AST_DISALLOWED_RULES, src);
-    for (const match of matches) {
-      const line = (match.range?.start?.line ?? 0) + 1;
-      assert.fail(`${relFile}:${line} matched disallowed AST rule ${match.ruleId}: ${match.text}`);
+  const violations = [];
+  for (const root of ["cosmos", "provider", "shared"]) {
+    const rootDir = path.join(PLUGIN_DIR, root);
+    for (const relFile of listTsFilesRecursive(rootDir)) {
+      const src = fs.readFileSync(path.join(rootDir, relFile), "utf8");
+      const matches = runAstGrepScan(AST_DISALLOWED_RULES, src);
+      for (const match of matches) {
+        const line = (match.range?.start?.line ?? 0) + 1;
+        violations.push(`${root}/${relFile}:${line} matched disallowed AST rule ${match.ruleId}: ${match.text}`);
+      }
     }
   }
+  assert.deepEqual(violations, [], `Disallowed AST constructs found:\n${violations.join("\n")}`);
 });
 
 test("cosmos/architecture: ast-grep runtime import extraction handles Node stripTypeScriptTypes edges, regex/template syntax, and synthetic cycles", () => {

@@ -1,8 +1,22 @@
 import { randomUUID } from "node:crypto";
+import type { ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 import { AUGMENT_USER_AGENT, validateTenantUrl, type AugmentCredentials } from "../shared/auth.ts";
+import { isPlainObject, nonEmptyString } from "../shared/utils.ts";
 
-export const OMP_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "persistent"] as const;
-export type OmpEffort = (typeof OMP_EFFORTS)[number];
+type OmpThinking = NonNullable<ProviderModelConfig["thinking"]>;
+export type OmpEffort = OmpThinking["efforts"][number];
+
+// Fails tsc when the host adds, removes, or renames an Effort value; key order is canonical.
+const EFFORT_ORDER = {
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+  persistent: true,
+} satisfies Record<`${OmpEffort}`, true>;
+export const OMP_EFFORTS = Object.keys(EFFORT_ORDER) as readonly OmpEffort[];
 
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 export const DEFAULT_MAX_TOKENS = 64_000;
@@ -207,19 +221,10 @@ export function resolveThinkingConfig(
   if (efforts.length === 0) {
     return undefined;
   }
-  if (typeof defaultEffortLevel === "string" && efforts.includes(defaultEffortLevel as OmpEffort)) {
-    return { mode: "effort", efforts, defaultLevel: defaultEffortLevel as OmpEffort };
-  }
-  return { mode: "effort", efforts };
-}
-
-// Returns trimmed string if non-empty, otherwise undefined.
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  const defaultLevel = efforts.find((level) => level === defaultEffortLevel);
+  return defaultLevel === undefined
+    ? { mode: "effort", efforts }
+    : { mode: "effort", efforts, defaultLevel };
 }
 
 // Parses Augment feature_flags.model_info_registry into active model configs and upgrade mappings.
@@ -237,18 +242,18 @@ export function parseModelRegistry(
       throw new Error("Augment model_info_registry is not valid JSON");
     }
   }
-  if (typeof registryValue !== "object" || registryValue === null || Array.isArray(registryValue)) {
+  if (!isPlainObject(registryValue)) {
     throw new Error("Augment model_info_registry must be a JSON object");
   }
 
   const upgrades: Record<string, string> = {};
   const entries: { priority: number; model: AugmentModelConfig }[] = [];
 
-  for (const [id, rawEntry] of Object.entries(registryValue as Record<string, unknown>)) {
-    if (typeof rawEntry !== "object" || rawEntry === null || Array.isArray(rawEntry)) {
+  for (const [id, rawEntry] of Object.entries(registryValue)) {
+    if (!isPlainObject(rawEntry)) {
       continue;
     }
-    const entry = rawEntry as Record<string, unknown>;
+    const entry = rawEntry;
     const upgradeTarget = nonEmptyString(entry.recommendedUpgradeModel);
     if (upgradeTarget) {
       upgrades[id] = upgradeTarget;
@@ -318,16 +323,12 @@ export async function fetchAugmentModels(
     body = await response.json();
   } catch (err) {
     if (err instanceof SyntaxError) {
-      throw new Error("Augment /get-models returned invalid JSON");
+      throw new Error("Augment /get-models returned invalid JSON", { cause: err });
     }
     throw err;
   }
-  const featureFlags = typeof body === "object" && body !== null && !Array.isArray(body)
-    ? (body as Record<string, unknown>).feature_flags
-    : undefined;
-  const rawRegistry = typeof featureFlags === "object" && featureFlags !== null && !Array.isArray(featureFlags)
-    ? (featureFlags as Record<string, unknown>).model_info_registry
-    : undefined;
+  const featureFlags = isPlainObject(body) ? body.feature_flags : undefined;
+  const rawRegistry = isPlainObject(featureFlags) ? featureFlags.model_info_registry : undefined;
   if (rawRegistry === undefined || rawRegistry === null || (typeof rawRegistry === "string" && rawRegistry.trim().length === 0)) {
     throw new Error("Augment /get-models response is missing model_info_registry");
   }

@@ -1,6 +1,17 @@
 // Leaf-compatible UX helpers: display width, attached composer shape, link routing, working message, and hub shortcut.
 
+import type {
+  ComposerChromeContext as HostComposerChromeContext,
+  ComposerRowContext as HostComposerRowContext,
+  ComposerShape,
+  ExtensionAPI,
+  ExtensionUIContext,
+  KeyId,
+  LinkActivateEvent,
+  ShortcutConflict,
+} from "@oh-my-pi/pi-coding-agent";
 import { SINGLE_LINE_DISALLOWED_RE } from "./client-core.ts";
+import { cleanOneLine } from "./format.ts";
 import {
   isInteractiveTuiMainSession,
   type CosmosExtensionContextLike,
@@ -30,68 +41,23 @@ const COSMOS_LINK_RE = /^cosmos:([a-z]+)\/([A-Za-z0-9._:@-]{1,128})$/;
 const COSMOS_VFS_LINK_RE =
   /^cosmos:vfs\/(user|org|space)\/([A-Za-z0-9._:@-]{1,128})\/([^\s]+)$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+const HUB_SHORTCUT_MODIFIERS: Readonly<Record<string, true>> = {
+  ctrl: true,
+  shift: true,
+  alt: true,
+  super: true,
+};
+const HUB_SHORTCUT_KEY_RE =
+  /^(?:[!#-~]|f(?:[1-9]|1[0-2])|esc|escape|enter|return|tab|space|backspace|delete|insert|clear|home|end|pageup|pagedown|up|down|left|right)$/;
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-export interface ComposerBoxGlyphs {
-  topLeft: string;
-  topRight: string;
-  bottomLeft: string;
-  bottomRight: string;
-  horizontal: string;
-  vertical: string;
-}
+export type ComposerChromeContext = HostComposerChromeContext;
 
-export interface ComposerChromeContext {
-  width: number;
-  paddingX: number;
-  border(text: string): string;
-  accent(text: string): string;
-  surface(text: string): string;
-  box: ComposerBoxGlyphs;
-  status?: { content: string; width: number };
-}
+export type ComposerRowContext = HostComposerRowContext;
 
-export interface ComposerRowContext extends ComposerChromeContext {
-  text: string;
-  pad: string;
-  gutter: string;
-  first: boolean;
-  last: boolean;
-  overflow: number;
-  imeSafeCursorTail?: boolean;
-}
-
-export interface CosmosComposerShape {
-  readonly id: string;
-  readonly label: string;
-  readonly description?: string;
-  readonly bottomBar?: "full" | "left" | "none";
-  readonly sideBorders: boolean;
-  readonly paddingX: number;
-  sideWidth(paddingX: number): number;
-  top?(cx: ComposerChromeContext): string | undefined;
-  row(cx: ComposerRowContext): string[] | { readonly rows: readonly string[]; readonly textRow: number };
-  bottom?(cx: ComposerChromeContext): string | undefined;
-}
-
-export interface CosmosComposerControllerLike {
-  setShape?: (shapeId: string | undefined) => void;
-}
-
-export interface CosmosWidgetOptionsLike {
-  placement?: "aboveEditor" | "belowEditor";
-}
-
-export interface CosmosUxUiLike extends CosmosExtensionUiLike {
-  composer?: CosmosComposerControllerLike;
-  setWidget?: (
-    key: string,
-    lines: string[] | undefined,
-    options?: CosmosWidgetOptionsLike,
-  ) => void;
-  setWorkingMessage?: (message?: string) => void;
-}
+export type CosmosUxUiLike = CosmosExtensionUiLike &
+  Partial<Pick<ExtensionUIContext, "composer" | "setWidget" | "setWorkingMessage">>;
 
 export interface CosmosUxContextLike extends CosmosExtensionContextLike {
   ui?: CosmosUxUiLike;
@@ -130,11 +96,7 @@ export type CosmosParsedLink =
       path: string;
     };
 
-export interface CosmosLinkActivateEventLike {
-  type: "link_activate";
-  url: string;
-  scheme: string;
-}
+export type CosmosLinkActivateEventLike = LinkActivateEvent;
 
 export interface CosmosLinkInspectors {
   inspectSession: (agentId: string, ctx: CosmosExtensionContextLike) => Promise<void>;
@@ -150,20 +112,11 @@ export interface CosmosLinkInspectors {
   inspectVfsFile: (target: CosmosVfsLinkTarget, ctx: CosmosExtensionContextLike) => Promise<void>;
 }
 
-export type CosmosShortcutConflict =
-  | { kind: "reserved" }
-  | { kind: "keybinding"; keybindings: readonly string[] }
-  | { kind: "extension"; extensionPath: string };
+export type CosmosShortcutConflict = ShortcutConflict;
 
-export interface CosmosShortcutHandlerOptions {
-  description: string;
-  handler: (ctx: CosmosExtensionContextLike) => Promise<void> | void;
-}
-
-export interface CosmosShortcutApiLike {
-  registerShortcut?(shortcut: string, options: CosmosShortcutHandlerOptions): void;
-  getShortcutConflict?(shortcut: string): CosmosShortcutConflict | undefined;
-}
+export type CosmosShortcutApiLike = Partial<
+  Pick<ExtensionAPI, "registerShortcut" | "getShortcutConflict">
+>;
 
 export interface CosmosShortcutConflictCheck {
   shortcut: string;
@@ -288,7 +241,7 @@ function renderBottomBorder(cx: ComposerChromeContext): string {
 
 export function createCosmosAttachedComposerShape(
   getAttachment: () => CosmosAttachmentState | null,
-): CosmosComposerShape & { readonly label: string } {
+): ComposerShape & { readonly label: string } {
   return {
     id: COSMOS_ATTACHED_SHAPE_ID,
     label: COSMOS_ATTACHED_SHAPE_LABEL,
@@ -526,6 +479,40 @@ export function createCosmosLinkActivateHandler(
   };
 }
 
+export function parseHubShortcut(raw: string): KeyId | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized.length === 0) return undefined;
+  if (normalized === "+") return "+";
+  let modPart = "";
+  let keyPart: string;
+  if (normalized.endsWith("++")) {
+    modPart = normalized.slice(0, -2);
+    if (modPart.length === 0) return undefined;
+    keyPart = "+";
+  } else {
+    const lastPlus = normalized.lastIndexOf("+");
+    if (lastPlus === 0) return undefined;
+    if (lastPlus > 0) {
+      modPart = normalized.slice(0, lastPlus);
+      keyPart = normalized.slice(lastPlus + 1);
+    } else {
+      keyPart = normalized;
+    }
+  }
+  const mods: string[] = [];
+  if (modPart.length > 0) {
+    const seen = new Set<string>();
+    for (const part of modPart.split("+")) {
+      if (!Object.hasOwn(HUB_SHORTCUT_MODIFIERS, part) || seen.has(part)) return undefined;
+      seen.add(part);
+      mods.push(part);
+    }
+  }
+  if (!HUB_SHORTCUT_KEY_RE.test(keyPart)) return undefined;
+  const canonicalKey = keyPart === "pageup" ? "pageUp" : keyPart === "pagedown" ? "pageDown" : keyPart;
+  return (mods.length > 0 ? `${mods.join("+")}+${canonicalKey}` : canonicalKey) as KeyId;
+}
+
 export function registerCosmosHubShortcut(
   pi: CosmosShortcutApiLike,
   settings: Pick<CosmosSettings, "hubShortcut">,
@@ -533,15 +520,17 @@ export function registerCosmosHubShortcut(
 ): string {
   const shortcut = settings.hubShortcut.trim();
   if (shortcut.length === 0 || typeof pi.registerShortcut !== "function") return "";
+  const keyId = parseHubShortcut(shortcut);
+  if (!keyId) return shortcut;
   // Never call getShortcutConflict during extension load; OMP throws before runtime init.
-  pi.registerShortcut(shortcut, {
+  pi.registerShortcut(keyId, {
     description: "Open Augment Cosmos hub",
     handler: async (ctx) => {
       if (!isInteractiveTuiMainSession(ctx)) return;
       await openHub(ctx);
     },
   });
-  return shortcut;
+  return keyId;
 }
 
 export function formatShortcutConflictMessage(
@@ -561,16 +550,28 @@ export function checkCosmosShortcutConflict(
   settings: Pick<CosmosSettings, "hubShortcut">,
 ): CosmosShortcutConflictCheck {
   const shortcut = settings.hubShortcut.trim();
-  if (shortcut.length === 0 || typeof pi.getShortcutConflict !== "function") {
+  if (shortcut.length === 0) {
     return { shortcut, conflict: undefined, warning: undefined };
   }
-  const conflict = pi.getShortcutConflict(shortcut);
+  const keyId = parseHubShortcut(shortcut);
+  if (!keyId) {
+    const safeShortcut = cleanOneLine(shortcut, "invalid chord", 40);
+    return {
+      shortcut,
+      conflict: undefined,
+      warning: `Cosmos hub shortcut "${safeShortcut}" is not a valid key chord. Update hubShortcut in /settings -> Plugins -> omp-augment and restart OMP for the change to take effect.`,
+    };
+  }
+  if (typeof pi.getShortcutConflict !== "function") {
+    return { shortcut: keyId, conflict: undefined, warning: undefined };
+  }
+  const conflict = pi.getShortcutConflict(keyId);
   if (!conflict) {
-    return { shortcut, conflict: undefined, warning: undefined };
+    return { shortcut: keyId, conflict: undefined, warning: undefined };
   }
   return {
-    shortcut,
+    shortcut: keyId,
     conflict,
-    warning: formatShortcutConflictMessage(shortcut, conflict),
+    warning: formatShortcutConflictMessage(keyId, conflict),
   };
 }

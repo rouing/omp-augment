@@ -1276,6 +1276,7 @@ export function formatSessionTranscript(
 
   for (let i = candidateMessages.length - 1; i >= 0; i--) {
     const msg = candidateMessages[i];
+    if (!msg) continue;
     const sanitizedBlocks: Array<{ block: CosmosContentBlock; rendered: string; truncated: boolean }> = [];
     let msgTruncated = 0;
     for (const block of msg.blocks) {
@@ -1376,6 +1377,7 @@ export function formatUntrustedSkillFiles(
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
+    if (!file) continue;
     const safePath = neutralizeUntrustedMarkers(cleanOneLine(file.path, "(unnamed)", 240));
     const header = `### ${safePath}\n`;
     const safeContent = neutralizeUntrustedMarkers(stripControlChars(file.content));
@@ -1514,6 +1516,7 @@ export function formatUntrustedVfsComments(
 
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
+    if (!event) continue;
     const meta = formatUntrustedCommentMeta(event);
     const safeBody = event.body !== undefined ? neutralizeUntrustedMarkers(stripControlChars(event.body)) : undefined;
     const entry = safeBody !== undefined && safeBody.length > 0 ? `${meta}\n  ${safeBody}` : meta;
@@ -1565,6 +1568,7 @@ export function formatUntrustedKbPreview(
 
   for (let i = 0; i < snapshot.files.length; i++) {
     const file = snapshot.files[i];
+    if (!file) continue;
     const safePath = neutralizeUntrustedMarkers(cleanOneLine(file.path, "(unnamed)", 240));
     const status = file.deleted ? "deleted" : "active";
     const line = `- ${safePath} (${status}, ${file.sizeBytes} B)`;

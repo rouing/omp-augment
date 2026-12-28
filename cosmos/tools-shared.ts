@@ -1,6 +1,10 @@
 // Leaf module: shared Cosmos tool validators, result helpers, attachment persistence, and runtime resolution.
 
 import { randomUUID } from "node:crypto";
+import type {
+  ExtensionAPI,
+  ToolDefinition,
+} from "@oh-my-pi/pi-coding-agent";
 import type { CosmosClient } from "./client.ts";
 import {
   CosmosApiError,
@@ -58,31 +62,34 @@ export const OVERSIZED_URL_MARKER = "[URL_OMITTED: exceeds output limit]";
 export const VFS_PATH_ALTERED_NOTE =
   "One or more paths were sanitized for display (pathAltered: true); use fileId when addressing those files.";
 
+type HostTypeBoxBuilder = ExtensionAPI["typebox"]["Type"];
+type HostToolExecute = ToolDefinition["execute"];
+
 export interface CosmosTypeBoxBuilderLike<TSchema = unknown, TObject extends TSchema = TSchema> {
   Object: (
     props: Record<string, TSchema>,
-    opts?: { description?: string; additionalProperties?: boolean | TSchema },
+    opts?: Omit<
+      NonNullable<Parameters<HostTypeBoxBuilder["Object"]>[1]>,
+      "additionalProperties"
+    > & { additionalProperties?: boolean | TSchema },
   ) => TObject;
-  String: (opts?: {
-    description?: string;
-    minLength?: number;
-    maxLength?: number;
-    pattern?: string;
-  }) => TSchema;
-  Number: (opts?: {
-    description?: string;
-    minimum?: number;
-    maximum?: number;
-  }) => TSchema;
-  Boolean: (opts?: { description?: string }) => TSchema;
+  String: (opts?: Parameters<HostTypeBoxBuilder["String"]>[0]) => TSchema;
+  Number: (opts?: Parameters<HostTypeBoxBuilder["Number"]>[0]) => TSchema;
+  Boolean: (opts?: Parameters<HostTypeBoxBuilder["Boolean"]>[0]) => TSchema;
   Array: (
     schema: TSchema,
-    opts?: { description?: string; minItems?: number; maxItems?: number },
+    opts?: Parameters<HostTypeBoxBuilder["Array"]>[1],
   ) => TSchema;
   Optional: (schema: TSchema) => TSchema;
-  Nullable: (schema: TSchema, opts?: { description?: string }) => TSchema;
-  Union: (schemas: TSchema[], opts?: { description?: string }) => TSchema;
-  Literal: (value: string | number | boolean) => TSchema;
+  Nullable: (
+    schema: TSchema,
+    opts?: Parameters<HostTypeBoxBuilder["Nullable"]>[1],
+  ) => TSchema;
+  Union: (
+    schemas: TSchema[],
+    opts?: Parameters<HostTypeBoxBuilder["Union"]>[1],
+  ) => TSchema;
+  Literal: (value: Parameters<HostTypeBoxBuilder["Literal"]>[0]) => TSchema;
 }
 
 export interface CosmosToolUpdatePayload {
@@ -96,27 +103,26 @@ export interface CosmosToolResult {
   isError?: boolean;
 }
 
-export interface CosmosToolDefinitionLike<TSchema = unknown> {
-  name: string;
-  label: string;
-  description: string;
-  parameters: TSchema;
+export interface CosmosToolDefinitionLike<TSchema = unknown>
+  extends Pick<ToolDefinition, "name" | "label" | "description"> {
   approval: "read" | "exec";
   defaultInactive: true;
-  loadMode: "discoverable" | "essential";
+  loadMode: NonNullable<ToolDefinition["loadMode"]>;
+  parameters: TSchema;
   execute: (
-    toolCallId: string,
+    toolCallId: Parameters<HostToolExecute>[0],
     params: unknown,
-    signal: AbortSignal | undefined,
+    signal: Parameters<HostToolExecute>[2],
     onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined,
-    ctx: CosmosExtensionContextLike,
+    ctx: Parameters<HostToolExecute>[4],
   ) => Promise<CosmosToolResult>;
 }
 
-export interface CosmosToolsApiLike<TSchema = unknown, TObject extends TSchema = TSchema> extends CosmosExtensionApiLike {
+export interface CosmosToolsApiLike<TSchema = unknown, TObject extends TSchema = TSchema>
+  extends CosmosExtensionApiLike,
+    Partial<Pick<ExtensionAPI, "appendEntry">> {
   typebox: { Type: CosmosTypeBoxBuilderLike<TSchema, TObject> };
   registerTool: (tool: CosmosToolDefinitionLike<TObject>) => void;
-  appendEntry?: <T = unknown>(customType: string, data?: T) => void;
 }
 
 type OptionalCosmosClientMethod =
@@ -452,12 +458,12 @@ export function collectWithinBudget<T, R>(
 ): { items: R[]; truncated: boolean; omittedCount: number } {
   const out: R[] = [];
   let used = 2; // "[]"
-  for (let i = 0; i < items.length; i++) {
+  for (const [i, item] of items.entries()) {
     const remaining = maxTotalChars - used;
     if (remaining <= 0) {
       return { items: out, truncated: true, omittedCount: items.length - i };
     }
-    const rendered = render(items[i], remaining);
+    const rendered = render(item, remaining);
     const size = (JSON.stringify(rendered) ?? "null").length + (out.length > 0 ? 1 : 0);
     if (used + size > maxTotalChars) {
       return { items: out, truncated: true, omittedCount: items.length - i };

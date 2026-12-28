@@ -2,6 +2,23 @@
 
 import { constants as fsConstants } from "node:fs";
 import { open, unlink, type FileHandle } from "node:fs/promises";
+import type {
+  CustomMessage,
+  ExtensionAPI,
+  ExtensionRows,
+  ExtensionTheme,
+  ExtensionUIContext,
+  ExtensionUIDialogOptions,
+  ExtensionUISearchItem,
+  ExtensionUISearchPage,
+  ExtensionUISearchSource,
+  ExtensionUISelectOption,
+  InputEvent,
+  InputEventResult,
+  MessageRenderer,
+  ReadonlySessionManager,
+  RegisteredCommand,
+} from "@oh-my-pi/pi-coding-agent";
 import {
   CosmosApiError,
   sanitizeCosmosErrorMessage,
@@ -32,7 +49,6 @@ import type {
   CosmosExpert,
   CosmosResident,
 } from "./types.ts";
-import type { CosmosShortcutConflict } from "./ux.ts";
 import type { DnsLookupAll, HttpsRequestFn } from "./uploads.ts";
 
 export type CosmosAttachmentState = CosmosAttachmentEntry;
@@ -67,121 +83,74 @@ export function getSafeFsErrorCode(err: unknown): string {
   return Object.hasOwn(SAFE_FS_ERROR_CODES, code) ? code : "read error";
 }
 
-export interface CosmosAutocompleteItemLike {
-  value: string;
-  label: string;
-  description?: string;
-}
+export type CosmosAutocompleteItemLike = Pick<
+  NonNullable<ReturnType<NonNullable<RegisteredCommand["getArgumentCompletions"]>>>[number],
+  "value" | "label" | "description"
+>;
 
-export interface CosmosDialogOptionsLike {
-  signal?: AbortSignal;
-  secret?: boolean;
-}
+export type CosmosDialogOptionsLike = Pick<
+  ExtensionUIDialogOptions,
+  "signal" | "secret"
+>;
 
-export interface CosmosSelectOptionLike {
-  label: string;
-  description?: string;
-}
+export type CosmosSelectOptionLike = Pick<
+  ExtensionUISelectOption,
+  "label" | "description"
+>;
 
-export interface CosmosSearchItemLike<T> extends CosmosSelectOptionLike {
-  value: T;
-}
+export type CosmosSearchItemLike<T> = Pick<
+  ExtensionUISearchItem<T>,
+  "label" | "description" | "value"
+>;
 
-export interface CosmosSearchPageLike<T> {
-  items: CosmosSearchItemLike<T>[];
-  next?: string;
-}
+export type CosmosSearchPageLike<T> = Pick<
+  ExtensionUISearchPage<T>,
+  "items" | "next"
+>;
 
-export interface CosmosSearchSourceLike<T> {
-  search: (query: string, cursor: string | undefined, signal: AbortSignal) => Promise<CosmosSearchPageLike<T>>;
-  direct?: (query: string) => CosmosSearchItemLike<T>[];
-  noun?: string;
-  placeholder?: string;
-  minQueryLength?: number;
-  debounceMs?: number;
-}
+export type CosmosSearchSourceLike<T> = ExtensionUISearchSource<T>;
 
-export interface CosmosInteractiveUiLike extends CosmosExtensionUiLike {
-  select?: (
-    title: string,
-    options: Array<string | CosmosSelectOptionLike>,
-    dialogOptions?: CosmosDialogOptionsLike,
-  ) => Promise<string | undefined>;
-  searchSelect?: <T>(
-    title: string,
-    source: CosmosSearchSourceLike<T>,
-    dialogOptions?: CosmosDialogOptionsLike,
-  ) => Promise<T | undefined>;
-  input?: (
-    title: string,
-    placeholder?: string,
-    dialogOptions?: CosmosDialogOptionsLike,
-  ) => Promise<string | undefined>;
-  editor?: (
-    title: string,
-    prefill?: string,
-    dialogOptions?: CosmosDialogOptionsLike,
-    editorOptions?: { promptStyle?: boolean },
-  ) => Promise<string | undefined>;
-}
+export type CosmosInteractiveUiLike = CosmosExtensionUiLike &
+  Partial<Pick<ExtensionUIContext, "select" | "searchSelect" | "input" | "editor">>;
 
-export interface CosmosMessageThemeLike {
-  fg?: (color: "accent" | "muted" | "userMessageText", text: string) => string;
-  bg?: (color: "userMessageBg", text: string) => string;
-}
+export type CosmosMessageThemeLike = Partial<Pick<ExtensionTheme, "fg" | "bg">>;
 
-export interface CosmosCustomMessageLike {
-  customType?: string;
-  content?: unknown;
-  details?: unknown;
-}
+export type CosmosCustomMessageLike = Partial<
+  Pick<CustomMessage, "customType" | "content" | "details">
+>;
 
-export interface CosmosRenderedMessageLike {
-  render: (width: number) => readonly string[];
-  isTranscriptBlockCompact?: () => boolean;
-}
+export type CosmosRenderedMessageLike = Pick<
+  ExtensionRows,
+  "render" | "isTranscriptBlockCompact"
+>;
 
-export type CosmosMessageRendererLike = (
-  message: CosmosCustomMessageLike,
-  options: unknown,
-  theme: CosmosMessageThemeLike | undefined,
-) => CosmosRenderedMessageLike;
+export type CosmosMessageRendererLike = MessageRenderer;
 
-export interface CosmosSessionManagerLike {
-  getBranch?: () => readonly unknown[];
-}
+export type CosmosSessionManagerLike = Partial<
+  Pick<ReadonlySessionManager, "getBranch">
+>;
 
 export interface CosmosCommandContextLike extends CosmosExtensionContextLike {
   ui?: CosmosInteractiveUiLike;
   sessionManager?: CosmosSessionManagerLike;
 }
 
-export interface CosmosCommandApiLike {
-  getSessionName?: () => string | undefined;
-  setSessionName?: (name: string) => Promise<void> | void;
-  appendEntry?: <T = unknown>(customType: string, data?: T) => void;
-  sendMessage?: (
-    message: {
-      customType: string;
-      content: string;
-      display: boolean;
-      excludeFromContext?: boolean;
-      details?: unknown;
-    },
-    options?: { triggerTurn?: boolean },
-  ) => void;
-  registerMessageRenderer?: (customType: string, renderer: CosmosMessageRendererLike) => void;
-  getShortcutConflict?(shortcut: string): CosmosShortcutConflict | undefined;
-}
+export type CosmosCommandApiLike = Partial<
+  Pick<
+    ExtensionAPI,
+    | "getSessionName"
+    | "setSessionName"
+    | "appendEntry"
+    | "sendMessage"
+    | "registerMessageRenderer"
+    | "getShortcutConflict"
+  >
+>;
 
-export interface CosmosInputEventLike {
-  type?: "input";
-  text: string;
-  images?: readonly unknown[];
-  source?: "interactive" | "rpc" | "extension";
-}
+export type CosmosInputEventLike = Partial<Pick<InputEvent, "type" | "images" | "source">> &
+  Pick<InputEvent, "text">;
 
-export type CosmosInputResultLike = { handled?: boolean } | undefined;
+export type CosmosInputResultLike = Pick<InputEventResult, "handled"> | undefined;
 
 export interface CosmosUiRuntime {
   sessionId?: string;
@@ -955,7 +924,7 @@ export async function showEphemeralSecretOnce(
           renderedRows.push(...headerRows, ...pageRows, ...footerRows);
           return renderedRows;
         },
-        invalidate: () => {
+        dispose: () => {
           renderedRows.length = 0;
         },
         handleInput: (data: string) => {

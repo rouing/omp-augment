@@ -609,10 +609,11 @@ function parseReposText(raw: string): { ok: true; repos: CosmosBaseImageRepo[] }
     const pathPart = atIdx > 0 ? line.slice(0, atIdx) : line;
     const branch = atIdx > 0 ? line.slice(atIdx + 1).trim() : undefined;
     const segments = pathPart.split("/").filter((s) => s.length > 0);
-    if (segments.length === 2) {
-      repos.push({ owner: segments[0], name: segments[1], ...(branch ? { branch } : {}) });
-    } else if (segments.length === 3) {
-      repos.push({ host: segments[0], owner: segments[1], name: segments[2], ...(branch ? { branch } : {}) });
+    const [seg0, seg1, seg2] = segments;
+    if (segments.length === 2 && seg0 !== undefined && seg1 !== undefined) {
+      repos.push({ owner: seg0, name: seg1, ...(branch ? { branch } : {}) });
+    } else if (segments.length === 3 && seg0 !== undefined && seg1 !== undefined && seg2 !== undefined) {
+      repos.push({ host: seg0, owner: seg1, name: seg2, ...(branch ? { branch } : {}) });
     } else {
       return { ok: false, error: `Invalid repo line "${cleanOneLine(line, "", 60)}": use owner/name[@branch] or host/owner/name[@branch].` };
     }

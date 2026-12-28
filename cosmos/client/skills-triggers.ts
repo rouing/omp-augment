@@ -161,14 +161,19 @@ export interface ProposeSkillVersionParams {
 
 function normalizeSkillEnum<T extends string>(table: readonly T[], raw: unknown): T {
   if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw < table.length) {
-    return table[raw];
+    const entry = table[raw];
+    if (entry !== undefined) return entry;
   }
   if (typeof raw === "string") {
     const normalized = raw.trim().toLowerCase();
     const match = table.find((entry) => entry === normalized);
     if (match) return match;
   }
-  return table[0];
+  const fallback = table[0];
+  if (fallback === undefined) {
+    throw new Error("normalizeSkillEnum called with an empty table.");
+  }
+  return fallback;
 }
 
 function parseSkillCheck(raw: unknown): CosmosSkillCheck {

@@ -32,7 +32,26 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test tests/*.test.mjs tests/cosmos/*.test.mjs"
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "node --test tests/*.test.mjs tests/cosmos/*.test.mjs",
+    "test:redaction": "node --test tests/cosmos/redaction.test.mjs"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.15",
+    "@oh-my-pi/pi-ai": "19.8.15",
+    "@typescript/native": "npm:typescript@7.1.2",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "@types/node": "24.19.2",
+    "@ast-grep/cli": "0.51.4",
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "typescript-eslint": "8.77.0",
+    "eslint-plugin-security": "4.2.1",
+    "eslint-config-prettier": "10.2.0",
+    "prettier": "3.10.3"
   },
   "omp": {
     "name": "Augment Code",

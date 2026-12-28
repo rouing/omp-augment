@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AUGMENT_USER_AGENT, validateTenantUrl, type AugmentCredentials } from "../shared/auth.ts";
+import { emptyUsage, isPlainObject, nonEmptyString, type TokenUsage } from "../shared/utils.ts";
 import {
   OMP_ERROR_FLAG,
   SKIP_THOUGHT_SIGNATURE,
@@ -53,8 +54,6 @@ export interface AugmentResultNode {
     content?: string | null;
     summary?: string | null;
     encrypted_content?: string | null;
-    content_delta?: string | null;
-    summary_delta?: string | null;
     openai_responses_api_item_id?: string | null;
   } | null;
   metadata?: {
@@ -143,15 +142,6 @@ interface ToolCallContentBlock {
 
 type OutputContentBlock = TextContentBlock | ThinkingContentBlock | ToolCallContentBlock;
 
-interface OutputUsage {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  totalTokens: number;
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
-}
-
 interface OutputMessage {
   role: "assistant";
   content: OutputContentBlock[];
@@ -160,7 +150,7 @@ interface OutputMessage {
   model: string;
   upstreamModel?: string;
   requestId: string;
-  usage: OutputUsage;
+  usage: TokenUsage;
   stopReason: "stop" | "length" | "toolUse" | "error" | "aborted";
   errorMessage?: string;
   errorStatus?: number;
@@ -170,12 +160,12 @@ interface OutputMessage {
   ttft?: number;
 }
 
-type MappedStopReason = {
+interface MappedStopReason {
   terminal: boolean;
   stopReason?: "stop" | "length" | "toolUse" | "error";
   errorId?: number;
   errorMessage?: string;
-};
+}
 
 interface HttpFailureClassification {
   message: string;
@@ -203,29 +193,6 @@ class StreamError extends Error {
     this.retryable = opts?.retryable ?? false;
     this.kind = opts?.kind ?? "stream";
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function emptyUsage(): OutputUsage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
 }
 
 function parseRetryAfterMs(header: string | null | undefined, nowMs: number): number | undefined {
@@ -293,7 +260,7 @@ function parseNdjsonLine(line: string): AugmentStreamChunk {
       createErrorId(OMP_ERROR_FLAG.Transient),
     );
   }
-  return parsed as AugmentStreamChunk;
+  return parsed;
 }
 
 // Reads one chunk from a stream reader while enforcing abort signal and per-read idle timeout.
@@ -615,7 +582,7 @@ function parseToolArguments(inputJson: string | null | undefined, toolName: stri
   return parsed;
 }
 
-function applyTokenUsage(usage: OutputUsage, raw: NonNullable<AugmentResultNode["token_usage"]>): void {
+function applyTokenUsage(usage: TokenUsage, raw: NonNullable<AugmentResultNode["token_usage"]>): void {
   if (typeof raw.input_tokens === "number" && Number.isFinite(raw.input_tokens)) {
     usage.input = raw.input_tokens;
   }
@@ -691,571 +658,710 @@ async function readErrorBodyWithSignal(response: Response, signal: AbortSignal):
   }
 }
 
+interface StreamRunContext {
+  endpoint: string;
+  fetchImpl: typeof globalThis.fetch;
+  userAgent: string;
+  idleTimeoutMs: number;
+  emptyRetryDelayMs: number;
+  sleepImpl: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now: () => number;
+  startTime: number;
+  params: StreamAugmentChatParams;
+  output: OutputMessage;
+  totalController: AbortController;
+  preFirstByteRetryUsed: boolean;
+  emptyRetryUsed: boolean;
+  callerAborted: boolean;
+  totalTimedOut: boolean;
+  finishDone: (reason: "stop" | "length" | "toolUse") => AugmentStreamResult;
+  finishError: (
+    stopReason: "error" | "aborted",
+    errorMessage: string,
+    errorId: number,
+    errorStatus?: number,
+  ) => AugmentStreamResult;
+  finishFromInterrupt: () => AugmentStreamResult | undefined;
+}
+
+interface AttemptState {
+  firstByte: boolean;
+  emittedContent: boolean;
+  streamedText: boolean;
+  rawResponseFallback: string;
+  mainTextFinished?: string;
+  openTextIndex?: number;
+  openThinkingIndex?: number;
+  toolCallsEmitted: Set<string>;
+  terminalStop?: MappedStopReason;
+}
+
+type AttemptOutcome =
+  | { kind: "ok"; body: ReadableStream<Uint8Array> }
+  | { kind: "retry" }
+  | { kind: "done"; result: AugmentStreamResult };
+
+function createAttemptState(ctx: StreamRunContext): AttemptState {
+  ctx.output.content = [];
+  ctx.output.usage = emptyUsage();
+  ctx.output.upstreamModel = undefined;
+  ctx.output.ttft = undefined;
+  return {
+    firstByte: false,
+    emittedContent: false,
+    streamedText: false,
+    rawResponseFallback: "",
+    toolCallsEmitted: new Set<string>(),
+  };
+}
+
+function closeOpenText(ctx: StreamRunContext, state: AttemptState): void {
+  if (state.openTextIndex === undefined) {
+    return;
+  }
+  const block = ctx.output.content[state.openTextIndex] as TextContentBlock;
+  ctx.params.sink.push({
+    type: "text_end",
+    contentIndex: state.openTextIndex,
+    content: block.text,
+    partial: ctx.output,
+  });
+  state.openTextIndex = undefined;
+}
+
+function closeOpenThinking(ctx: StreamRunContext, state: AttemptState): void {
+  if (state.openThinkingIndex === undefined) {
+    return;
+  }
+  const block = ctx.output.content[state.openThinkingIndex] as ThinkingContentBlock;
+  ctx.params.sink.push({
+    type: "thinking_end",
+    contentIndex: state.openThinkingIndex,
+    content: block.thinking,
+    partial: ctx.output,
+  });
+  state.openThinkingIndex = undefined;
+}
+
+function closeOpenBlocks(ctx: StreamRunContext, state: AttemptState): void {
+  closeOpenThinking(ctx, state);
+  closeOpenText(ctx, state);
+}
+
+function appendTextDelta(ctx: StreamRunContext, state: AttemptState, delta: string): void {
+  if (delta.length === 0) {
+    return;
+  }
+  closeOpenThinking(ctx, state);
+  if (state.openTextIndex === undefined) {
+    const block: TextContentBlock = { type: "text", text: "" };
+    state.openTextIndex = ctx.output.content.push(block) - 1;
+    state.emittedContent = true;
+    ctx.params.sink.push({ type: "text_start", contentIndex: state.openTextIndex, partial: ctx.output });
+  }
+  const block = ctx.output.content[state.openTextIndex] as TextContentBlock;
+  block.text += delta;
+  ctx.params.sink.push({ type: "text_delta", contentIndex: state.openTextIndex, delta, partial: ctx.output });
+}
+
+function finalizeErrorId(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  errorId: number,
+  opts?: { retryAfterExceeded?: boolean },
+): number {
+  if (
+    !ctx.preFirstByteRetryUsed
+    || state.emittedContent
+    || opts?.retryAfterExceeded
+    || (errorId & RETRIABLE_ERROR_MASK) === 0
+  ) {
+    return errorId;
+  }
+  return errorId | OMP_ERROR_FLAG.RetriesExhausted;
+}
+
+async function tryRetryPreFirstByte(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  delayMs: number,
+): Promise<boolean> {
+  if (ctx.preFirstByteRetryUsed || state.emittedContent || ctx.callerAborted || ctx.totalTimedOut) {
+    return false;
+  }
+  ctx.preFirstByteRetryUsed = true;
+  try {
+    await ctx.sleepImpl(delayMs, ctx.totalController.signal);
+  } catch {
+    // Swallow sleep abort so the next loop iteration reports it via finishFromInterrupt().
+  }
+  return true;
+}
+
+// Executes one POST /chat-stream fetch with idle header timeout, HTTP error classification, and pre-first-byte retry.
+async function executeChatRequest(ctx: StreamRunContext, state: AttemptState): Promise<AttemptOutcome> {
+  const idleController = new AbortController();
+  let idleTimedOut = false;
+  const idleTimer = setTimeout(() => {
+    idleTimedOut = true;
+    idleController.abort();
+  }, ctx.idleTimeoutMs);
+  idleTimer.unref?.();
+  const fetchSignal = AbortSignal.any([ctx.totalController.signal, idleController.signal]);
+
+  let response: Response;
+  try {
+    response = await ctx.fetchImpl(ctx.endpoint, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Authorization: `Bearer ${ctx.params.creds.accessToken}`,
+        "Content-Type": "application/json",
+        "User-Agent": ctx.userAgent,
+        "x-request-id": ctx.output.requestId,
+        "x-request-session-id": ctx.params.requestSessionId,
+      },
+      body: ctx.params.payload.bodyJson,
+      signal: fetchSignal,
+    });
+  } catch (err) {
+    clearTimeout(idleTimer);
+    const interrupted = ctx.finishFromInterrupt();
+    if (interrupted) {
+      return { kind: "done", result: interrupted };
+    }
+    if (await tryRetryPreFirstByte(ctx, state, EMPTY_RETRY_DELAY_MS)) {
+      return { kind: "retry" };
+    }
+    const errMessage = idleTimedOut
+      ? `Augment request timed out after ${ctx.idleTimeoutMs}ms waiting for response headers.`
+      : (err instanceof Error ? err.message : "Augment network request failed.");
+    const baseErrorId = idleTimedOut
+      ? createErrorId(OMP_ERROR_FLAG.Timeout, OMP_ERROR_FLAG.Transient)
+      : createErrorId(OMP_ERROR_FLAG.Transient);
+    return { kind: "done", result: ctx.finishError("error", errMessage, finalizeErrorId(ctx, state, baseErrorId)) };
+  }
+
+  if (!response.ok) {
+    let bodyText: string;
+    try {
+      bodyText = await readErrorBodyWithSignal(response, fetchSignal);
+    } finally {
+      clearTimeout(idleTimer);
+    }
+    const interrupted = ctx.finishFromInterrupt();
+    if (interrupted) {
+      return { kind: "done", result: interrupted };
+    }
+    const failure = classifyHttpFailure(
+      response.status,
+      bodyText,
+      response.headers?.get("retry-after"),
+    );
+    const withinRetryAfterCap = failure.retryAfterMs === undefined || failure.retryAfterMs <= MAX_RETRY_AFTER_MS;
+    if (
+      failure.retryable
+      && withinRetryAfterCap
+      && (await tryRetryPreFirstByte(ctx, state, failure.retryAfterMs ?? EMPTY_RETRY_DELAY_MS))
+    ) {
+      return { kind: "retry" };
+    }
+    const finalMessage = failure.retryable && failure.retryAfterMs !== undefined
+      ? `${failure.message} retry-after-ms=${failure.retryAfterMs}`
+      : failure.message;
+    const finalErrorId = failure.retryable
+      ? finalizeErrorId(ctx, state, failure.errorId, { retryAfterExceeded: !withinRetryAfterCap })
+      : failure.errorId;
+    return { kind: "done", result: ctx.finishError("error", finalMessage, finalErrorId, failure.errorStatus) };
+  }
+
+  clearTimeout(idleTimer);
+
+  if (!response.body) {
+    if (await tryRetryPreFirstByte(ctx, state, EMPTY_RETRY_DELAY_MS)) {
+      return { kind: "retry" };
+    }
+    const baseErrorId = createErrorId(OMP_ERROR_FLAG.Transient);
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        "Augment /chat-stream returned an empty response body.",
+        finalizeErrorId(ctx, state, baseErrorId),
+        response.status,
+      ),
+    };
+  }
+
+  return { kind: "ok", body: response.body };
+}
+
+function handleThinkingNode(ctx: StreamRunContext, state: AttemptState, node: AugmentResultNode): void {
+  const thinking = node.thinking;
+  if (!thinking) {
+    return;
+  }
+  const text = thinking.content || thinking.summary || "";
+  const encrypted = thinking.encrypted_content || undefined;
+  const provider = node.metadata?.provider || undefined;
+  if (!text && !encrypted) {
+    return;
+  }
+  closeOpenText(ctx, state);
+  if (state.openThinkingIndex === undefined) {
+    const block: ThinkingContentBlock = { type: "thinking", thinking: "" };
+    state.openThinkingIndex = ctx.output.content.push(block) - 1;
+    state.emittedContent = true;
+    ctx.params.sink.push({ type: "thinking_start", contentIndex: state.openThinkingIndex, partial: ctx.output });
+  }
+  const block = ctx.output.content[state.openThinkingIndex] as ThinkingContentBlock;
+  if (text) {
+    block.thinking += text;
+    ctx.params.sink.push({
+      type: "thinking_delta",
+      contentIndex: state.openThinkingIndex,
+      delta: text,
+      partial: ctx.output,
+    });
+  }
+  if (encrypted) {
+    block.thinkingSignature = packThinkingSignature(provider, encrypted);
+    closeOpenThinking(ctx, state);
+  }
+}
+
+function handleToolUseNode(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  node: AugmentResultNode,
+  flushPendingChunkText: () => void,
+): AugmentStreamResult | undefined {
+  const toolUse = node.tool_use;
+  if (!toolUse || toolUse.is_partial === true) {
+    return undefined;
+  }
+  flushPendingChunkText();
+  if (ctx.params.payload.forbidToolCalls) {
+    closeOpenBlocks(ctx, state);
+    return ctx.finishError(
+      "error",
+      "Augment returned a tool call when toolChoice was set to none.",
+      createErrorId(OMP_ERROR_FLAG.ProviderFinishError),
+    );
+  }
+  const toolUseId = nonEmptyString(toolUse.tool_use_id);
+  const toolName = nonEmptyString(toolUse.tool_name);
+  if (!toolUseId || !toolName) {
+    closeOpenBlocks(ctx, state);
+    return ctx.finishError(
+      "error",
+      "Augment returned a tool call with a missing tool_use_id or tool_name.",
+      createErrorId(OMP_ERROR_FLAG.MalformedFunctionCall),
+    );
+  }
+  if (state.toolCallsEmitted.has(toolUseId)) {
+    return undefined;
+  }
+  const args = parseToolArguments(toolUse.input_json, toolName);
+  closeOpenBlocks(ctx, state);
+  state.toolCallsEmitted.add(toolUseId);
+  const rawGoogleTs = node.metadata?.google_ts;
+  const thoughtSignature = typeof rawGoogleTs === "string"
+    && rawGoogleTs.length > 0
+    && rawGoogleTs !== SKIP_THOUGHT_SIGNATURE
+    ? rawGoogleTs
+    : undefined;
+  const toolCall: ToolCallContentBlock = {
+    type: "toolCall",
+    id: toolUseId,
+    name: toolName,
+    arguments: args,
+    ...(thoughtSignature ? { thoughtSignature } : {}),
+  };
+  const contentIndex = ctx.output.content.push(toolCall) - 1;
+  state.emittedContent = true;
+  ctx.params.sink.push({ type: "toolcall_start", contentIndex, partial: ctx.output });
+  ctx.params.sink.push({ type: "toolcall_end", contentIndex, toolCall, partial: ctx.output });
+  return undefined;
+}
+
+function dispatchResultNode(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  node: AugmentResultNode,
+  flushPendingChunkText: () => void,
+): AugmentStreamResult | undefined {
+  if (!node || typeof node.type !== "number") {
+    return undefined;
+  }
+  switch (node.type) {
+    case RESULT_NODE.WORKSPACE_FILE_CHUNKS:
+    case RESULT_NODE.TOOL_USE_START:
+      return undefined;
+    case RESULT_NODE.RAW_RESPONSE:
+      if (typeof node.content === "string" && node.content.length > 0) {
+        state.rawResponseFallback += node.content;
+      }
+      return undefined;
+    case RESULT_NODE.MAIN_TEXT_FINISHED:
+      if (typeof node.content === "string") {
+        state.mainTextFinished = node.content;
+      }
+      return undefined;
+    case RESULT_NODE.TOKEN_USAGE:
+      if (node.token_usage) {
+        applyTokenUsage(ctx.output.usage, node.token_usage);
+      }
+      return undefined;
+    case RESULT_NODE.BILLING_METADATA:
+      if (node.billing_metadata) {
+        applyBillingMetadata(ctx.output, node.billing_metadata);
+      }
+      return undefined;
+    case RESULT_NODE.THINKING:
+      handleThinkingNode(ctx, state, node);
+      return undefined;
+    case RESULT_NODE.TOOL_USE:
+      return handleToolUseNode(ctx, state, node, flushPendingChunkText);
+    default:
+      return undefined;
+  }
+}
+
+async function processNdjsonChunk(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  chunk: AugmentStreamChunk,
+): Promise<{ kind: "continue" } | { kind: "retry" } | { kind: "done"; result: AugmentStreamResult }> {
+  const effectiveModel = nonEmptyString(chunk.effective_model_name);
+  if (effectiveModel) {
+    ctx.output.upstreamModel = effectiveModel;
+  }
+
+  if (chunk.summarize_and_retry === true) {
+    closeOpenBlocks(ctx, state);
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        "Augment requested context summarization before retrying.",
+        createErrorId(OMP_ERROR_FLAG.ContextOverflow),
+      ),
+    };
+  }
+
+  if (chunk.error !== null && chunk.error !== undefined) {
+    const chunkError = describeChunkError(chunk);
+    if (chunkError.contextOverflow) {
+      closeOpenBlocks(ctx, state);
+      return {
+        kind: "done",
+        result: ctx.finishError("error", chunkError.message, createErrorId(OMP_ERROR_FLAG.ContextOverflow)),
+      };
+    }
+    if (chunkError.retryable) {
+      if (await tryRetryPreFirstByte(ctx, state, EMPTY_RETRY_DELAY_MS)) {
+        return { kind: "retry" };
+      }
+      closeOpenBlocks(ctx, state);
+      return {
+        kind: "done",
+        result: ctx.finishError(
+          "error",
+          chunkError.message,
+          finalizeErrorId(ctx, state, createErrorId(OMP_ERROR_FLAG.Transient)),
+        ),
+      };
+    }
+    closeOpenBlocks(ctx, state);
+    return { kind: "done", result: ctx.finishError("error", chunkError.message, createErrorId()) };
+  }
+
+  let pendingChunkText = typeof chunk.text === "string" && chunk.text.length > 0 ? chunk.text : undefined;
+  const flushPendingChunkText = () => {
+    if (pendingChunkText === undefined) {
+      return;
+    }
+    state.streamedText = true;
+    appendTextDelta(ctx, state, pendingChunkText);
+    pendingChunkText = undefined;
+  };
+
+  if (Array.isArray(chunk.nodes)) {
+    for (const node of chunk.nodes) {
+      const terminal = dispatchResultNode(ctx, state, node, flushPendingChunkText);
+      if (terminal) {
+        return { kind: "done", result: terminal };
+      }
+    }
+  }
+
+  flushPendingChunkText();
+
+  if (chunk.stop_reason !== undefined) {
+    const mapped = mapStopReason(chunk.stop_reason);
+    if (mapped.terminal && (!state.terminalStop || (state.terminalStop.stopReason !== "error" && mapped.stopReason !== "stop"))) {
+      state.terminalStop = mapped;
+    }
+  }
+
+  return { kind: "continue" };
+}
+
+async function consumeAttemptStream(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  body: ReadableStream<Uint8Array>,
+): Promise<{ kind: "eof" } | { kind: "retry" } | { kind: "done"; result: AugmentStreamResult }> {
+  try {
+    for await (const chunk of parseNdjsonStream(body, {
+      signal: ctx.totalController.signal,
+      idleTimeoutMs: ctx.idleTimeoutMs,
+      onFirstByte: () => {
+        state.firstByte = true;
+        if (ctx.output.ttft === undefined) {
+          ctx.output.ttft = Math.max(0, ctx.now() - ctx.startTime);
+        }
+      },
+    })) {
+      const step = await processNdjsonChunk(ctx, state, chunk);
+      if (step.kind === "done" || step.kind === "retry") {
+        return step;
+      }
+    }
+  } catch (err) {
+    const interrupted = ctx.finishFromInterrupt();
+    if (interrupted) {
+      return { kind: "done", result: interrupted };
+    }
+    const isStreamError = err instanceof StreamError;
+    const baseErrorId = isStreamError ? err.errorId : createErrorId(OMP_ERROR_FLAG.Transient);
+    const errMessage = isStreamError
+      ? err.message
+      : (err instanceof Error ? err.message : "Augment stream read failed.");
+    const errStatus = isStreamError ? err.errorStatus : undefined;
+
+    if (!state.firstByte && (await tryRetryPreFirstByte(ctx, state, EMPTY_RETRY_DELAY_MS))) {
+      return { kind: "retry" };
+    }
+    closeOpenBlocks(ctx, state);
+    return { kind: "done", result: ctx.finishError("error", errMessage, finalizeErrorId(ctx, state, baseErrorId), errStatus) };
+  }
+  return { kind: "eof" };
+}
+
+async function finalizeAttempt(
+  ctx: StreamRunContext,
+  state: AttemptState,
+): Promise<{ kind: "retry" } | { kind: "done"; result: AugmentStreamResult }> {
+  const interrupted = ctx.finishFromInterrupt();
+  if (interrupted) {
+    return { kind: "done", result: interrupted };
+  }
+
+  if (!state.streamedText) {
+    const fallback = state.mainTextFinished !== undefined && nonEmptyString(state.mainTextFinished) !== undefined
+      ? state.mainTextFinished
+      : state.rawResponseFallback;
+    if (fallback.length > 0) {
+      appendTextDelta(ctx, state, fallback);
+    }
+  }
+
+  closeOpenBlocks(ctx, state);
+
+  if (!state.terminalStop) {
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        "Augment stream ended without a terminal stop_reason.",
+        finalizeErrorId(ctx, state, createErrorId(OMP_ERROR_FLAG.Transient)),
+      ),
+    };
+  }
+
+  if (state.terminalStop.stopReason === "error") {
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        state.terminalStop.errorMessage ?? "Augment stopped with a provider error.",
+        state.terminalStop.errorId ?? createErrorId(OMP_ERROR_FLAG.ProviderFinishError),
+      ),
+    };
+  }
+
+  if (state.terminalStop.stopReason === "toolUse" && state.toolCallsEmitted.size === 0) {
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        "Augment ended with toolUse stop_reason but emitted no tool calls.",
+        createErrorId(OMP_ERROR_FLAG.MalformedFunctionCall),
+      ),
+    };
+  }
+
+  if (state.terminalStop.stopReason === "stop" && ctx.output.content.length === 0) {
+    if (!ctx.emptyRetryUsed && !ctx.callerAborted && !ctx.totalTimedOut) {
+      ctx.emptyRetryUsed = true;
+      try {
+        await ctx.sleepImpl(ctx.emptyRetryDelayMs, ctx.totalController.signal);
+      } catch {
+        // Swallow sleep abort so the next loop iteration reports it via finishFromInterrupt().
+      }
+      return { kind: "retry" };
+    }
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        "Augment returned an empty completion.",
+        createErrorId(OMP_ERROR_FLAG.EmptyResponse),
+      ),
+    };
+  }
+
+  return { kind: "done", result: ctx.finishDone(state.terminalStop.stopReason ?? "stop") };
+}
+
 // Streams POST <tenantURL>/chat-stream over strict NDJSON with timeouts, bounded retries, and OMP event emission.
 export async function streamAugmentChat(params: StreamAugmentChatParams): Promise<AugmentStreamResult> {
   const origin = validateTenantUrl(params.creds.tenantURL);
   const endpoint = new URL("chat-stream", origin).toString();
-  const fetchImpl = params.fetchImpl ?? globalThis.fetch;
-  const userAgent = params.userAgent ?? AUGMENT_USER_AGENT;
-  const idleTimeoutMs = params.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
-  const totalTimeoutMs = params.totalTimeoutMs ?? TOTAL_TIMEOUT_MS;
-  const emptyRetryDelayMs = params.emptyRetryDelayMs ?? EMPTY_RETRY_DELAY_MS;
-  const sleepImpl = params.sleepImpl ?? defaultSleep;
-  const requestIdGenerator = params.requestIdGenerator ?? randomUUID;
   const now = params.now ?? Date.now;
-
   const startTime = now();
-  let currentRequestId = requestIdGenerator();
+  const requestIdGenerator = params.requestIdGenerator ?? randomUUID;
+  const totalTimeoutMs = params.totalTimeoutMs ?? TOTAL_TIMEOUT_MS;
+  const totalController = new AbortController();
+
   const output: OutputMessage = {
     role: "assistant",
     content: [],
     api: "augment-chat-stream",
     provider: "augment",
     model: params.modelId,
-    requestId: currentRequestId,
+    requestId: requestIdGenerator(),
     usage: emptyUsage(),
     stopReason: "stop",
     timestamp: startTime,
   };
 
-  let callerAborted = false;
-  let totalTimedOut = false;
-  const totalController = new AbortController();
+  const ctx: StreamRunContext = {
+    endpoint,
+    fetchImpl: params.fetchImpl ?? globalThis.fetch,
+    userAgent: params.userAgent ?? AUGMENT_USER_AGENT,
+    idleTimeoutMs: params.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
+    emptyRetryDelayMs: params.emptyRetryDelayMs ?? EMPTY_RETRY_DELAY_MS,
+    sleepImpl: params.sleepImpl ?? defaultSleep,
+    now,
+    startTime,
+    params,
+    output,
+    totalController,
+    preFirstByteRetryUsed: false,
+    emptyRetryUsed: false,
+    callerAborted: false,
+    totalTimedOut: false,
+    finishDone: (reason) => {
+      const duration = Math.max(0, now() - startTime);
+      output.stopReason = reason;
+      output.duration = duration;
+      params.sink.push({ type: "done", reason, message: output });
+      params.sink.end();
+      return {
+        stopReason: reason,
+        ...(output.upstreamModel ? { upstreamModel: output.upstreamModel } : {}),
+        requestId: output.requestId,
+        duration,
+        ...(output.ttft !== undefined ? { ttft: output.ttft } : {}),
+      };
+    },
+    finishError: (stopReason, errorMessage, errorId, errorStatus) => {
+      const duration = Math.max(0, now() - startTime);
+      output.stopReason = stopReason;
+      output.errorMessage = errorMessage;
+      output.errorId = errorId;
+      if (errorStatus !== undefined) {
+        output.errorStatus = errorStatus;
+      }
+      output.duration = duration;
+      params.sink.push({ type: "error", reason: stopReason, error: output });
+      params.sink.end();
+      return {
+        stopReason,
+        ...(output.upstreamModel ? { upstreamModel: output.upstreamModel } : {}),
+        requestId: output.requestId,
+        errorMessage,
+        ...(errorStatus !== undefined ? { errorStatus } : {}),
+        errorId,
+        duration,
+        ...(output.ttft !== undefined ? { ttft: output.ttft } : {}),
+      };
+    },
+    finishFromInterrupt: () => {
+      if (ctx.callerAborted) {
+        return ctx.finishError("aborted", "Request aborted.", createErrorId(OMP_ERROR_FLAG.Abort));
+      }
+      if (ctx.totalTimedOut) {
+        return ctx.finishError(
+          "error",
+          `Augment request exceeded total timeout (${totalTimeoutMs}ms).`,
+          createErrorId(OMP_ERROR_FLAG.Timeout, OMP_ERROR_FLAG.Transient),
+        );
+      }
+      return undefined;
+    },
+  };
+
   const onCallerAbort = () => {
-    callerAborted = true;
+    ctx.callerAborted = true;
     totalController.abort();
   };
   if (params.signal?.aborted) {
-    callerAborted = true;
+    ctx.callerAborted = true;
     totalController.abort();
   }
-  if (params.signal && !callerAborted) {
+  if (params.signal && !ctx.callerAborted) {
     params.signal.addEventListener("abort", onCallerAbort, { once: true });
   }
   const totalTimer = setTimeout(() => {
-    totalTimedOut = true;
+    ctx.totalTimedOut = true;
     totalController.abort();
   }, totalTimeoutMs);
   totalTimer.unref?.();
 
-  const finishDone = (reason: "stop" | "length" | "toolUse"): AugmentStreamResult => {
-    const duration = Math.max(0, now() - startTime);
-    output.stopReason = reason;
-    output.duration = duration;
-    params.sink.push({ type: "done", reason, message: output });
-    params.sink.end();
-    return {
-      stopReason: reason,
-      ...(output.upstreamModel ? { upstreamModel: output.upstreamModel } : {}),
-      requestId: currentRequestId,
-      duration,
-      ...(output.ttft !== undefined ? { ttft: output.ttft } : {}),
-    };
-  };
-
-  const finishError = (
-    stopReason: "error" | "aborted",
-    errorMessage: string,
-    errorId: number,
-    errorStatus?: number,
-  ): AugmentStreamResult => {
-    const duration = Math.max(0, now() - startTime);
-    output.stopReason = stopReason;
-    output.errorMessage = errorMessage;
-    output.errorId = errorId;
-    if (errorStatus !== undefined) {
-      output.errorStatus = errorStatus;
-    }
-    output.duration = duration;
-    params.sink.push({ type: "error", reason: stopReason, error: output });
-    params.sink.end();
-    return {
-      stopReason,
-      ...(output.upstreamModel ? { upstreamModel: output.upstreamModel } : {}),
-      requestId: currentRequestId,
-      errorMessage,
-      ...(errorStatus !== undefined ? { errorStatus } : {}),
-      errorId,
-      duration,
-      ...(output.ttft !== undefined ? { ttft: output.ttft } : {}),
-    };
-  };
-
-  const finishFromInterrupt = (): AugmentStreamResult | undefined => {
-    if (callerAborted) {
-      return finishError("aborted", "Request aborted.", createErrorId(OMP_ERROR_FLAG.Abort));
-    }
-    if (totalTimedOut) {
-      return finishError(
-        "error",
-        `Augment request exceeded total timeout (${totalTimeoutMs}ms).`,
-        createErrorId(OMP_ERROR_FLAG.Timeout, OMP_ERROR_FLAG.Transient),
-      );
-    }
-    return undefined;
-  };
-
   params.sink.push({ type: "start", partial: output });
 
-  let preFirstByteRetryUsed = false;
-  let emptyRetryUsed = false;
-
   try {
-    while (true) {
-      const interruptedBeforeFetch = finishFromInterrupt();
-      if (interruptedBeforeFetch) {
-        return interruptedBeforeFetch;
+    for (let attempt = 0; ; attempt += 1) {
+      const interrupted = ctx.finishFromInterrupt();
+      if (interrupted) {
+        return interrupted;
       }
-
-      output.content = [];
-      output.usage = emptyUsage();
-      output.upstreamModel = undefined;
-      output.ttft = undefined;
-      output.requestId = currentRequestId;
-
-      let attemptFirstByte = false;
-      let attemptEmittedContent = false;
-      let streamedText = false;
-      let rawResponseFallback = "";
-      let mainTextFinished: string | undefined;
-      let openTextIndex: number | undefined;
-      let openThinkingIndex: number | undefined;
-      const toolCallsEmitted = new Set<string>();
-      let terminalStop: MappedStopReason | undefined;
-
-      const closeText = () => {
-        if (openTextIndex === undefined) {
-          return;
-        }
-        const block = output.content[openTextIndex] as TextContentBlock;
-        params.sink.push({ type: "text_end", contentIndex: openTextIndex, content: block.text, partial: output });
-        openTextIndex = undefined;
-      };
-
-      const closeThinking = () => {
-        if (openThinkingIndex === undefined) {
-          return;
-        }
-        const block = output.content[openThinkingIndex] as ThinkingContentBlock;
-        params.sink.push({
-          type: "thinking_end",
-          contentIndex: openThinkingIndex,
-          content: block.thinking,
-          partial: output,
-        });
-        openThinkingIndex = undefined;
-      };
-
-      const appendText = (delta: string) => {
-        if (delta.length === 0) {
-          return;
-        }
-        closeThinking();
-        if (openTextIndex === undefined) {
-          const block: TextContentBlock = { type: "text", text: "" };
-          openTextIndex = output.content.push(block) - 1;
-          attemptEmittedContent = true;
-          params.sink.push({ type: "text_start", contentIndex: openTextIndex, partial: output });
-        }
-        const block = output.content[openTextIndex] as TextContentBlock;
-        block.text += delta;
-        params.sink.push({ type: "text_delta", contentIndex: openTextIndex, delta, partial: output });
-      };
-
-      const finalizeErrorId = (errorId: number, opts?: { retryAfterExceeded?: boolean }): number => {
-        if (
-          !preFirstByteRetryUsed
-          || attemptEmittedContent
-          || opts?.retryAfterExceeded
-          || (errorId & RETRIABLE_ERROR_MASK) === 0
-        ) {
-          return errorId;
-        }
-        return errorId | OMP_ERROR_FLAG.RetriesExhausted;
-      };
-
-      const tryRetryPreFirstByte = async (delayMs: number): Promise<boolean> => {
-        if (preFirstByteRetryUsed || attemptEmittedContent || callerAborted || totalTimedOut) {
-          return false;
-        }
-        preFirstByteRetryUsed = true;
-        try {
-          await sleepImpl(delayMs, totalController.signal);
-        } catch {
-          // Swallow sleep abort so the next loop iteration reports it via finishFromInterrupt().
-        }
-        return true;
-      };
-
-      const idleController = new AbortController();
-      let idleTimedOut = false;
-      const idleTimer = setTimeout(() => {
-        idleTimedOut = true;
-        idleController.abort();
-      }, idleTimeoutMs);
-      idleTimer.unref?.();
-      const fetchSignal = AbortSignal.any([totalController.signal, idleController.signal]);
-
-      let response: Response;
-      try {
-        response = await fetchImpl(endpoint, {
-          method: "POST",
-          redirect: "error",
-          headers: {
-            Authorization: `Bearer ${params.creds.accessToken}`,
-            "Content-Type": "application/json",
-            "User-Agent": userAgent,
-            "x-request-id": currentRequestId,
-            "x-request-session-id": params.requestSessionId,
-          },
-          body: params.payload.bodyJson,
-          signal: fetchSignal,
-        });
-      } catch (err) {
-        clearTimeout(idleTimer);
-        const interrupted = finishFromInterrupt();
-        if (interrupted) {
-          return interrupted;
-        }
-        if (await tryRetryPreFirstByte(EMPTY_RETRY_DELAY_MS)) {
-          continue;
-        }
-        const errMessage = idleTimedOut
-          ? `Augment request timed out after ${idleTimeoutMs}ms waiting for response headers.`
-          : (err instanceof Error ? err.message : "Augment network request failed.");
-        const baseErrorId = idleTimedOut
-          ? createErrorId(OMP_ERROR_FLAG.Timeout, OMP_ERROR_FLAG.Transient)
-          : createErrorId(OMP_ERROR_FLAG.Transient);
-        return finishError("error", errMessage, finalizeErrorId(baseErrorId));
+      if (attempt !== 0) {
+        output.requestId = requestIdGenerator();
       }
-
-      if (!response.ok) {
-        let bodyText = "";
-        try {
-          bodyText = await readErrorBodyWithSignal(response, fetchSignal);
-        } finally {
-          clearTimeout(idleTimer);
-        }
-        const interrupted = finishFromInterrupt();
-        if (interrupted) {
-          return interrupted;
-        }
-        const failure = classifyHttpFailure(
-          response.status,
-          bodyText,
-          response.headers?.get("retry-after"),
-        );
-        const withinRetryAfterCap = failure.retryAfterMs === undefined || failure.retryAfterMs <= MAX_RETRY_AFTER_MS;
-        if (
-          failure.retryable
-          && withinRetryAfterCap
-          && (await tryRetryPreFirstByte(failure.retryAfterMs ?? EMPTY_RETRY_DELAY_MS))
-        ) {
-          continue;
-        }
-        const finalMessage = failure.retryable && failure.retryAfterMs !== undefined
-          ? `${failure.message} retry-after-ms=${failure.retryAfterMs}`
-          : failure.message;
-        const finalErrorId = failure.retryable
-          ? finalizeErrorId(failure.errorId, { retryAfterExceeded: !withinRetryAfterCap })
-          : failure.errorId;
-        return finishError("error", finalMessage, finalErrorId, failure.errorStatus);
+      const state = createAttemptState(ctx);
+      const requestOutcome = await executeChatRequest(ctx, state);
+      if (requestOutcome.kind === "done") {
+        return requestOutcome.result;
       }
-
-      clearTimeout(idleTimer);
-
-      if (!response.body) {
-        if (await tryRetryPreFirstByte(EMPTY_RETRY_DELAY_MS)) {
-          continue;
-        }
-        const baseErrorId = createErrorId(OMP_ERROR_FLAG.Transient);
-        return finishError(
-          "error",
-          "Augment /chat-stream returned an empty response body.",
-          finalizeErrorId(baseErrorId),
-          response.status,
-        );
-      }
-
-      let shouldRetryAttempt = false;
-      try {
-        for await (const chunk of parseNdjsonStream(response.body, {
-          signal: totalController.signal,
-          idleTimeoutMs,
-          onFirstByte: () => {
-            attemptFirstByte = true;
-            if (output.ttft === undefined) {
-              output.ttft = Math.max(0, now() - startTime);
-            }
-          },
-        })) {
-          const effectiveModel = nonEmptyString(chunk.effective_model_name);
-          if (effectiveModel) {
-            output.upstreamModel = effectiveModel;
-          }
-
-          if (chunk.summarize_and_retry === true) {
-            closeThinking();
-            closeText();
-            return finishError(
-              "error",
-              "Augment requested context summarization before retrying.",
-              createErrorId(OMP_ERROR_FLAG.ContextOverflow),
-            );
-          }
-
-          if (chunk.error !== null && chunk.error !== undefined) {
-            const chunkError = describeChunkError(chunk);
-            if (chunkError.contextOverflow) {
-              closeThinking();
-              closeText();
-              return finishError("error", chunkError.message, createErrorId(OMP_ERROR_FLAG.ContextOverflow));
-            }
-            if (chunkError.retryable) {
-              if (await tryRetryPreFirstByte(EMPTY_RETRY_DELAY_MS)) {
-                shouldRetryAttempt = true;
-                break;
-              }
-              closeThinking();
-              closeText();
-              return finishError(
-                "error",
-                chunkError.message,
-                finalizeErrorId(createErrorId(OMP_ERROR_FLAG.Transient)),
-              );
-            }
-            closeThinking();
-            closeText();
-            return finishError("error", chunkError.message, createErrorId());
-          }
-
-          let pendingChunkText = typeof chunk.text === "string" && chunk.text.length > 0 ? chunk.text : undefined;
-          const flushPendingChunkText = () => {
-            if (pendingChunkText === undefined) {
-              return;
-            }
-            streamedText = true;
-            appendText(pendingChunkText);
-            pendingChunkText = undefined;
-          };
-
-          if (Array.isArray(chunk.nodes)) {
-            for (const node of chunk.nodes) {
-              if (!node || typeof node.type !== "number") {
-                continue;
-              }
-              if (
-                node.type === RESULT_NODE.WORKSPACE_FILE_CHUNKS
-                || node.type === RESULT_NODE.TOOL_USE_START
-              ) {
-                continue;
-              }
-              if (node.type === RESULT_NODE.RAW_RESPONSE) {
-                if (typeof node.content === "string" && node.content.length > 0) {
-                  rawResponseFallback += node.content;
-                }
-                continue;
-              }
-              if (node.type === RESULT_NODE.MAIN_TEXT_FINISHED) {
-                if (typeof node.content === "string") {
-                  mainTextFinished = node.content;
-                }
-                continue;
-              }
-              if (node.type === RESULT_NODE.TOKEN_USAGE) {
-                if (node.token_usage) {
-                  applyTokenUsage(output.usage, node.token_usage);
-                }
-                continue;
-              }
-              if (node.type === RESULT_NODE.BILLING_METADATA) {
-                if (node.billing_metadata) {
-                  applyBillingMetadata(output, node.billing_metadata);
-                }
-                continue;
-              }
-              if (node.type === RESULT_NODE.THINKING) {
-                const thinking = node.thinking;
-                if (!thinking) {
-                  continue;
-                }
-                const text = thinking.content || thinking.summary || "";
-                const encrypted = thinking.encrypted_content || undefined;
-                const provider = node.metadata?.provider || undefined;
-                if (!text && !encrypted) {
-                  continue;
-                }
-                closeText();
-                if (openThinkingIndex === undefined) {
-                  const block: ThinkingContentBlock = { type: "thinking", thinking: "" };
-                  openThinkingIndex = output.content.push(block) - 1;
-                  attemptEmittedContent = true;
-                  params.sink.push({ type: "thinking_start", contentIndex: openThinkingIndex, partial: output });
-                }
-                const block = output.content[openThinkingIndex] as ThinkingContentBlock;
-                if (text) {
-                  block.thinking += text;
-                  params.sink.push({
-                    type: "thinking_delta",
-                    contentIndex: openThinkingIndex,
-                    delta: text,
-                    partial: output,
-                  });
-                }
-                if (encrypted) {
-                  block.thinkingSignature = packThinkingSignature(provider, encrypted);
-                  closeThinking();
-                }
-                continue;
-              }
-              if (node.type === RESULT_NODE.TOOL_USE) {
-                const toolUse = node.tool_use;
-                if (!toolUse || toolUse.is_partial === true) {
-                  continue;
-                }
-                flushPendingChunkText();
-                if (params.payload.forbidToolCalls) {
-                  closeThinking();
-                  closeText();
-                  return finishError(
-                    "error",
-                    "Augment returned a tool call when toolChoice was set to none.",
-                    createErrorId(OMP_ERROR_FLAG.ProviderFinishError),
-                  );
-                }
-                const toolUseId = nonEmptyString(toolUse.tool_use_id);
-                const toolName = nonEmptyString(toolUse.tool_name);
-                if (!toolUseId || !toolName) {
-                  closeThinking();
-                  closeText();
-                  return finishError(
-                    "error",
-                    "Augment returned a tool call with a missing tool_use_id or tool_name.",
-                    createErrorId(OMP_ERROR_FLAG.MalformedFunctionCall),
-                  );
-                }
-                if (toolCallsEmitted.has(toolUseId)) {
-                  continue;
-                }
-                const args = parseToolArguments(toolUse.input_json, toolName);
-                closeThinking();
-                closeText();
-                toolCallsEmitted.add(toolUseId);
-                const rawGoogleTs = node.metadata?.google_ts;
-                const thoughtSignature = typeof rawGoogleTs === "string"
-                  && rawGoogleTs.length > 0
-                  && rawGoogleTs !== SKIP_THOUGHT_SIGNATURE
-                  ? rawGoogleTs
-                  : undefined;
-                const toolCall: ToolCallContentBlock = {
-                  type: "toolCall",
-                  id: toolUseId,
-                  name: toolName,
-                  arguments: args,
-                  ...(thoughtSignature ? { thoughtSignature } : {}),
-                };
-                const contentIndex = output.content.push(toolCall) - 1;
-                attemptEmittedContent = true;
-                params.sink.push({ type: "toolcall_start", contentIndex, partial: output });
-                params.sink.push({ type: "toolcall_end", contentIndex, toolCall, partial: output });
-              }
-            }
-          }
-
-          flushPendingChunkText();
-
-          if (chunk.stop_reason !== undefined) {
-            const mapped = mapStopReason(chunk.stop_reason);
-            if (mapped.terminal && (!terminalStop || (terminalStop.stopReason !== "error" && mapped.stopReason !== "stop"))) {
-              terminalStop = mapped;
-            }
-          }
-        }
-      } catch (err) {
-        const interrupted = finishFromInterrupt();
-        if (interrupted) {
-          return interrupted;
-        }
-        const isStreamError = err instanceof StreamError;
-        const baseErrorId = isStreamError ? err.errorId : createErrorId(OMP_ERROR_FLAG.Transient);
-        const errMessage = isStreamError
-          ? err.message
-          : (err instanceof Error ? err.message : "Augment stream read failed.");
-        const errStatus = isStreamError ? err.errorStatus : undefined;
-
-        if (!attemptFirstByte && (await tryRetryPreFirstByte(EMPTY_RETRY_DELAY_MS))) {
-          continue;
-        }
-        closeThinking();
-        closeText();
-        return finishError("error", errMessage, finalizeErrorId(baseErrorId), errStatus);
-      }
-
-      if (shouldRetryAttempt) {
+      if (requestOutcome.kind === "retry") {
         continue;
       }
-
-      const interruptedAfterStream = finishFromInterrupt();
-      if (interruptedAfterStream) {
-        return interruptedAfterStream;
+      const streamOutcome = await consumeAttemptStream(ctx, state, requestOutcome.body);
+      if (streamOutcome.kind === "done") {
+        return streamOutcome.result;
       }
-
-      if (!streamedText) {
-        const fallback = nonEmptyString(mainTextFinished) !== undefined
-          ? mainTextFinished!
-          : rawResponseFallback;
-        if (fallback.length > 0) {
-          appendText(fallback);
-        }
+      if (streamOutcome.kind === "retry") {
+        continue;
       }
-
-      closeThinking();
-      closeText();
-
-      if (!terminalStop) {
-        return finishError(
-          "error",
-          "Augment stream ended without a terminal stop_reason.",
-          finalizeErrorId(createErrorId(OMP_ERROR_FLAG.Transient)),
-        );
+      const finalOutcome = await finalizeAttempt(ctx, state);
+      if (finalOutcome.kind === "done") {
+        return finalOutcome.result;
       }
-
-      if (terminalStop.stopReason === "error") {
-        return finishError(
-          "error",
-          terminalStop.errorMessage ?? "Augment stopped with a provider error.",
-          terminalStop.errorId ?? createErrorId(OMP_ERROR_FLAG.ProviderFinishError),
-        );
-      }
-
-      if (terminalStop.stopReason === "toolUse" && toolCallsEmitted.size === 0) {
-        return finishError(
-          "error",
-          "Augment ended with toolUse stop_reason but emitted no tool calls.",
-          createErrorId(OMP_ERROR_FLAG.MalformedFunctionCall),
-        );
-      }
-
-      if (terminalStop.stopReason === "stop" && output.content.length === 0) {
-        if (!emptyRetryUsed && !callerAborted && !totalTimedOut) {
-          emptyRetryUsed = true;
-          try {
-            await sleepImpl(emptyRetryDelayMs, totalController.signal);
-          } catch {
-            // Swallow sleep abort so the next loop iteration reports it via finishFromInterrupt().
-            continue;
-          }
-          currentRequestId = requestIdGenerator();
-          continue;
-        }
-        return finishError(
-          "error",
-          "Augment returned an empty completion.",
-          createErrorId(OMP_ERROR_FLAG.EmptyResponse),
-        );
-      }
-
-      return finishDone(terminalStop.stopReason ?? "stop");
     }
   } finally {
     clearTimeout(totalTimer);

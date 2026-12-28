@@ -1,11 +1,36 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { arch, platform, release } from "node:os";
+import { isPlainObject } from "./utils.ts";
 
 const AUGMENT_CLI_VERSION = "1.3.0";
 const UA_TOKEN_RE = /^[\x21-\x7e]+$/;
 const UA_DISALLOWED_RE = /[();]/;
-const NODE_SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const SEMVER_CORE_RE = /^\d+\.\d+\.\d+$/;
+const SEMVER_IDENT_RE = /^[0-9A-Za-z-]+$/;
+
+// Linear-time SemVer check (X.Y.Z[-pre][+build]) avoiding nested regex quantifiers.
+function isValidNodeSemver(value: string): boolean {
+  if (value.length === 0) return false;
+  const plusIdx = value.indexOf("+");
+  const withoutBuild = plusIdx === -1 ? value : value.slice(0, plusIdx);
+  if (plusIdx !== -1) {
+    const build = value.slice(plusIdx + 1);
+    if (build.length === 0 || !build.split(".").every((part) => SEMVER_IDENT_RE.test(part))) {
+      return false;
+    }
+  }
+  const dashIdx = withoutBuild.indexOf("-");
+  const core = dashIdx === -1 ? withoutBuild : withoutBuild.slice(0, dashIdx);
+  if (!SEMVER_CORE_RE.test(core)) return false;
+  if (dashIdx !== -1) {
+    const prerelease = withoutBuild.slice(dashIdx + 1);
+    if (prerelease.length === 0 || !prerelease.split(".").every((part) => SEMVER_IDENT_RE.test(part))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Build the Auggie CLI HTTP User-Agent string matching `augment.cli/<ver>/cli (<platform>; <arch>; <release>; node <ver>)`.
 export function buildAugmentUserAgent(): string {
@@ -13,7 +38,7 @@ export function buildAugmentUserAgent(): string {
   const parts = [platform(), arch(), release()];
   const nodeVersion = process.versions.node ?? "";
   const validParts = parts.every((p) => UA_TOKEN_RE.test(p) && !UA_DISALLOWED_RE.test(p));
-  if (!validParts || !NODE_SEMVER_RE.test(nodeVersion)) return base;
+  if (!validParts || !isValidNodeSemver(nodeVersion)) return base;
   return `${base} (${parts[0]}; ${parts[1]}; ${parts[2]}; node ${nodeVersion})`;
 }
 
@@ -122,10 +147,10 @@ export function parseAugmentAuth(raw: string | undefined): AugmentCredentials | 
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     return null;
   }
-  const record = parsed as Record<string, unknown>;
+  const record = parsed;
   const accessToken = typeof record.accessToken === "string" ? record.accessToken.trim() : "";
   if (accessToken.length === 0) {
     return null;
@@ -209,13 +234,11 @@ export async function exchangeAuthorizationCode(opts: ExchangeCodeOptions): Prom
     body = await response.json();
   } catch (err) {
     if (err instanceof SyntaxError) {
-      throw new Error("Augment /token returned invalid JSON");
+      throw new Error("Augment /token returned invalid JSON", { cause: err });
     }
     throw err;
   }
-  const token = typeof body === "object" && body !== null && !Array.isArray(body)
-    ? (body as Record<string, unknown>).access_token
-    : undefined;
+  const token = isPlainObject(body) ? body.access_token : undefined;
   if (typeof token !== "string" || token.trim().length === 0) {
     throw new Error("Augment token exchange response did not include access_token");
   }
@@ -286,10 +309,10 @@ function parsePastedPayload(raw: string, expectedState: string): CallbackPayload
   } catch {
     throw new Error("Augment OAuth paste input is not valid JSON");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     throw new Error("Augment OAuth paste input must be a JSON object");
   }
-  return validatePayloadFields(parsed as Record<string, unknown>, expectedState);
+  return validatePayloadFields(parsed, expectedState);
 }
 
 // Chooses loopback vs paste mode from explicit options or remote/headless environment signals.

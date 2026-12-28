@@ -1,4 +1,10 @@
-import type { AugmentModelRegistryLike } from "../shared/auth.ts";
+import type {
+  ExtensionAgentIdentity,
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionUIContext,
+  ToolCallEvent,
+} from "@oh-my-pi/pi-coding-agent";
 import type { CosmosSettings } from "./settings.ts";
 import type { CosmosApprovalPrompt } from "./types.ts";
 
@@ -88,57 +94,21 @@ export function isCosmosToolName(toolName: string): boolean {
   return toolName.startsWith("cosmos_");
 }
 
-export interface CosmosAgentIdentityLike {
-  kind?: "main" | "sub" | string;
-  id?: string;
-  name?: string;
-  depth?: number;
-  parentId?: string;
-}
+export type CosmosAgentIdentityLike = Partial<ExtensionAgentIdentity>;
 
-export interface CosmosApprovalDialogOptionsLike {
-  signal?: AbortSignal;
-}
+export type CosmosExtensionUiLike = Partial<
+  Pick<ExtensionUIContext, "approve" | "notify" | "setStatus" | "custom">
+>;
 
-export interface CosmosTuiLike {
-  size?: () => { rows?: number };
-}
-
-export interface CosmosExtensionUiLike {
-  approve?: (
-    prompt: CosmosApprovalPrompt,
-    dialogOptions?: CosmosApprovalDialogOptionsLike,
-  ) => Promise<unknown>;
-  notify?: (message: string, type?: "info" | "warning" | "error") => void;
-  setStatus?: (key: string, text: string | undefined) => void;
-  custom?: <T>(
-    factory: (
-      tui: CosmosTuiLike,
-      theme: unknown,
-      keybindings: unknown,
-      done: (result: T) => void,
-    ) => unknown,
-    options?: { overlay?: boolean; signal?: AbortSignal },
-  ) => Promise<T | undefined>;
-}
-
-export interface CosmosExtensionContextLike {
+export interface CosmosExtensionContextLike
+  extends Partial<Pick<ExtensionContext, "hasUI" | "mode" | "cwd" | "modelRegistry">> {
   agent?: CosmosAgentIdentityLike;
-  hasUI?: boolean;
-  mode?: string;
-  cwd?: string;
-  modelRegistry?: AugmentModelRegistryLike;
   ui?: CosmosExtensionUiLike;
 }
 
-export interface CosmosExtensionApiLike {
-  getActiveTools: () => string[];
-  setActiveTools: (toolNames: string[]) => Promise<void> | void;
-}
+export type CosmosExtensionApiLike = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools">;
 
-export interface CosmosToolCallEventLike {
-  toolName: string;
-}
+export type CosmosToolCallEventLike = Pick<ToolCallEvent, "toolName">;
 
 export type CosmosGuardDecision = { ok: true } | { ok: false; reason: string };
 
