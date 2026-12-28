@@ -50,8 +50,21 @@ jobs:
             provider/history.ts \
             provider/stream.ts
 
-      - name: Run full test suite (incl. ast-grep architecture & redaction suites)
-        run: node --test tests/*.test.mjs tests/cosmos/*.test.mjs
+      - name: Run unit, integration, security-parity & architecture suites
+        run: |
+          node --test \
+            tests/augment-provider.test.mjs \
+            tests/cosmos-plugin.test.mjs \
+            tests/cosmos/architecture-cycles.test.mjs \
+            tests/cosmos/automation.test.mjs \
+            tests/cosmos/env-tunnels-networks.test.mjs \
+            tests/cosmos/experts-residents.test.mjs \
+            tests/cosmos/org.test.mjs \
+            tests/cosmos/security-parity.test.mjs \
+            tests/cosmos/sessions-vfs-kb.test.mjs
+
+      - name: Run structured redaction & O(N) timing suite (uncontended)
+        run: node --test tests/cosmos/redaction.test.mjs
 
       - name: Secret hygiene scan (gitleaks)
         uses: gitleaks/gitleaks-action@v2
