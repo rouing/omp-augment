@@ -3108,4 +3108,14 @@ test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () 
   // A-11: truncated quoted JSON with value field.
   const a11 = synth("R20A11");
   check("A-11 truncated quoted JSON value", `INFO "{\n "value": "${a11}",\n `, [a11], { onlyTruncated: true });
+
+  // fuzz-v3: split control escape + Unicode invisible escape in same JSON key.
+  const f1 = synth("R20F1");
+  const f2 = synth("R20F2");
+  const f3 = synth("R20F3");
+  const f4 = synth("R20F4");
+  check("fuzz-v3 key \\beare\\u200br", `{"\\beare\\u200br":"${f1}"}`, [f1], { validJson: true });
+  check("fuzz-v3 key \\routin\\u200bg_key", `{"\\routin\\u200bg_key":"${f2}"}`, [f2], { validJson: true });
+  check("fuzz-v3 key \\toke\\u200bn", `{"\\toke\\u200bn":"${f3}"}`, [f3], { validJson: true });
+  check("fuzz-v3 nested key \\beare\\u200br", JSON.stringify({ k: `{"\\beare\\u200br":"${f4}"}` }), [f4], { validJson: true });
 });

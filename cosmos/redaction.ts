@@ -745,6 +745,12 @@ function classifyDecodedJsonKey(decoded: string, rawContent: string | null): num
     }
   }
   if (rawContent !== null && rawContent.includes("\\")) {
+    const restored = restoreSplitKeywords(stripRedactionMarkers(decoded));
+    if (restored.clean.includes("\x80")) {
+      const cleanRestored = normalizeWithBoundaries(restored.clean.replaceAll("\x80", " "), true);
+      const fromRestored = classifyJsonFieldFromClean(cleanRestored.clean, cleanRestored.boundaries);
+      if (fromRestored !== FIELD_NONE) return fromRestored;
+    }
     const rawNorm = normalizeWithBoundaries(stripRedactionMarkers(rawContent).replaceAll("\\", " "), true);
     return classifyJsonFieldFromClean(rawNorm.clean, rawNorm.boundaries);
   }
