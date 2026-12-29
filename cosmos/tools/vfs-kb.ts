@@ -7,14 +7,12 @@ import path from "node:path";
 
 import {
   appendVfsComment,
-  applyKbSnapshotToDir,
   ensureVfsFileIdentity,
   fetchKbSyncSnapshot,
   fetchVfsChanges,
   fetchVfsContent,
   formatVfsScopeLabel,
   getKbManifest,
-  listLocalKbRemovals,
   listVfsComments,
   listVfsFileVersions,
   listVfsVersionedFiles,
@@ -22,11 +20,15 @@ import {
   resolveVfsFileIdentity,
   resolveVfsTarget,
   uploadVfsFile,
-  validateKbTargetDir,
   validateVfsPath,
   validateVfsPathPrefix,
   validateVfsScope,
 } from "../client/vfs-kb.ts";
+import {
+  applyKbSnapshotToDir,
+  planKbLocalChanges,
+  validateKbTargetDir,
+} from "../kb-sync.ts";
 import {
   APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_KB_PREVIEW_HEADER,
@@ -769,33 +771,46 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
       const allowedRoot = await realpath(ctx.cwd);
       const candidateDir = resolveTargetDirAgainstCwd(rawTargetDir, ctx.cwd, allowedRoot);
-      const validatedTargetDir = validateKbTargetDir(candidateDir, {
+      const validatedTargetDir = await validateKbTargetDir(candidateDir, {
         allowedRoot,
         restrictToRoot: true,
+        signal,
       });
 
       const snapshot = await fetchKbSyncSnapshot(transport, { signal });
       if (snapshot.nonDeletedCount === 0) {
         throw new Error("remote snapshot has no files; local copy left unchanged");
       }
-      const approvedRemovals = listLocalKbRemovals(validatedTargetDir, snapshot);
+      const plan = await planKbLocalChanges(validatedTargetDir, snapshot, { signal });
+      const promptFields: ApprovalPromptField[] = [
+        { label: "Target Directory", value: validatedTargetDir, exact: true },
+        { label: "Snapshot Version", value: snapshot.version, exact: true },
+        { label: "Files To Write", value: String(snapshot.nonDeletedCount) },
+        { label: "Total Bytes", value: String(snapshot.totalBytes) },
+        { label: "Local Files To Be Removed", value: String(plan.removals.length) },
+        { label: "Local Files To Be Modified", value: String(plan.modified.length) },
+      ];
+      if (plan.restoreBackupPath) {
+        promptFields.push({ label: "Restore From Backup", value: plan.restoreBackupPath, exact: true });
+      }
+      if (plan.leftoverBackups.length > 0) {
+        promptFields.push({ label: "Leftover Backups (Preserved)", value: plan.leftoverBackups.join(", "), exact: true });
+      }
+      if (plan.legacyUnscopedDirs.length > 0) {
+        promptFields.push({ label: "Legacy Unscoped Dirs (Preserved)", value: plan.legacyUnscopedDirs.join(", "), exact: true });
+      }
 
       return {
-        prompt: buildActionApprovalPrompt("Sync Cosmos Knowledge Base", [
-          { label: "Target Directory", value: validatedTargetDir, exact: true },
-          { label: "Snapshot Version", value: snapshot.version, exact: true },
-          { label: "Files To Write", value: String(snapshot.nonDeletedCount) },
-          { label: "Total Bytes", value: String(snapshot.totalBytes) },
-          { label: "Local Files To Be Removed", value: String(approvedRemovals.length) },
-        ]),
-        commit: async () => {
+        prompt: buildActionApprovalPrompt("Sync Cosmos Knowledge Base", promptFields),
+        commit: async (_freshSettings, opSignal) => {
           try {
-            const res = applyKbSnapshotToDir({
+            const res = await applyKbSnapshotToDir({
               targetDir: validatedTargetDir,
               snapshot,
-              approvedRemovals,
+              approvedPlan: plan,
               allowedRoot,
               restrictToRoot: true,
+              signal: opSignal,
             });
             if (!res.published) {
               return makeErrorResult(res.reason);
@@ -807,6 +822,12 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
                 targetDir: cleanMetadata(res.targetDir) ?? "",
                 filesWritten: res.filesWritten,
                 localFilesRemoved: res.localFilesRemoved,
+                ...(res.restoredFromBackupPath !== undefined
+                  ? { restoredFromBackupPath: cleanMetadata(res.restoredFromBackupPath) ?? "" }
+                  : {}),
+                ...(res.backupCleanupWarning !== undefined
+                  ? { backupCleanupWarning: cleanMetadata(res.backupCleanupWarning) ?? "" }
+                  : {}),
               })),
             );
           } catch (err) {

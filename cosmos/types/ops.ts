@@ -335,7 +335,7 @@ export interface CosmosEventSource {
   eventSourceId: string;
   name: string;
   eventSourceType: CosmosEventSourceType;
-  active: boolean;
+  active?: boolean;
   resourceVersion?: number;
   slug?: string;
   config: Record<string, unknown>;

@@ -16,25 +16,27 @@ import {
 } from "../../cosmos/client/agents.ts";
 import {
   appendVfsComment,
-  applyKbSnapshotToDir,
-  commitVfsChanges,
+  deleteVfsFile,
   ensureVfsFileIdentity,
   fetchKbSyncSnapshot,
   fetchVfsChanges,
   fetchVfsContent,
   getKbManifest,
-  listLocalKbRemovals,
   listVfsComments,
   listVfsFileVersions,
   listVfsVersionedFiles,
   readVfsFileVersion,
   resolveVfsFileIdentity,
   uploadVfsFile,
-  validateKbTargetDir,
   validateVfsPath,
   validateVfsPathPrefix,
   validateVfsScope,
 } from "../../cosmos/client/vfs-kb.ts";
+import {
+  applyKbSnapshotToDir,
+  planKbLocalChanges,
+  validateKbTargetDir,
+} from "../../cosmos/kb-sync.ts";
 import {
   COSMOS_TOOL_TIERS,
   checkCosmosToolCall,
@@ -508,8 +510,8 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
         if (targetPath === "conflict.md") {
           return { new_seq: 50, skipped_files: [{ path: "conflict.md", reason: "seq_mismatch" }] };
         }
-        if (targetPath === "partial-a.md") {
-          return { new_seq: 50, skipped_files: [{ path: "partial-a.md", reason: "seq_mismatch" }] };
+        if (targetPath === "unexpected.md") {
+          return { new_seq: 50, skipped_files: [{ path: "other.md", reason: "seq_mismatch" }] };
         }
         if (targetPath === "skip-null.md") return { new_seq: 50, skipped_files: [null] };
         if (targetPath === "skip-str.md") return { new_seq: 50, skipped_files: ["a.md"] };
@@ -586,59 +588,67 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   assert.equal(Buffer.from(verRead.content).toString("utf8"), "old");
   assert.equal(verRead.mtime, "1700000002");
 
-  // S1A-Ctx-2: all requested changes skipped -> MUTATION_REJECTED (unambiguous rejection);
-  // malformed or partially skipped skipped_files -> CONFLICT (ambiguous, notDispatched unset).
+  // A-14 / S1A-Ctx-2: single-delete matching skip -> MUTATION_REJECTED (unambiguous rejection);
+  // malformed or unexpected-path skipped_files -> CONFLICT (ambiguous, notDispatched unset).
   await assert.rejects(
-    () => commitVfsChanges(transport, {
+    () => deleteVfsFile(transport, {
       filesystemId: "user",
       modifiedBy: "user",
-      fileChanges: [{ path: "conflict.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
+      path: "conflict.md",
+      baseSeq: 1,
     }),
     (err) => err.code === "MUTATION_REJECTED" && err.notDispatched === undefined,
-    "expected MUTATION_REJECTED with notDispatched unset when every change is skipped",
+    "expected MUTATION_REJECTED with notDispatched unset when requested delete path is skipped",
   );
   await assert.rejects(
-    () => commitVfsChanges(transport, {
+    () => deleteVfsFile(transport, {
       filesystemId: "user",
       modifiedBy: "user",
-      fileChanges: [
-        { path: "partial-a.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 },
-        { path: "partial-b.md", content: Buffer.from("y"), deleted: false, baseSeq: 1 },
-      ],
+      path: "unexpected.md",
+      baseSeq: 1,
     }),
     (err) => err.code === "CONFLICT" && err.notDispatched === undefined,
-    "expected CONFLICT with notDispatched unset for partial skip",
+    "expected CONFLICT with notDispatched unset for unexpected skipped path",
   );
   for (const badPath of ["skip-null.md", "skip-str.md", "skip-bad-type.md", "skip-bad-obj.md"]) {
     await assert.rejects(
-      () => commitVfsChanges(transport, {
+      () => deleteVfsFile(transport, {
         filesystemId: "user",
         modifiedBy: "user",
-        fileChanges: [{ path: badPath, content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
+        path: badPath,
+        baseSeq: 1,
       }),
       (err) => err.code === "CONFLICT" && err.notDispatched === undefined,
       `expected CONFLICT for ${badPath}`,
     );
   }
-  const committed = await commitVfsChanges(transport, {
+  const committed = await deleteVfsFile(transport, {
     filesystemId: "user",
     modifiedBy: "user",
-    fileChanges: [{ path: "ok.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
+    path: "ok.md",
+    baseSeq: 1,
   });
   assert.equal(committed.newSeq, 51);
-  assert.equal(calls.at(-1).body.file_changes[0].content, Buffer.from("x").toString("base64"));
+  assert.deepEqual(calls.at(-1).body, {
+    filesystem_id: "user",
+    space_id: "",
+    file_changes: [{ path: "ok.md", content: "", deleted: true, base_seq: 1 }],
+    modified_by: "user",
+  });
 
-  const numCommitted = await commitVfsChanges(transport, {
+  const numCommitted = await deleteVfsFile(transport, {
     filesystemId: "user",
     modifiedBy: "user",
-    fileChanges: [{ path: "num-new-seq.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
+    path: "num-new-seq.md",
+    baseSeq: 1,
   });
   assert.equal(numCommitted.newSeq, 52);
 
-  const noNewSeq = await commitVfsChanges(transport, {
+  const noNewSeq = await deleteVfsFile(transport, {
     filesystemId: "user",
     modifiedBy: "user",
-    fileChanges: [{ path: "no-new-seq.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
+    path: "no-new-seq.md",
+    baseSeq: 1,
   });
   assert.equal(noNewSeq.newSeq, undefined);
   assert.equal("newSeq" in noNewSeq, false);
@@ -1076,7 +1086,7 @@ test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejecte
     (err) =>
       err instanceof CosmosApiError &&
       err.status === 400 &&
-      /rejected; baseSeq may be stale, re-read the file and retry/i.test(err.message) &&
+      err.message === "VFS upload rejected (HTTP 400). If baseSeq was supplied, re-read the file before retrying." &&
       !err.message.includes(stale400Canary),
   );
 
@@ -1173,7 +1183,8 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     };
 
     for (const snap of [emptySnap, delOnlySnap]) {
-      const res = applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedRemovals: [], allowedRoot: cwd, restrictToRoot: true });
+      const emptyPlan = await planKbLocalChanges(kbDir, snap);
+      const res = await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedPlan: emptyPlan, allowedRoot: cwd, restrictToRoot: true });
       assert.equal(res.published, false);
       assert.equal(res.reason, "remote snapshot has no files; local copy left unchanged");
       assert.equal(fs.readFileSync(path.join(kbDir, "keep-old.md"), "utf8"), "old-content");
@@ -1185,12 +1196,12 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     fs.mkdirSync(unmanaged);
     fs.writeFileSync(path.join(unmanaged, "file.txt"), "hi", "utf8");
 
-    assert.throws(() => validateKbTargetDir("/", { allowedRoot: cwd, restrictToRoot: true }), /root or home/i);
-    assert.throws(() => validateKbTargetDir(os.homedir(), { allowedRoot: cwd, restrictToRoot: true }), /root or home/i);
-    assert.throws(() => validateKbTargetDir(cwd, { allowedRoot: cwd, restrictToRoot: true }), /strictly inside/i);
-    assert.throws(() => validateKbTargetDir(path.join(root, "outside"), { allowedRoot: cwd, restrictToRoot: true }), /strictly inside/i);
-    assert.throws(() => validateKbTargetDir(path.join(cwd, ".hidden-kb"), { allowedRoot: cwd, restrictToRoot: true }), /dot-directory/i);
-    assert.throws(() => validateKbTargetDir(unmanaged, { allowedRoot: cwd, restrictToRoot: true }), /\.kb-state/i);
+    await assert.rejects(() => validateKbTargetDir("/", { allowedRoot: cwd, restrictToRoot: true }), /root or home/i);
+    await assert.rejects(() => validateKbTargetDir(os.homedir(), { allowedRoot: cwd, restrictToRoot: true }), /root or home/i);
+    await assert.rejects(() => validateKbTargetDir(cwd, { allowedRoot: cwd, restrictToRoot: true }), /strictly inside/i);
+    await assert.rejects(() => validateKbTargetDir(path.join(root, "outside"), { allowedRoot: cwd, restrictToRoot: true }), /strictly inside/i);
+    await assert.rejects(() => validateKbTargetDir(path.join(cwd, ".hidden-kb"), { allowedRoot: cwd, restrictToRoot: true }), /dot-directory/i);
+    await assert.rejects(() => validateKbTargetDir(unmanaged, { allowedRoot: cwd, restrictToRoot: true }), /\.kb-state/i);
 
     const mixedSnap = {
       version: "v3",
@@ -1201,8 +1212,16 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
       nonDeletedCount: 1,
       totalBytes: 11,
     };
-    // Symlinks are included in listLocalKbRemovals.
-    assert.deepEqual(listLocalKbRemovals(kbDir, mixedSnap), ["extra-link", "remove-me.md"]);
+    // Symlinks are included in planKbLocalChanges.removals with kind + linkTarget.
+    const mixedPlan = await planKbLocalChanges(kbDir, mixedSnap);
+    assert.deepEqual(
+      mixedPlan.removals.map((entry) => entry.path),
+      ["extra-link", "remove-me.md"],
+    );
+    assert.equal(mixedPlan.removals[0].kind, "symlink");
+    assert.equal(mixedPlan.removals[0].linkTarget, path.join(root, "dangling-target"));
+    assert.equal(mixedPlan.modified.length, 1);
+    assert.equal(mixedPlan.modified[0].path, "keep-old.md");
 
     const prompts = [];
     const mock = makeMockPi();
@@ -1254,7 +1273,7 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     });
     const addedRes = await syncTool.execute("kb-added", { targetDir: "kb" }, undefined, undefined, addDuringCtx);
     assert.equal(addedRes.isError, true);
-    assert.match(addedRes.content[0].text, /unapproved local file removal/i);
+    assert.match(addedRes.content[0].text, /local files or approval baseline changed/i);
     assert.equal(fs.readFileSync(path.join(kbDir, "sneaky-added.md"), "utf8"), "keep-me");
     fs.unlinkSync(path.join(kbDir, "sneaky-added.md"));
 
@@ -1289,10 +1308,10 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     assert.equal(JSON.parse(fs.readFileSync(path.join(swapParentMoved, "kb", ".kb-state"), "utf8")).version, "v0");
 
     // Swap failure (staging -> target rename throws) must roll backup dir and .kb-state back intact.
-    const realRenameSync = fs.renameSync;
+    const realRename = fsPromises.rename;
     const kbReal = fs.realpathSync(kbDir);
     let injected = false;
-    fs.renameSync = (oldPath, newPath) => {
+    fsPromises.rename = async (oldPath, newPath) => {
       if (
         !injected &&
         path.basename(String(oldPath)).startsWith(".kb-stage-") &&
@@ -1301,7 +1320,7 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
         injected = true;
         throw new Error("simulated-swap-failure");
       }
-      return realRenameSync(oldPath, newPath);
+      return realRename(oldPath, newPath);
     };
     syncBuiltinESMExports();
     try {
@@ -1311,11 +1330,12 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
         nonDeletedCount: 1,
         totalBytes: 3,
       };
-      assert.throws(
+      const rollbackPlan = await planKbLocalChanges(kbDir, rollbackSnap);
+      await assert.rejects(
         () => applyKbSnapshotToDir({
           targetDir: kbDir,
           snapshot: rollbackSnap,
-          approvedRemovals: listLocalKbRemovals(kbDir, rollbackSnap),
+          approvedPlan: rollbackPlan,
           allowedRoot: cwd,
           restrictToRoot: true,
         }),
@@ -1323,7 +1343,7 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
       );
       assert.equal(injected, true);
     } finally {
-      fs.renameSync = realRenameSync;
+      fsPromises.rename = realRename;
       syncBuiltinESMExports();
     }
     assert.equal(fs.readFileSync(path.join(kbDir, "keep-old.md"), "utf8"), "new-content");
@@ -1333,7 +1353,7 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     // Failed rollback names backupDir and preserves swap error as cause.
     let swapStageFailed = false;
     let recordedBackupDir = "";
-    fs.renameSync = (oldPath, newPath) => {
+    fsPromises.rename = async (oldPath, newPath) => {
       const oldBase = path.basename(String(oldPath));
       if (!swapStageFailed && oldBase.startsWith(".kb-stage-") && String(newPath) === kbReal) {
         swapStageFailed = true;
@@ -1343,7 +1363,7 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
         recordedBackupDir = String(oldPath);
         throw new Error("rollback-boom");
       }
-      return realRenameSync(oldPath, newPath);
+      return realRename(oldPath, newPath);
     };
     syncBuiltinESMExports();
     try {
@@ -1353,11 +1373,12 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
         nonDeletedCount: 1,
         totalBytes: 3,
       };
-      assert.throws(
+      const failPlan = await planKbLocalChanges(kbDir, failSnap);
+      await assert.rejects(
         () => applyKbSnapshotToDir({
           targetDir: kbDir,
           snapshot: failSnap,
-          approvedRemovals: listLocalKbRemovals(kbDir, failSnap),
+          approvedPlan: failPlan,
           allowedRoot: cwd,
           restrictToRoot: true,
         }),
@@ -1368,11 +1389,11 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
           err.cause.message === "primary-swap-boom",
       );
     } finally {
-      fs.renameSync = realRenameSync;
+      fsPromises.rename = realRename;
       syncBuiltinESMExports();
       // Restore targetDir from backupDir so temp dir cleanup stays clean.
       if (recordedBackupDir && fs.existsSync(recordedBackupDir) && !fs.existsSync(kbReal)) {
-        realRenameSync(recordedBackupDir, kbReal);
+        fs.renameSync(recordedBackupDir, kbReal);
       }
     }
   });
@@ -2235,9 +2256,11 @@ test("wave0 S2-1/S2-8: KB sync allows deleted tombstones, rejects live invisible
   await withAsyncTempDir("omp-kb-w0-tomb-", async (root) => {
     const kbDir = path.join(root, "kb");
     fs.mkdirSync(kbDir, { recursive: true });
-    const applied = applyKbSnapshotToDir({
+    const tombstonePlan = await planKbLocalChanges(kbDir, tombstoneSnap);
+    const applied = await applyKbSnapshotToDir({
       targetDir: kbDir,
       snapshot: tombstoneSnap,
+      approvedPlan: tombstonePlan,
       allowedRoot: root,
     });
     assert.equal(applied.filesWritten, 0);
@@ -2269,15 +2292,18 @@ test("wave0 S2-1/S2-8: KB sync allows deleted tombstones, rejects live invisible
       },
     );
 
-    assert.throws(
+    const badSnap = {
+      version: "v-bad",
+      files: [{ path: badPath, content: new Uint8Array([97]), sizeBytes: 1, deleted: false }],
+      nonDeletedCount: 1,
+      totalBytes: 1,
+    };
+    const badPlan = { removals: [], modified: [], approvalDigest: "0".repeat(64), leftoverBackups: [], legacyUnscopedDirs: [] };
+    await assert.rejects(
       () => applyKbSnapshotToDir({
         targetDir: path.join(os.tmpdir(), "omp-kb-never-created"),
-        snapshot: {
-          version: "v-bad",
-          files: [{ path: badPath, content: new Uint8Array([97]), sizeBytes: 1, deleted: false }],
-          nonDeletedCount: 1,
-          totalBytes: 1,
-        },
+        snapshot: badSnap,
+        approvedPlan: badPlan,
         allowedRoot: os.tmpdir(),
       }),
       (err) => {
@@ -2574,4 +2600,1155 @@ test("wave2 D-1: tool and TUI allow displayName variation selector while rejecti
     /control or invisible characters/i,
   );
   assert.equal(renamed.length, 2);
+});
+
+// ---------- Wave 4 S2-10 & S2-22: Async KB Sync Locking, Recovery & Hash-Bound Approvals ----------
+
+function kbTargetHash(resolvedTarget) {
+  return createHash("sha256").update(resolvedTarget).digest("hex").slice(0, 16);
+}
+
+function findProvablyDeadPid() {
+  for (let pid = 4_000_000; pid > 100_000; pid -= 1) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err && typeof err === "object" && "code" in err && err.code === "ESRCH") {
+        return pid;
+      }
+    }
+  }
+  throw new Error("Could not find a provably dead synthetic PID");
+}
+
+function makeKbSnap(version, entries) {
+  const files = entries.map((e) => {
+    const content = e.deleted ? new Uint8Array(0) : Buffer.from(e.text, "utf8");
+    return {
+      path: e.path,
+      deleted: Boolean(e.deleted),
+      content,
+      sizeBytes: content.byteLength,
+    };
+  });
+  const live = files.filter((f) => !f.deleted);
+  return {
+    version,
+    files,
+    nonDeletedCount: live.length,
+    totalBytes: live.reduce((sum, f) => sum + f.sizeBytes, 0),
+  };
+}
+
+test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, and case-fold collision", async () => {
+  // Case-fold collision rejected in fetchKbSyncSnapshot.
+  const b64 = Buffer.from("same", "utf8").toString("base64");
+  await assert.rejects(
+    () => fetchKbSyncSnapshot(makeMockTransport({
+      postJson: async () => ({
+        version: "v-case",
+        files: [
+          { path: "Docs/A.md", content: b64, deleted: false },
+          { path: "docs/a.md", content: b64, deleted: false },
+        ],
+      }),
+    }).transport),
+    /case-fold path collision/i,
+  );
+
+  await withAsyncTempDir("omp-kb-w4-normal-", async (root) => {
+    const cwd = fs.realpathSync(root);
+    const kbDir = path.join(cwd, "kb");
+    const legacyBackup = path.join(cwd, ".kb-backup-legacy-old");
+    const legacyStage = path.join(cwd, ".kb-stage-legacy-old");
+    fs.mkdirSync(legacyBackup, { recursive: true });
+    fs.mkdirSync(legacyStage, { recursive: true });
+    fs.writeFileSync(path.join(legacyBackup, "keep.txt"), "keep", "utf8");
+    fs.writeFileSync(path.join(legacyStage, "keep.txt"), "keep", "utf8");
+
+    const snap = makeKbSnap("v10", [
+      { path: "guide.md", text: "hello world" },
+      { path: "sub/ref.md", text: "reference" },
+    ]);
+    const plan = await planKbLocalChanges(kbDir, snap);
+    assert.deepEqual(plan.legacyUnscopedDirs, [legacyBackup, legacyStage]);
+
+    const res = await applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: snap,
+      approvedPlan: plan,
+      allowedRoot: cwd,
+      restrictToRoot: true,
+    });
+    assert.equal(res.published, true);
+    assert.equal(res.version, "v10");
+
+    // Parent dir has no lock, stage, or scoped backup left behind; legacy unscoped dirs preserved.
+    const parentEntries = fs.readdirSync(cwd);
+    assert.equal(parentEntries.some((n) => n.startsWith(".kb-lock-")), false);
+    const hash = kbTargetHash(kbDir);
+    assert.equal(parentEntries.some((n) => n.startsWith(`.kb-stage-${hash}-`)), false);
+    assert.equal(parentEntries.some((n) => n.startsWith(`.kb-backup-${hash}-`)), false);
+    assert.equal(fs.existsSync(legacyBackup), true);
+    assert.equal(fs.existsSync(legacyStage), true);
+
+    // .kb-state records schemaVersion, version, and per-file SHA-256 hashes.
+    const state = JSON.parse(fs.readFileSync(path.join(kbDir, ".kb-state"), "utf8"));
+    assert.equal(state.schemaVersion, 1);
+    assert.equal(state.version, "v10");
+    assert.equal(
+      state.files["guide.md"],
+      createHash("sha256").update("hello world", "utf8").digest("hex"),
+    );
+    assert.equal(
+      state.files["sub/ref.md"],
+      createHash("sha256").update("reference", "utf8").digest("hex"),
+    );
+
+    // Approval prompt discloses preserved legacy unscoped directories.
+    const prompts = [];
+    const mock = makeMockPi();
+    registerCosmosTools(mock.pi, {
+      loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/kb/sync": () => toRawKbSnapshot(snap),
+      }).transportFactory,
+    });
+    const syncTool = mock.state.tools.get("cosmos_sync_kb");
+    const ctx = makeTuiCtx({
+      cwd,
+      ui: {
+        approve: async (p) => {
+          prompts.push(p.full);
+          return "once";
+        },
+      },
+    });
+    const toolRes = await syncTool.execute("kb-legacy", { targetDir: "kb" }, undefined, undefined, ctx);
+    assert.equal(toolRes.isError, undefined, toolRes.content[0]?.text);
+    assert.match(prompts[0], /Legacy Unscoped Dirs \(Preserved\)/);
+    assert.equal(fs.existsSync(legacyBackup), true);
+    assert.equal(fs.existsSync(legacyStage), true);
+  });
+});
+
+test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PID locks, and concurrent race", async () => {
+  await withAsyncTempDir("omp-kb-w4-lock-", async (root) => {
+    const cwd = fs.realpathSync(root);
+    const kbDir = path.join(cwd, "kb");
+    fs.mkdirSync(kbDir, { recursive: true });
+    fs.writeFileSync(path.join(kbDir, "doc.md"), "original", "utf8");
+    fs.writeFileSync(path.join(kbDir, ".kb-state"), JSON.stringify({ version: "v1" }), "utf8");
+    const hash = kbTargetHash(kbDir);
+    const lockPath = path.join(cwd, `.kb-lock-${hash}`);
+
+    // Pre-aborted signal rejects before touching target or creating lock/stage.
+    const preAc = new AbortController();
+    preAc.abort(new Error("cancelled-before-start"));
+    const snap = makeKbSnap("v2", [{ path: "doc.md", text: "updated" }]);
+    const prePlan = await planKbLocalChanges(kbDir, snap);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: prePlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+        signal: preAc.signal,
+      }),
+      /cancelled-before-start/,
+    );
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "original");
+
+    // Mid-staging abort cleans up stage and lock, leaving target untouched.
+    const midAc = new AbortController();
+    const realMkdir = fsPromises.mkdir;
+    fsPromises.mkdir = async (p, opts) => {
+      const out = await realMkdir(p, opts);
+      if (path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
+        midAc.abort(new Error("cancelled-mid-stage"));
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      const plan = await planKbLocalChanges(kbDir, snap);
+      await assert.rejects(
+        () => applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: plan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+          signal: midAc.signal,
+        }),
+        /cancelled-mid-stage/,
+      );
+    } finally {
+      fsPromises.mkdir = realMkdir;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(fs.readdirSync(cwd).some((n) => n.startsWith(`.kb-stage-${hash}-`)), false);
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "original");
+
+    // Live-PID lock blocks takeover and names the lock path.
+    const liveMeta = { pid: process.pid, host: os.hostname(), nonce: "live-nonce", createdAt: new Date().toISOString(), targetDir: kbDir };
+    fs.writeFileSync(lockPath, JSON.stringify(liveMeta), "utf8");
+    const plan = await planKbLocalChanges(kbDir, snap);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: plan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && err.message.includes(lockPath),
+    );
+    fs.unlinkSync(lockPath);
+
+    // Dead-PID lock is taken over cleanly via recursive claim + atomic rename + nonce recheck.
+    const deadMeta = { pid: findProvablyDeadPid(), host: os.hostname(), nonce: "dead-nonce", createdAt: new Date().toISOString(), targetDir: kbDir };
+    fs.writeFileSync(lockPath, JSON.stringify(deadMeta), "utf8");
+    const deadRes = await applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: snap,
+      approvedPlan: plan,
+      allowedRoot: cwd,
+      restrictToRoot: true,
+    });
+    assert.equal(deadRes.published, true);
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "updated");
+
+    // Two concurrent operations racing lock acquisition: exactly one wins, the loser aborts with CONFLICT.
+    const raceSnap = makeKbSnap("v3", [{ path: "doc.md", text: "raced" }]);
+    const racePlan = await planKbLocalChanges(kbDir, raceSnap);
+    let releaseFirst;
+    const firstEntered = new Promise((resolve) => { releaseFirst = resolve; });
+    let held = false;
+    fsPromises.mkdir = async (p, opts) => {
+      const out = await realMkdir(p, opts);
+      if (!held && path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
+        held = true;
+        releaseFirst();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      const op1 = applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: raceSnap,
+        approvedPlan: racePlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      });
+      await firstEntered;
+      const op2 = applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: raceSnap,
+        approvedPlan: racePlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      });
+      const outcomes = await Promise.allSettled([op1, op2]);
+      const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+      const rejected = outcomes.filter((o) => o.status === "rejected");
+      assert.equal(fulfilled.length, 1);
+      assert.equal(rejected.length, 1);
+      assert.equal(rejected[0].reason instanceof CosmosApiError, true);
+      assert.equal(rejected[0].reason.code, "CONFLICT");
+      assert.equal(rejected[0].reason.notDispatched, true);
+    } finally {
+      fsPromises.mkdir = realMkdir;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.existsSync(lockPath), false);
+  });
+});
+
+test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state diff, symlink binding, and post-approval drift", async () => {
+  await withAsyncTempDir("omp-kb-w4-recovery-", async (root) => {
+    const cwd = fs.realpathSync(root);
+    const kbDir = path.join(cwd, "kb");
+    const hash = kbTargetHash(kbDir);
+    const backupA = path.join(cwd, `.kb-backup-${hash}-aaa`);
+    const backupB = path.join(cwd, `.kb-backup-${hash}-bbb`);
+    fs.mkdirSync(backupA, { recursive: true });
+    fs.writeFileSync(path.join(backupA, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
+    fs.writeFileSync(path.join(backupA, "doc.md"), "from-backup", "utf8");
+
+    // Sole backup: plan reports restoreBackupPath and diffs against backup.
+    const snap = makeKbSnap("v2", [{ path: "doc.md", text: "from-remote" }]);
+    const solePlan = await planKbLocalChanges(kbDir, snap);
+    assert.equal(solePlan.restoreBackupPath, backupA);
+    assert.equal(solePlan.modified.length, 1);
+    assert.equal(solePlan.modified[0].path, "doc.md");
+
+    // Ambiguous multiple backups abort and name both paths.
+    fs.mkdirSync(backupB, { recursive: true });
+    fs.writeFileSync(path.join(backupB, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
+    await assert.rejects(
+      () => planKbLocalChanges(kbDir, snap),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "CONFLICT" &&
+        err.notDispatched === true &&
+        err.message.includes(backupA) &&
+        err.message.includes(backupB),
+    );
+    fs.rmSync(backupB, { recursive: true, force: true });
+
+    // Staging failure after restore preserves restored backup at targetDir.
+    const realMkdir = fsPromises.mkdir;
+    const failAc = new AbortController();
+    fsPromises.mkdir = async (p, opts) => {
+      const out = await realMkdir(p, opts);
+      if (path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
+        failAc.abort(new Error("abort-after-restore"));
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: solePlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+          signal: failAc.signal,
+        }),
+        /abort-after-restore/,
+      );
+    } finally {
+      fsPromises.mkdir = realMkdir;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "from-backup");
+
+    // Crash leaving both lock + sole backup (target absent):
+    // live-PID lock blocks takeover and preserves backup; changed nonce aborts takeover; dead-PID lock restores cleanly.
+    fs.renameSync(kbDir, backupA);
+    const lockPath = path.join(cwd, `.kb-lock-${hash}`);
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, host: os.hostname(), nonce: "live-crash", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: solePlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && err.message.includes(lockPath),
+    );
+    assert.equal(fs.existsSync(kbDir), false);
+    assert.equal(fs.existsSync(backupA), true);
+    assert.equal(fs.existsSync(lockPath), true);
+
+    const deadPid = findProvablyDeadPid();
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "dead-crash", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    const realRename = fsPromises.rename;
+    let injectedNonceRace = false;
+    fsPromises.rename = async (oldPath, newPath) => {
+      const out = await realRename(oldPath, newPath);
+      if (!injectedNonceRace && String(oldPath).includes(".takeover-") && String(newPath) === lockPath) {
+        injectedNonceRace = true;
+        fs.writeFileSync(
+          lockPath,
+          JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "interloper-nonce", createdAt: new Date().toISOString(), targetDir: kbDir }),
+          "utf8",
+        );
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: solePlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && /takeover raced/i.test(err.message),
+      );
+      assert.equal(injectedNonceRace, true);
+    } finally {
+      fsPromises.rename = realRename;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.existsSync(kbDir), false);
+    assert.equal(fs.existsSync(backupA), true);
+
+    const prompts = [];
+    const mock = makeMockPi();
+    registerCosmosTools(mock.pi, {
+      loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/kb/sync": () => toRawKbSnapshot(snap),
+      }).transportFactory,
+    });
+    const syncTool = mock.state.tools.get("cosmos_sync_kb");
+    const ctx = makeTuiCtx({
+      cwd,
+      ui: {
+        approve: async (p) => {
+          prompts.push(p.full);
+          return "once";
+        },
+      },
+    });
+    const restoreRes = await syncTool.execute("kb-restore", { targetDir: "kb" }, undefined, undefined, ctx);
+    assert.equal(restoreRes.isError, undefined, restoreRes.content[0]?.text);
+    assert.match(prompts[0], /Restore From Backup:/);
+    assert.ok(prompts[0].includes(backupA));
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "from-remote");
+
+    // Legacy { version: "v0" } .kb-state without hashes marks differing local files as modified and requires approval.
+    fs.writeFileSync(path.join(kbDir, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
+    fs.writeFileSync(path.join(kbDir, "doc.md"), "local-edit", "utf8");
+    const legacyPlan = await planKbLocalChanges(kbDir, snap);
+    assert.equal(legacyPlan.modified.length, 1);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: { ...legacyPlan, approvalDigest: "0".repeat(64) },
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+
+    // Dangling-symlink removal is bound by lstat + linkTarget + identity (dev:ino:ctimeNs).
+    const danglingTarget = path.join(cwd, "does-not-exist");
+    fs.symlinkSync(danglingTarget, path.join(kbDir, "dangling-link"));
+    const linkPlan = await planKbLocalChanges(kbDir, snap);
+    const linkEntry = linkPlan.removals.find((r) => r.path === "dangling-link");
+    assert.ok(linkEntry);
+    assert.equal(linkEntry.kind, "symlink");
+    assert.equal(linkEntry.linkTarget, danglingTarget);
+    assert.match(linkEntry.identity ?? "", /^\d+:\d+:\d+$/);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: { ...linkPlan, approvalDigest: "1".repeat(64) },
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+    assert.equal(fs.readlinkSync(path.join(kbDir, "dangling-link")), danglingTarget);
+
+    // Post-approval local edit aborts with CONFLICT + notDispatched and leaves edit untouched.
+    const editPlan = await planKbLocalChanges(kbDir, snap);
+    fs.writeFileSync(path.join(kbDir, "doc.md"), "post-approval-edit", "utf8");
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: editPlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "post-approval-edit");
+
+    // Post-approval disappeared removal aborts with CONFLICT + notDispatched.
+    const vanishPlan = await planKbLocalChanges(kbDir, snap);
+    fs.unlinkSync(path.join(kbDir, "dangling-link"));
+    await assert.rejects(
+      () => applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: vanishPlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+  });
+});
+
+test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and partial write cleanup", async () => {
+  await withAsyncTempDir("omp-kb-w4r2-lock-", async (root) => {
+    const cwd = fs.realpathSync(root);
+    const kbDir = path.join(cwd, "kb");
+    fs.mkdirSync(kbDir, { recursive: true });
+    fs.writeFileSync(path.join(kbDir, "doc.md"), "v0", "utf8");
+    fs.writeFileSync(path.join(kbDir, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
+    const hash = kbTargetHash(kbDir);
+    const lockPath = path.join(cwd, `.kb-lock-${hash}`);
+    const deadPid = findProvablyDeadPid();
+    const snap = makeKbSnap("v1", [{ path: "doc.md", text: "v1" }]);
+    const plan = await planKbLocalChanges(kbDir, snap);
+
+    // Foreign-host dead-PID lock is refused.
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: deadPid, host: "other-host.example", nonce: "foreign-1", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    await assert.rejects(
+      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedPlan: plan, allowedRoot: cwd, restrictToRoot: true }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+    assert.equal(fs.existsSync(lockPath), true);
+
+    // Crashed claim file for dead lock recovers recursively.
+    const deadNonce = "dead-with-crashed-claim";
+    const claimHash = createHash("sha256").update(deadNonce).digest("hex").slice(0, 16);
+    const claimPath = `${lockPath}.claim-${claimHash}`;
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: deadNonce, createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      claimPath,
+      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "crashed-claim-nonce", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    const recovered = await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedPlan: plan, allowedRoot: cwd, restrictToRoot: true });
+    assert.equal(recovered.published, true);
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(fs.existsSync(claimPath), false);
+
+    // Two contenders racing one dead lock: first pauses at its .takeover- rename; only one wins.
+    const snap2 = makeKbSnap("v2", [{ path: "doc.md", text: "v2" }]);
+    const plan2 = await planKbLocalChanges(kbDir, snap2);
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "race-dead", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    const realRename = fsPromises.rename;
+    let releasePause;
+    const pausePromise = new Promise((resolve) => { releasePause = resolve; });
+    let markPaused;
+    const pausedPromise = new Promise((resolve) => { markPaused = resolve; });
+    let paused = false;
+    fsPromises.rename = async (oldPath, newPath) => {
+      if (!paused && String(oldPath).includes(".takeover-") && String(newPath) === lockPath) {
+        paused = true;
+        markPaused();
+        await pausePromise;
+      }
+      return realRename(oldPath, newPath);
+    };
+    syncBuiltinESMExports();
+    try {
+      const op1 = applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap2, approvedPlan: plan2, allowedRoot: cwd, restrictToRoot: true });
+      await pausedPromise;
+      const op2 = applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap2, approvedPlan: plan2, allowedRoot: cwd, restrictToRoot: true });
+      const op2Outcome = await Promise.allSettled([op2]);
+      assert.equal(op2Outcome[0].status, "rejected");
+      assert.equal(op2Outcome[0].reason instanceof CosmosApiError, true);
+      assert.equal(op2Outcome[0].reason.code, "CONFLICT");
+      assert.equal(op2Outcome[0].reason.notDispatched, true);
+      releasePause();
+      const op1Res = await op1;
+      assert.equal(op1Res.published, true);
+    } finally {
+      releasePause();
+      fsPromises.rename = realRename;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Contender resuming after winner already finished and released lock sees nonce gone and fails with CONFLICT.
+    const snap3 = makeKbSnap("v3", [{ path: "doc.md", text: "v3" }]);
+    const plan3 = await planKbLocalChanges(kbDir, snap3);
+    const raceDeadNonce = "dead-already-released";
+    const raceClaimPath = `${lockPath}.claim-${createHash("sha256").update(raceDeadNonce).digest("hex").slice(0, 16)}`;
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: raceDeadNonce, createdAt: new Date().toISOString(), targetDir: kbDir }),
+      "utf8",
+    );
+    const realOpen = fsPromises.open;
+    let delayedOnce = false;
+    fsPromises.open = async (p, flags, mode) => {
+      if (!delayedOnce && String(p) === raceClaimPath) {
+        delayedOnce = true;
+        // Simulate winner taking over and finishing before contender acquires claimPath.
+        fs.unlinkSync(lockPath);
+      }
+      return realOpen(p, flags, mode);
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap3, approvedPlan: plan3, allowedRoot: cwd, restrictToRoot: true }),
+        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && /takeover raced/i.test(err.message),
+      );
+      assert.equal(delayedOnce, true);
+    } finally {
+      fsPromises.open = realOpen;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(fs.existsSync(raceClaimPath), false);
+
+    // Failed lock write unlinks the partial lock file created by this call.
+    fsPromises.open = async (p, flags, mode) => {
+      const handle = await realOpen(p, flags, mode);
+      if (String(p) === lockPath) {
+        handle.write = async () => {
+          throw new Error("simulated-lock-write-failure");
+        };
+      }
+      return handle;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap3, approvedPlan: plan3, allowedRoot: cwd, restrictToRoot: true }),
+        /simulated-lock-write-failure/,
+      );
+    } finally {
+      fsPromises.open = realOpen;
+      syncBuiltinESMExports();
+    }
+    assert.equal(fs.existsSync(lockPath), false, "partial lock file must be removed on write failure");
+  });
+});
+
+test("wave4 r2: stage ownership sweep, stage replacement before promotion, approval digest, symlink identity, marker schema, and backup cleanup", async () => {
+  await withAsyncTempDir("omp-kb-w4r2-stages-", async (root) => {
+    const cwd = fs.realpathSync(root);
+    const kbDir = path.join(cwd, "kb");
+    const baseSnap = makeKbSnap("v1", [{ path: "doc.md", text: "base" }]);
+    const basePlan = await planKbLocalChanges(kbDir, baseSnap);
+    await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: baseSnap, approvedPlan: basePlan, allowedRoot: cwd, restrictToRoot: true });
+
+    const hash = kbTargetHash(kbDir);
+    const deadStage = path.join(cwd, `.kb-stage-${hash}-${findProvablyDeadPid()}-deadnonce`);
+    const liveStage = path.join(cwd, `.kb-stage-${hash}-${process.pid}-livenonce`);
+    const unknownStage = path.join(cwd, `.kb-stage-${hash}-unknown-owner`);
+    fs.mkdirSync(deadStage, { recursive: true });
+    fs.mkdirSync(liveStage, { recursive: true });
+    fs.mkdirSync(unknownStage, { recursive: true });
+
+    const v2Snap = makeKbSnap("v2", [{ path: "doc.md", text: "v2" }]);
+    const v2Plan = await planKbLocalChanges(kbDir, v2Snap);
+    assert.ok(v2Plan.legacyUnscopedDirs.includes(unknownStage));
+    await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: v2Snap, approvedPlan: v2Plan, allowedRoot: cwd, restrictToRoot: true });
+    assert.equal(fs.existsSync(deadStage), false, "dead-PID parsed stage must be swept");
+    assert.equal(fs.existsSync(liveStage), true, "live-PID parsed stage must be preserved");
+    assert.equal(fs.existsSync(unknownStage), true, "unparseable stage must be preserved");
+    fs.rmSync(liveStage, { recursive: true, force: true });
+    fs.rmSync(unknownStage, { recursive: true, force: true });
+
+    // Stage replaced before promotion is detected and aborts without deleting backup.
+    const v3Snap = makeKbSnap("v3", [{ path: "doc.md", text: "v3" }]);
+    const v3Plan = await planKbLocalChanges(kbDir, v3Snap);
+    const realRename = fsPromises.rename;
+    let swappedStage = false;
+    let preservedBackup = "";
+    fsPromises.rename = async (oldPath, newPath) => {
+      if (path.basename(String(oldPath)) === "kb" && path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)) {
+        preservedBackup = String(newPath);
+        const out = await realRename(oldPath, newPath);
+        const stageName = fs.readdirSync(cwd).find((n) => n.startsWith(`.kb-stage-${hash}-`));
+        if (stageName && !swappedStage) {
+          swappedStage = true;
+          const stageFull = path.join(cwd, stageName);
+          const origStage = `${stageFull}-orig`;
+          fs.renameSync(stageFull, origStage);
+          fs.mkdirSync(stageFull, { mode: 0o700 });
+          fs.rmSync(origStage, { recursive: true, force: true });
+        }
+        return out;
+      }
+      return realRename(oldPath, newPath);
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: v3Snap, approvedPlan: v3Plan, allowedRoot: cwd, restrictToRoot: true }),
+        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && /staging directory identity/i.test(err.message),
+      );
+      assert.equal(swappedStage, true);
+      // Rollback restores targetDir cleanly when stage identity check fails.
+      assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "v2");
+      assert.ok(preservedBackup.length > 0);
+    } finally {
+      fsPromises.rename = realRename;
+      syncBuiltinESMExports();
+    }
+
+    // Post-rename promotion identity mismatch throws CONFLICT without notDispatched and preserves backup.
+    const postMismatchSnap = makeKbSnap("v3-post", [{ path: "doc.md", text: "v3-post" }]);
+    const postMismatchPlan = await planKbLocalChanges(kbDir, postMismatchSnap);
+    let postMismatchInjected = false;
+    let postMismatchBackup = "";
+    fsPromises.rename = async (oldPath, newPath) => {
+      if (path.basename(String(oldPath)) === "kb" && path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)) {
+        postMismatchBackup = String(newPath);
+      }
+      const out = await realRename(oldPath, newPath);
+      if (!postMismatchInjected && path.basename(String(oldPath)).startsWith(`.kb-stage-${hash}-`) && String(newPath) === kbDir) {
+        postMismatchInjected = true;
+        const decoy = `${kbDir}-decoy-promoted`;
+        fs.renameSync(kbDir, decoy);
+        fs.mkdirSync(kbDir, { mode: 0o700 });
+        fs.rmSync(decoy, { recursive: true, force: true });
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: postMismatchSnap, approvedPlan: postMismatchPlan, allowedRoot: cwd, restrictToRoot: true }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          err.notDispatched === undefined &&
+          postMismatchBackup.length > 0 &&
+          err.message.includes(postMismatchBackup),
+      );
+      assert.equal(postMismatchInjected, true);
+      assert.equal(fs.existsSync(postMismatchBackup), true, "backup must be preserved on promotion mismatch");
+      assert.equal(fs.readFileSync(path.join(postMismatchBackup, "doc.md"), "utf8"), "v2");
+    } finally {
+      fsPromises.rename = realRename;
+      syncBuiltinESMExports();
+      if (postMismatchBackup && fs.existsSync(postMismatchBackup)) {
+        fs.rmSync(kbDir, { recursive: true, force: true });
+        fs.renameSync(postMismatchBackup, kbDir);
+      }
+    }
+
+    // Two sequential competing approvals (both empty diff sets): older snapshot aborts.
+    const olderSnap = makeKbSnap("v-older", [{ path: "doc.md", text: "v2" }]);
+    const newerSnap = makeKbSnap("v-newer", [{ path: "doc.md", text: "newer" }]);
+    const olderPlan = await planKbLocalChanges(kbDir, olderSnap);
+    const newerPlan = await planKbLocalChanges(kbDir, newerSnap);
+    assert.equal(olderPlan.removals.length, 0);
+    assert.equal(olderPlan.modified.length, 0);
+    await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: newerPlan, allowedRoot: cwd, restrictToRoot: true });
+    await assert.rejects(
+      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: olderSnap, approvedPlan: olderPlan, allowedRoot: cwd, restrictToRoot: true }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "newer");
+
+    // Symlink replaced by a distinct symlink with identical target text aborts.
+    const sameTarget = path.join(cwd, "identical-target");
+    const linkPath = path.join(kbDir, "dup-link");
+    fs.symlinkSync(sameTarget, linkPath);
+    const symPlan = await planKbLocalChanges(kbDir, newerSnap);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    fs.unlinkSync(linkPath);
+    fs.symlinkSync(sameTarget, linkPath);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: symPlan, allowedRoot: cwd, restrictToRoot: true }),
+      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+    );
+    fs.unlinkSync(linkPath);
+
+    // .kb-state marker removed after approval aborts.
+    const rmStatePlan = await planKbLocalChanges(kbDir, newerSnap);
+    const statePath = path.join(kbDir, ".kb-state");
+    const savedState = fs.readFileSync(statePath, "utf8");
+    fs.unlinkSync(statePath);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: rmStatePlan, allowedRoot: cwd, restrictToRoot: true }),
+      (err) => err instanceof CosmosApiError && /kb-state/i.test(err.message),
+    );
+
+    // Unsupported schemaVersion and malformed hash in .kb-state are rejected.
+    fs.writeFileSync(statePath, JSON.stringify({ schemaVersion: 2, version: "v1", files: {} }), "utf8");
+    await assert.rejects(() => planKbLocalChanges(kbDir, newerSnap), /unsupported schemaVersion/i);
+    fs.writeFileSync(statePath, JSON.stringify({ schemaVersion: 1, version: "v1", files: { "doc.md": "not-a-sha256" } }), "utf8");
+    await assert.rejects(() => planKbLocalChanges(kbDir, newerSnap), /invalid SHA-256/i);
+    fs.writeFileSync(statePath, savedState, "utf8");
+
+    // Edit made between final check and swap keeps backup and reports backupCleanupWarning.
+    const warnSnap = makeKbSnap("v-warn", [{ path: "doc.md", text: "after-swap" }]);
+    const warnPlan = await planKbLocalChanges(kbDir, warnSnap);
+    let injectedBackupEdit = false;
+    let editedBackupPath = "";
+    fsPromises.rename = async (oldPath, newPath) => {
+      const out = await realRename(oldPath, newPath);
+      if (!injectedBackupEdit && path.basename(String(oldPath)) === "kb" && path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)) {
+        injectedBackupEdit = true;
+        editedBackupPath = String(newPath);
+        fs.writeFileSync(path.join(editedBackupPath, "late-edit.md"), "keep-backup", "utf8");
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+    try {
+      const warnRes = await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: warnSnap, approvedPlan: warnPlan, allowedRoot: cwd, restrictToRoot: true });
+      assert.equal(warnRes.published, true);
+      assert.ok(warnRes.backupCleanupWarning && warnRes.backupCleanupWarning.includes(editedBackupPath));
+      assert.equal(fs.existsSync(editedBackupPath), true);
+      assert.equal(fs.readFileSync(path.join(editedBackupPath, "late-edit.md"), "utf8"), "keep-backup");
+    } finally {
+      fsPromises.rename = realRename;
+      syncBuiltinESMExports();
+      if (editedBackupPath && fs.existsSync(editedBackupPath)) {
+        fs.rmSync(editedBackupPath, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+test("wave4 r2: compact TUI KB prompt includes recovery fields and post-write hints on comment/upload malformed responses", async () => {
+  await withAsyncTempDir("omp-kb-w4r2-prompt-", async (root) => {
+    const cwd = fs.realpathSync(root);
+    const kbDir = path.join(cwd, "kb");
+    const hash = kbTargetHash(kbDir);
+    const backupA = path.join(cwd, `.kb-backup-${hash}-123-abc`);
+    const legacyDir = path.join(cwd, ".kb-stage-legacy-x");
+    fs.mkdirSync(backupA, { recursive: true });
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(backupA, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
+    fs.writeFileSync(path.join(backupA, "doc.md"), "old", "utf8");
+
+    const prompts = [];
+    let ownerCtx;
+    const client = makeFakeTransport({
+      "/cloud-agents/kb/sync": {
+        version: "v2",
+        files: [{ path: "doc.md", deleted: false, content: Buffer.from("new").toString("base64") }],
+      },
+    }).transport;
+    const flows = createVfsKbFlows({
+      runtime: {
+        getAttachment: () => null,
+        onAttachment: () => {},
+        getLifecycleSignal: () => new AbortController().signal,
+        abortAndRotateLifecycle: () => {},
+        getOwnerContext: () => ownerCtx,
+        getSessionEpoch: () => 1,
+      },
+      loadSettings: () => makeSettings(),
+      getTransport: async () => client,
+    });
+    const ctx = makeTuiCtx({
+      cwd,
+      ui: {
+        input: async () => "kb",
+        approve: async (p) => {
+          prompts.push(p);
+          return "once";
+        },
+      },
+    });
+    ownerCtx = ctx;
+    await flows.browseKb(ctx, undefined, "sync");
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].compact.includes("Restore From Backup"), "compact prompt must include Restore From Backup");
+    assert.ok(prompts[0].compact.includes(backupA));
+    assert.ok(prompts[0].compact.includes("Legacy Unscoped Dirs (Preserved)"), "compact prompt must include Legacy Unscoped Dirs");
+    assert.ok(prompts[0].compact.includes(legacyDir));
+
+    // Leftover Backups (Preserved) also appears in compact prompt when target exists alongside a backup.
+    fs.mkdirSync(backupA, { recursive: true });
+    fs.writeFileSync(path.join(backupA, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
+    await flows.browseKb(ctx, undefined, "sync");
+    assert.equal(prompts.length, 2);
+    assert.ok(prompts[1].compact.includes("Leftover Backups (Preserved)"), "compact prompt must include Leftover Backups");
+    assert.ok(prompts[1].compact.includes(backupA));
+  });
+
+  // Post-write hints on malformed appendVfsComment event and uploadVfsFile sha256.
+  const badCommentTransport = makeMockTransport({
+    postJson: async () => ({ event: { kind: 99 } }),
+  });
+  await assert.rejects(
+    () => appendVfsComment(badCommentTransport.transport, {
+      filesystemId: "user",
+      path: "docs/a.md",
+      event: { kind: 1, body: "hi" },
+    }),
+    (err) => err instanceof CosmosApiError && err.code === "INVALID_RESPONSE" && /may already have taken effect/i.test(err.message),
+  );
+
+  const payload = Buffer.from("hello-upload", "utf8");
+  for (const badShaValue of [undefined, "not-valid-base64!!!"]) {
+    const body = { file_id: "fid-u1", seq: 1, size: payload.byteLength, ...(badShaValue !== undefined ? { sha256: badShaValue } : {}) };
+    const badUpload = makeMockTransport({
+      postRaw: async () => ({
+        contentType: "application/json",
+        bytes: Buffer.from(JSON.stringify(body)),
+      }),
+    });
+    await assert.rejects(
+      () => uploadVfsFile(badUpload.transport, {
+        filesystemId: "user",
+        path: "a.bin",
+        baseSeq: -1,
+        bytes: payload,
+        modifiedBy: "user",
+      }),
+      (err) => err instanceof CosmosApiError && err.code === "INVALID_RESPONSE" && /may already have taken effect/i.test(err.message),
+    );
+  }
+});
+
+test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits, and close failure unlink", async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cosmos-kb-r3-"));
+  try {
+    // R3-1: Replacing stagingDir before the first file write aborts and leaves the replacement untouched.
+    const r31Dir = path.join(baseDir, "r31");
+    fs.mkdirSync(r31Dir);
+    const r31Target = path.join(r31Dir, "kb");
+    const r31Snap = {
+      version: "v1",
+      files: [{ path: "a.md", deleted: false, content: Buffer.from("hello"), sizeBytes: 5 }],
+      nonDeletedCount: 1,
+      totalBytes: 5,
+    };
+    const r31Plan = await planKbLocalChanges(r31Target, r31Snap);
+    const realLstat = fsPromises.lstat;
+    let r31SwappedPath;
+    let r31OrigPath;
+    fsPromises.lstat = async (p, opts) => {
+      const res = await realLstat(p, opts);
+      const pStr = String(p);
+      if (!r31SwappedPath && path.dirname(pStr) === r31Dir && path.basename(pStr).startsWith(".kb-stage-")) {
+        r31SwappedPath = pStr;
+        r31OrigPath = `${pStr}-orig`;
+        fs.renameSync(pStr, r31OrigPath);
+        fs.mkdirSync(pStr, { mode: 0o700 });
+      }
+      return res;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: r31Target, snapshot: r31Snap, approvedPlan: r31Plan }),
+        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && /staging directory identity/i.test(err.message),
+      );
+    } finally {
+      fsPromises.lstat = realLstat;
+      syncBuiltinESMExports();
+    }
+    assert.ok(r31SwappedPath);
+    assert.deepEqual(fs.readdirSync(r31SwappedPath), []);
+
+    // R3-1b: Replacing stagingDir during destParent preparation (mkdir/realpath) aborts before file write.
+    const r31bDir = path.join(baseDir, "r31b");
+    fs.mkdirSync(r31bDir);
+    const r31bTarget = path.join(r31bDir, "kb");
+    const r31bSnap = {
+      version: "v1",
+      files: [{ path: "sub/a.md", deleted: false, content: Buffer.from("hello"), sizeBytes: 5 }],
+      nonDeletedCount: 1,
+      totalBytes: 5,
+    };
+    const r31bPlan = await planKbLocalChanges(r31bTarget, r31bSnap);
+    const realMkdir = fsPromises.mkdir;
+    let r31bSwappedStage;
+    fsPromises.mkdir = async (p, opts) => {
+      const res = await realMkdir(p, opts);
+      const pStr = String(p);
+      if (!r31bSwappedStage && path.basename(pStr) === "sub" && path.basename(path.dirname(pStr)).startsWith(".kb-stage-")) {
+        r31bSwappedStage = path.dirname(pStr);
+        fs.renameSync(r31bSwappedStage, `${r31bSwappedStage}-orig`);
+        fs.mkdirSync(r31bSwappedStage, { mode: 0o700 });
+        fs.mkdirSync(path.join(r31bSwappedStage, "sub"), { mode: 0o700 });
+      }
+      return res;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: r31bTarget, snapshot: r31bSnap, approvedPlan: r31bPlan }),
+        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && /staging directory identity/i.test(err.message),
+      );
+    } finally {
+      fsPromises.mkdir = realMkdir;
+      syncBuiltinESMExports();
+    }
+    assert.ok(r31bSwappedStage);
+    assert.deepEqual(fs.readdirSync(path.join(r31bSwappedStage, "sub")), []);
+
+    // R3-2: Replacing backupDir with a distinct dir having identical content preserves replacement and warns.
+    const r32Dir = path.join(baseDir, "r32");
+    fs.mkdirSync(r32Dir);
+    const r32Target = path.join(r32Dir, "kb");
+    const seedSnap = {
+      version: "v1",
+      files: [{ path: "keep.md", deleted: false, content: Buffer.from("v1"), sizeBytes: 2 }],
+      nonDeletedCount: 1,
+      totalBytes: 2,
+    };
+    await applyKbSnapshotToDir({
+      targetDir: r32Target,
+      snapshot: seedSnap,
+      approvedPlan: await planKbLocalChanges(r32Target, seedSnap),
+    });
+    const r32NextSnap = {
+      version: "v2",
+      files: [{ path: "keep.md", deleted: false, content: Buffer.from("v2"), sizeBytes: 2 }],
+      nonDeletedCount: 1,
+      totalBytes: 2,
+    };
+    const r32Plan = await planKbLocalChanges(r32Target, r32NextSnap);
+    const realRename = fsPromises.rename;
+    let r32BackupPath;
+    fsPromises.rename = async (oldP, newP) => {
+      const res = await realRename(oldP, newP);
+      if (String(newP) === r32Target && path.basename(String(oldP)).startsWith(".kb-stage-")) {
+        const backupName = fs.readdirSync(r32Dir).find((n) => n.startsWith(".kb-backup-"));
+        assert.ok(backupName);
+        r32BackupPath = path.join(r32Dir, backupName);
+        const origBackup = `${r32BackupPath}-orig`;
+        fs.renameSync(r32BackupPath, origBackup);
+        fs.cpSync(origBackup, r32BackupPath, { recursive: true });
+      }
+      return res;
+    };
+    syncBuiltinESMExports();
+    let r32Result;
+    try {
+      r32Result = await applyKbSnapshotToDir({ targetDir: r32Target, snapshot: r32NextSnap, approvedPlan: r32Plan });
+    } finally {
+      fsPromises.rename = realRename;
+      syncBuiltinESMExports();
+    }
+    assert.ok(r32Result.backupCleanupWarning && /identity changed/i.test(r32Result.backupCleanupWarning));
+    assert.ok(r32BackupPath && fs.existsSync(r32BackupPath));
+    assert.equal(fs.readFileSync(path.join(r32BackupPath, "keep.md"), "utf8"), "v1");
+
+    // R3-2b: Post-promotion backup lstat I/O failure still reports committed sync with backupCleanupWarning.
+    const r32bDir = path.join(baseDir, "r32b");
+    fs.mkdirSync(r32bDir);
+    const r32bTarget = path.join(r32bDir, "kb");
+    await applyKbSnapshotToDir({
+      targetDir: r32bTarget,
+      snapshot: seedSnap,
+      approvedPlan: await planKbLocalChanges(r32bTarget, seedSnap),
+    });
+    const r32bPlan = await planKbLocalChanges(r32bTarget, r32NextSnap);
+    let r32bPromoted = false;
+    let r32bBackupPath;
+    fsPromises.rename = async (oldP, newP) => {
+      const res = await realRename(oldP, newP);
+      if (String(newP) === r32bTarget && path.basename(String(oldP)).startsWith(".kb-stage-")) {
+        r32bPromoted = true;
+        const backupName = fs.readdirSync(r32bDir).find((n) => n.startsWith(".kb-backup-"));
+        assert.ok(backupName);
+        r32bBackupPath = path.join(r32bDir, backupName);
+      }
+      return res;
+    };
+    fsPromises.lstat = async (p, opts) => {
+      if (r32bPromoted && r32bBackupPath && String(p) === r32bBackupPath) {
+        const ioErr = new Error("simulated backup lstat failure");
+        ioErr.code = "EIO";
+        throw ioErr;
+      }
+      return realLstat(p, opts);
+    };
+    syncBuiltinESMExports();
+    let r32bResult;
+    try {
+      r32bResult = await applyKbSnapshotToDir({ targetDir: r32bTarget, snapshot: r32NextSnap, approvedPlan: r32bPlan });
+    } finally {
+      fsPromises.rename = realRename;
+      fsPromises.lstat = realLstat;
+      syncBuiltinESMExports();
+    }
+    assert.equal(r32bResult.filesWritten, 1);
+    assert.equal(fs.readFileSync(path.join(r32bTarget, "keep.md"), "utf8"), "v2");
+    assert.ok(r32bResult.backupCleanupWarning && /could not be re-verified/i.test(r32bResult.backupCleanupWarning));
+    assert.ok(r32bBackupPath && fs.existsSync(r32bBackupPath));
+
+    // R3-3a: Oversized lock metadata (>4 KiB) is rejected before writing lock file.
+    const r33aDir = path.join(baseDir, "r33a");
+    fs.mkdirSync(r33aDir);
+    const r33aTarget = path.join(r33aDir, "kb");
+    const realHostname = os.hostname;
+    os.hostname = () => "h".repeat(5_000);
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: r33aTarget, snapshot: seedSnap, approvedPlan: r31Plan }),
+        (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true && /lock metadata/i.test(err.message),
+      );
+    } finally {
+      os.hostname = realHostname;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(fs.readdirSync(r33aDir).filter((n) => n.startsWith(".kb-lock-")), []);
+
+    // R3-3b: Oversized .kb-state (>16 MiB) is rejected before promotion with original target preserved.
+    const r33bDir = path.join(baseDir, "r33b");
+    fs.mkdirSync(r33bDir);
+    const r33bTarget = path.join(r33bDir, "kb");
+    await applyKbSnapshotToDir({
+      targetDir: r33bTarget,
+      snapshot: seedSnap,
+      approvedPlan: await planKbLocalChanges(r33bTarget, seedSnap),
+    });
+    const oversizedSnap = {
+      version: "v".repeat(16 * 1024 * 1024 + 1_024),
+      files: [{ path: "keep.md", deleted: false, content: Buffer.from("v2"), sizeBytes: 2 }],
+      nonDeletedCount: 1,
+      totalBytes: 2,
+    };
+    const oversizedPlan = await planKbLocalChanges(r33bTarget, oversizedSnap);
+    await assert.rejects(
+      () => applyKbSnapshotToDir({ targetDir: r33bTarget, snapshot: oversizedSnap, approvedPlan: oversizedPlan }),
+      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true && /\.kb-state/i.test(err.message),
+    );
+    assert.equal(fs.readFileSync(path.join(r33bTarget, "keep.md"), "utf8"), "v1");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(r33bTarget, ".kb-state"), "utf8")).version, "v1");
+
+    // R3-4: handle.close() rejection during lock creation unlinks the lock file.
+    const r34Dir = path.join(baseDir, "r34");
+    fs.mkdirSync(r34Dir);
+    const r34Target = path.join(r34Dir, "kb");
+    const realOpen = fsPromises.open;
+    let closeInjected = false;
+    fsPromises.open = async (p, flags, mode) => {
+      const handle = await realOpen(p, flags, mode);
+      if (!closeInjected && path.dirname(String(p)) === r34Dir && path.basename(String(p)).startsWith(".kb-lock-")) {
+        const realClose = handle.close.bind(handle);
+        handle.close = async () => {
+          closeInjected = true;
+          await realClose();
+          throw new Error("simulated-lock-close-failure");
+        };
+      }
+      return handle;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => applyKbSnapshotToDir({ targetDir: r34Target, snapshot: seedSnap, approvedPlan: r31Plan }),
+        /simulated-lock-close-failure/,
+      );
+    } finally {
+      fsPromises.open = realOpen;
+      syncBuiltinESMExports();
+    }
+    assert.equal(closeInjected, true);
+    assert.deepEqual(fs.readdirSync(r34Dir).filter((n) => n.startsWith(".kb-lock-")), []);
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
 });

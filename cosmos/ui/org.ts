@@ -343,8 +343,20 @@ export async function browseSpaces(
       execute: () => deleteSpace(transport, space.spaceId, opSignal),
     });
     if (!out) return;
-    if (out.value.success === true) ctx.ui?.notify?.(`Deleted Cosmos space ${cleanOneLine(space.spaceId)}.`, "info");
-    else ctx.ui?.notify?.(`Space ${cleanOneLine(space.spaceId)} was already absent.`, "info");
+    switch (out.value.outcome) {
+      case "deleted":
+        ctx.ui?.notify?.(`Deleted Cosmos space ${cleanOneLine(space.spaceId)}.`, "info");
+        break;
+      case "absent":
+        ctx.ui?.notify?.(`Space ${cleanOneLine(space.spaceId)} was already absent.`, "info");
+        break;
+      case "unknown":
+        ctx.ui?.notify?.(
+          `Delete request sent for Cosmos space ${cleanOneLine(space.spaceId)}, but server returned an unconfirmed outcome.`,
+          "warning",
+        );
+        break;
+    }
     if (resetSpaceFilterIfActive(deps.runtime, settings, space.spaceId)) {
       ctx.ui?.notify?.("Active Cosmos Space filter reset to all spaces.", "info");
     }

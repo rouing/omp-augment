@@ -15,15 +15,20 @@ import {
   parseAgent,
   parseMessage,
   parseModelInfo,
+  parsePostWriteResponse,
   requireEntityRecord,
+  requirePositiveSafeInt,
+  requireResponseId,
+  requireSingleLineText,
   sanitizeErrorSnippet,
   serializeRoutingTarget,
+  validateHttpsUrl,
+  validateIdempotencyKey,
   validateSingleLineName,
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
 import { parseModelRegistry } from "../../provider/models.ts";
-import { nonEmptyString } from "../../shared/utils.ts";
 import {
   isRecord,
   type CosmosAgent,
@@ -135,17 +140,6 @@ export interface RefreshGitCredentialsParams {
   signal?: AbortSignal;
 }
 
-function requireSingleLine(raw: unknown, fieldName: string, endpoint: string): string {
-  const trimmed = nonEmptyString(raw);
-  if (!trimmed || typeof raw !== "string" || SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw makeInputError(
-      `Invalid ${fieldName}: must be a non-empty printable single-line string without control characters or newlines.`,
-      endpoint,
-    );
-  }
-  return trimmed;
-}
-
 function resolveRequestId(raw: string | undefined, endpoint: string): string {
   if (raw === undefined) return randomUUID();
   if (typeof raw !== "string" || SINGLE_LINE_DISALLOWED_RE.test(raw)) {
@@ -162,10 +156,11 @@ export async function listWorkerSessions(
   parentAgentId: string,
   opts?: ListWorkerSessionsOptions,
 ): Promise<{ workers: CosmosAgent[]; truncated: boolean }> {
-  const rawLimit = opts?.limit;
+  const endpoint = "/cloud-agents/agents/list";
+  const validatedParentId = requireSingleLineText(parentAgentId, "parentAgentId", endpoint);
   const limit =
-    typeof rawLimit === "number" && Number.isFinite(rawLimit)
-      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 100)
+    opts?.limit !== undefined
+      ? Math.min(requirePositiveSafeInt(opts.limit, "limit", endpoint), 100)
       : 100;
   const includeArchived = opts?.includeArchived ?? true;
   const workers: CosmosAgent[] = [];
@@ -173,21 +168,25 @@ export async function listWorkerSessions(
   const seenTokens = new Set<string>();
   let pageToken: string | undefined;
 
-  for (let page = 0; page < MAX_WORKER_PAGES; page++) {
+  for (let page = 0; ; page++) {
     const body: JsonRecord = {
-      parent_agent_id: parentAgentId,
+      parent_agent_id: validatedParentId,
       include_archived: includeArchived,
       limit,
     };
     if (pageToken) body.page_token = pageToken;
-    const data = await transport.postJson("/cloud-agents/agents/list", body, {
+    const data = await transport.postJson(endpoint, body, {
       maxRetries: MAX_READ_RETRIES,
       signal: opts?.signal,
     });
     if (Array.isArray(data.agents)) {
       for (const item of data.agents) {
         const agent = parseAgent(item);
-        if (agent.agentId.length === 0 || agent.parentAgentId !== parentAgentId || seenAgentIds.has(agent.agentId)) {
+        if (
+          agent.agentId.length === 0 ||
+          agent.parentAgentId !== validatedParentId ||
+          seenAgentIds.has(agent.agentId)
+        ) {
           continue;
         }
         seenAgentIds.add(agent.agentId);
@@ -197,16 +196,14 @@ export async function listWorkerSessions(
     const hasMore = data.has_more === true;
     const nextToken = asString(data.next_page_token)?.trim();
     if (!hasMore || !nextToken || seenTokens.has(nextToken)) {
-      return { workers, truncated: false };
+      return { workers, truncated: hasMore };
     }
-    if (page === MAX_WORKER_PAGES - 1) {
+    if (page >= MAX_WORKER_PAGES - 1) {
       return { workers, truncated: true };
     }
     seenTokens.add(nextToken);
     pageToken = nextToken;
   }
-
-  return { workers, truncated: false };
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -217,28 +214,27 @@ export async function renameAgent(
   signal?: AbortSignal,
 ): Promise<CosmosAgent> {
   const endpoint = "/cloud-agents/agents/rename";
+  const id = requireSingleLineText(agentId, "agentId", endpoint);
   const trimmed = validateSingleLineName(newName, "newName", endpoint);
   const data = await transport.postJson(
     endpoint,
-    { agent_id: agentId, new_name: trimmed },
+    { agent_id: id, new_name: trimmed },
     { maxRetries: 0, signal },
   );
-  if (!isRecord(data.agent)) {
-    throw makeInvalidResponseError(
-      `Cosmos rename response omitted agent; the remote rename may already have taken effect (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  const agent = parseAgent(data.agent);
-  if (agent.agentId.length === 0 || agent.agentId !== agentId) {
-    throw makeInvalidResponseError(
-      `Cosmos rename response returned invalid or mismatched agent_id; the remote rename may already have taken effect (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  return agent;
+  return parsePostWriteResponse(() => {
+    if (!isRecord(data.agent)) {
+      throw makeInvalidResponseError(`Cosmos rename response omitted agent (${endpoint}).`, 502, endpoint);
+    }
+    const agent = parseAgent(data.agent);
+    if (agent.agentId.length === 0 || agent.agentId !== id) {
+      throw makeInvalidResponseError(
+        `Cosmos rename response returned invalid or mismatched agent_id (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    return agent;
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -247,9 +243,11 @@ export async function archiveAgent(
   agentId: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const endpoint = "/cloud-agents/agents/archive";
+  const id = requireSingleLineText(agentId, "agentId", endpoint);
   await transport.postJson(
-    "/cloud-agents/agents/archive",
-    { agent_id: agentId },
+    endpoint,
+    { agent_id: id },
     { maxRetries: 0, signal, allowEmptyBody: true },
   );
 }
@@ -260,9 +258,11 @@ export async function unarchiveAgent(
   agentId: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const endpoint = "/cloud-agents/agents/unarchive";
+  const id = requireSingleLineText(agentId, "agentId", endpoint);
   await transport.postJson(
-    "/cloud-agents/agents/unarchive",
-    { agent_id: agentId },
+    endpoint,
+    { agent_id: id },
     { maxRetries: 0, signal, allowEmptyBody: true },
   );
 }
@@ -274,16 +274,17 @@ export async function deleteAgent(
   signal?: AbortSignal,
 ): Promise<void> {
   const endpoint = "/cloud-agents/agents/delete";
+  const id = requireSingleLineText(agentId, "agentId", endpoint);
   const data = await transport.postJson(
     endpoint,
-    { agent_id: agentId },
+    { agent_id: id },
     { maxRetries: 0, signal, allowEmptyBody: true },
   );
   if (data.success === false) {
     const rawError = asString(data.error_message);
     const detail = rawError ? sanitizeErrorSnippet(rawError) : "";
     throw new CosmosApiError({
-      message: `Failed to delete agent ${agentId}.`,
+      message: `Failed to delete agent ${id}.`,
       remoteDetail: detail || undefined,
       status: 502,
       code: "DELETE_FAILED",
@@ -299,9 +300,11 @@ export async function pinSession(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const endpoint = "/settings/pin-poseidon-session";
+  const id = requireSingleLineText(sessionId, "sessionId", endpoint);
   await transport.postJson(
-    "/settings/pin-poseidon-session",
-    { session_id: sessionId },
+    endpoint,
+    { session_id: id },
     { maxRetries: 0, signal, allowEmptyBody: true },
   );
 }
@@ -312,9 +315,11 @@ export async function unpinSession(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const endpoint = "/settings/unpin-poseidon-session";
+  const id = requireSingleLineText(sessionId, "sessionId", endpoint);
   await transport.postJson(
-    "/settings/unpin-poseidon-session",
-    { session_id: sessionId },
+    endpoint,
+    { session_id: id },
     { maxRetries: 0, signal, allowEmptyBody: true },
   );
 }
@@ -367,22 +372,20 @@ export async function createStandaloneAgent(
     maxRetries: 0,
     signal: params.signal,
   });
-  if (!isRecord(data.agent)) {
-    throw makeInvalidResponseError(
-      `Cosmos create-agent response omitted agent; the remote agent may already have been created (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  const agent = parseAgent(data.agent);
-  if (agent.agentId.length === 0) {
-    throw makeInvalidResponseError(
-      `Cosmos create-agent response omitted agent_id; the remote agent may already have been created (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  return { ...agent, agentName: agent.agentName || agentName };
+  return parsePostWriteResponse(() => {
+    if (!isRecord(data.agent)) {
+      throw makeInvalidResponseError(`Cosmos create-agent response omitted agent (${endpoint}).`, 502, endpoint);
+    }
+    const agent = parseAgent(data.agent);
+    if (agent.agentId.length === 0) {
+      throw makeInvalidResponseError(
+        `Cosmos create-agent response omitted agent_id (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    return { ...agent, agentName: agent.agentName || agentName };
+  });
 }
 
 function normalizeHostedArtifactVisibility(raw: unknown): CosmosHostedArtifactVisibility {
@@ -395,38 +398,6 @@ function normalizeHostedArtifactVisibility(raw: unknown): CosmosHostedArtifactVi
   return "unknown";
 }
 
-function validateCanonicalArtifactUrl(raw: unknown, endpoint: string): string {
-  if (typeof raw !== "string" || raw.length === 0 || /\s/.test(raw) || SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw makeInvalidResponseError(
-      `Cosmos finalize response returned missing or invalid canonical_url (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw makeInvalidResponseError(
-      `Cosmos finalize response returned invalid canonical_url (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  if (
-    parsed.protocol !== "https:" ||
-    parsed.hostname.length === 0 ||
-    parsed.username.length > 0 ||
-    parsed.password.length > 0
-  ) {
-    throw makeInvalidResponseError(
-      `Cosmos finalize response returned disallowed canonical_url (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  return raw;
-}
 
 function parseRequiredHeaders(raw: unknown, endpoint: string): Record<string, string> {
   if (raw === undefined || raw === null) return {};
@@ -458,20 +429,15 @@ export async function createArtifactUpload(
   params: CreateArtifactUploadParams,
 ): Promise<CosmosArtifactUploadInit> {
   const endpoint = "/cloud-agents/artifacts/create-upload";
-  const mediaType = typeof params.mediaType === "string" ? params.mediaType.trim() : "";
-  if (mediaType.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(params.mediaType)) {
-    throw makeInputError("Invalid mediaType: must be a non-empty single-line MIME type.", endpoint);
-  }
-  if (!Number.isSafeInteger(params.sizeBytes) || params.sizeBytes <= 0) {
-    throw makeInputError("Invalid sizeBytes: must be a finite positive integer.", endpoint);
-  }
+  const mediaType = requireSingleLineText(params.mediaType, "mediaType", endpoint);
+  const sizeBytes = requirePositiveSafeInt(params.sizeBytes, "sizeBytes", endpoint);
   if (typeof params.sha256Hex !== "string" || !SHA256_HEX_RE.test(params.sha256Hex)) {
     throw makeInputError("Invalid sha256Hex: must be a 64-character hexadecimal SHA-256 digest.", endpoint);
   }
   const body: JsonRecord = {
     visibility: HOSTED_ARTIFACT_VISIBILITY_SECRET_URL,
     media_type: mediaType,
-    size_bytes: params.sizeBytes,
+    size_bytes: sizeBytes,
     sha256_hex: params.sha256Hex,
     ...(params.label ? { label: params.label } : {}),
     ...(params.filename ? { filename: params.filename } : {}),
@@ -480,23 +446,25 @@ export async function createArtifactUpload(
     maxRetries: 0,
     signal: params.signal,
   });
-  const hostedArtifactId = asString(data.hosted_artifact_id);
-  const signedPutUrl = asString(data.signed_put_url);
-  if (!hostedArtifactId || !signedPutUrl || signedPutUrl.trim().length === 0) {
-    throw makeInvalidResponseError(
-      `Cosmos create-upload response omitted hosted_artifact_id or signed_put_url (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  const requiredHeaders = parseRequiredHeaders(data.required_headers, endpoint);
-  const signedUrlExpiresAt = asString(data.signed_url_expires_at);
-  return {
-    hostedArtifactId,
-    signedPutUrl,
-    requiredHeaders,
-    ...(signedUrlExpiresAt ? { signedUrlExpiresAt } : {}),
-  };
+  return parsePostWriteResponse(() => {
+    const hostedArtifactId = asString(data.hosted_artifact_id);
+    const signedPutUrl = asString(data.signed_put_url);
+    if (!hostedArtifactId || !signedPutUrl || signedPutUrl.trim().length === 0) {
+      throw makeInvalidResponseError(
+        `Cosmos create-upload response omitted hosted_artifact_id or signed_put_url (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    const requiredHeaders = parseRequiredHeaders(data.required_headers, endpoint);
+    const signedUrlExpiresAt = asString(data.signed_url_expires_at);
+    return {
+      hostedArtifactId,
+      signedPutUrl,
+      requiredHeaders,
+      ...(signedUrlExpiresAt ? { signedUrlExpiresAt } : {}),
+    };
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -505,47 +473,52 @@ export async function finalizeHostedArtifact(
   params: FinalizeHostedArtifactParams,
 ): Promise<CosmosHostedArtifact> {
   const endpoint = "/cloud-agents/artifacts/finalize";
+  const hostedArtifactId = requireSingleLineText(params.hostedArtifactId, "hostedArtifactId", endpoint);
   const body: JsonRecord = {
-    hosted_artifact_id: params.hostedArtifactId,
+    hosted_artifact_id: hostedArtifactId,
     ...(params.filename ? { filename: params.filename } : {}),
   };
   const data = await transport.postJson(endpoint, body, {
     maxRetries: 0,
     signal: params.signal,
   });
-  if (!isRecord(data.artifact)) {
-    throw makeInvalidResponseError(
-      `Cosmos finalize response omitted artifact (${endpoint}).`,
-      502,
+  return parsePostWriteResponse(() => {
+    if (!isRecord(data.artifact)) {
+      throw makeInvalidResponseError(
+        `Cosmos finalize response omitted artifact (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    const artifact = data.artifact;
+    const responseArtifactId = requireResponseId(
+      artifact.hosted_artifact_id,
+      hostedArtifactId,
+      "hosted artifact",
       endpoint,
     );
-  }
-  const artifact = data.artifact;
-  const hostedArtifactId = asString(artifact.hosted_artifact_id);
-  if (!hostedArtifactId) {
-    throw makeInvalidResponseError(
-      `Cosmos finalize response omitted artifact.hosted_artifact_id (${endpoint}).`,
-      502,
+    const canonicalUrl = validateHttpsUrl(artifact.canonical_url, {
+      field: "canonical_url",
       endpoint,
-    );
-  }
-  const canonicalUrl = validateCanonicalArtifactUrl(artifact.canonical_url, endpoint);
-  const parsedSize =
-    typeof artifact.size_bytes === "string" && artifact.size_bytes.trim().length > 0
-      ? Number(artifact.size_bytes)
-      : artifact.size_bytes;
-  return {
-    hostedArtifactId,
-    visibility: normalizeHostedArtifactVisibility(artifact.visibility),
-    mediaType: asString(artifact.media_type) ?? "",
-    sizeBytes: asNumber(parsedSize) ?? 0,
-    sha256Hex: asString(artifact.sha256_hex) ?? "",
-    label: asString(artifact.label),
-    ownerUserId: asString(artifact.owner_user_id),
-    canonicalUrl,
-    createdAt: asString(artifact.created_at),
-    expiresAt: asString(artifact.expires_at),
-  };
+      onError: "invalid_response",
+    });
+    const parsedSize =
+      typeof artifact.size_bytes === "string" && artifact.size_bytes.trim().length > 0
+        ? Number(artifact.size_bytes)
+        : artifact.size_bytes;
+    return {
+      hostedArtifactId: responseArtifactId,
+      visibility: normalizeHostedArtifactVisibility(artifact.visibility),
+      mediaType: asString(artifact.media_type) ?? "",
+      sizeBytes: asNumber(parsedSize) ?? 0,
+      sha256Hex: asString(artifact.sha256_hex) ?? "",
+      label: asString(artifact.label),
+      ownerUserId: asString(artifact.owner_user_id),
+      canonicalUrl,
+      createdAt: asString(artifact.created_at),
+      expiresAt: asString(artifact.expires_at),
+    };
+  });
 }
 
 // Non-idempotent internal cleanup mutation: zero automatic retries; never exposed as an LLM tool.
@@ -555,9 +528,10 @@ export async function deleteHostedArtifact(
   signal?: AbortSignal,
 ): Promise<void> {
   const endpoint = "/cloud-agents/artifacts/delete";
-  const body: JsonRecord = idOrCanonicalUrl.startsWith("https://")
-    ? { canonical_url: idOrCanonicalUrl }
-    : { hosted_artifact_id: idOrCanonicalUrl };
+  const target = requireSingleLineText(idOrCanonicalUrl, "hostedArtifactId", endpoint);
+  const body: JsonRecord = target.startsWith("https://")
+    ? { canonical_url: target }
+    : { hosted_artifact_id: target };
   await transport.postJson(endpoint, body, {
     maxRetries: 0,
     signal,
@@ -571,8 +545,8 @@ export async function updateSessionTag(
   params: UpdateSessionTagParams,
 ): Promise<CosmosAgent> {
   const endpoint = "/cloud-agents/agents/update-session-tags";
-  const agentId = requireSingleLine(params.agentId, "agentId", endpoint);
-  const key = requireSingleLine(params.key, "key", endpoint);
+  const agentId = requireSingleLineText(params.agentId, "agentId", endpoint);
+  const key = requireSingleLineText(params.key, "key", endpoint);
   const isDelete = params.delete === true;
   let value: string;
   if (isDelete) {
@@ -584,29 +558,31 @@ export async function updateSessionTag(
     }
     value = "";
   } else {
-    value = requireSingleLine(params.value, "value", endpoint);
+    value = requireSingleLineText(params.value, "value", endpoint);
   }
   const data = await transport.postJson(
     endpoint,
     { agent_id: agentId, key, value, delete: isDelete },
     { maxRetries: 0, signal: params.signal },
   );
-  if (!isRecord(data.agent)) {
-    throw makeInvalidResponseError(
-      `Cosmos update-session-tags response omitted agent; the remote tag update may already have taken effect (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  const agent = parseAgent(data.agent);
-  if (agent.agentId.length === 0 || agent.agentId !== agentId) {
-    throw makeInvalidResponseError(
-      `Cosmos update-session-tags response returned invalid or mismatched agent_id; the remote tag update may already have taken effect (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  return agent;
+  return parsePostWriteResponse(() => {
+    if (!isRecord(data.agent)) {
+      throw makeInvalidResponseError(
+        `Cosmos update-session-tags response omitted agent (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    const agent = parseAgent(data.agent);
+    if (agent.agentId.length === 0 || agent.agentId !== agentId) {
+      throw makeInvalidResponseError(
+        `Cosmos update-session-tags response returned invalid or mismatched agent_id (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    return agent;
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -615,8 +591,8 @@ export async function requestSessionMcpServer(
   params: RequestSessionMcpServerParams,
 ): Promise<{ status: string; requestId: string }> {
   const endpoint = "/cloud-agents/agents/request-mcp-server";
-  const agentId = requireSingleLine(params.agentId, "agentId", endpoint);
-  const mcpConfigId = requireSingleLine(params.mcpConfigId, "mcpConfigId", endpoint);
+  const agentId = requireSingleLineText(params.agentId, "agentId", endpoint);
+  const mcpConfigId = requireSingleLineText(params.mcpConfigId, "mcpConfigId", endpoint);
   const requestId = resolveRequestId(params.requestId, endpoint);
   const res = await transport.postJson(
     endpoint,
@@ -643,8 +619,8 @@ export async function refreshGitCredentials(
       endpoint,
     );
   }
-  const agentId = hasAgentId ? requireSingleLine(params.agentId, "agentId", endpoint) : undefined;
-  const daemonVmId = hasDaemonVmId ? requireSingleLine(params.daemonVmId, "daemonVmId", endpoint) : undefined;
+  const agentId = hasAgentId ? requireSingleLineText(params.agentId, "agentId", endpoint) : undefined;
+  const daemonVmId = hasDaemonVmId ? requireSingleLineText(params.daemonVmId, "daemonVmId", endpoint) : undefined;
   const requestId = resolveRequestId(params.requestId, endpoint);
   let owner: string | undefined;
   if (params.owner !== undefined) {
@@ -692,16 +668,19 @@ export async function createAgentFromExpert(
   transport: CosmosTransport,
   params: CreateAgentFromExpertParams,
 ): Promise<{ agentId: string; agentName: string }> {
+  const endpoint = "/cloud-experts/experts/create-agent";
+  const expertId = requireSingleLineText(params.expertId, "expertId", endpoint);
+  const idempotencyKey = validateIdempotencyKey(params.idempotencyKey, endpoint);
   const body: JsonRecord = {
-    expert_id: params.expertId,
-    idempotency_key: params.idempotencyKey ?? randomUUID(),
+    expert_id: expertId,
+    idempotency_key: idempotencyKey,
     send_initial_messages: false,
   };
   if (params.agentName) body.agent_name = params.agentName;
   if (params.initialMessage) body.initial_message = params.initialMessage;
-  if (params.spaceId) body.space_id = params.spaceId;
+  if (params.spaceId) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
   if (params.routingTarget) body.routing_target = serializeRoutingTarget(params.routingTarget);
-  const data = await transport.postJson("/cloud-experts/experts/create-agent", body, {
+  const data = await transport.postJson(endpoint, body, {
     maxRetries: MAX_READ_RETRIES,
     signal: params.signal,
   });
@@ -711,7 +690,7 @@ export async function createAgentFromExpert(
     throw makeInvalidResponseError(
       "Cosmos create-agent response omitted agent_id.",
       502,
-      "/cloud-experts/experts/create-agent",
+      endpoint,
     );
   }
   return {
@@ -724,19 +703,20 @@ export async function listAgents(
   transport: CosmosTransport,
   params: ListAgentsParams = {},
 ): Promise<CosmosAgentsListResult> {
+  const endpoint = "/cloud-agents/agents/list";
   const body: JsonRecord = {};
-  if (params.limit !== undefined) body.limit = params.limit;
-  if (params.parentAgentId) body.parent_agent_id = params.parentAgentId;
+  if (params.limit !== undefined) body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
+  if (params.parentAgentId) body.parent_agent_id = requireSingleLineText(params.parentAgentId, "parentAgentId", endpoint);
   if (params.includeOlacShared !== undefined) body.include_olac_shared = params.includeOlacShared;
-  if (params.spaceId) body.space_id = params.spaceId;
+  if (params.spaceId) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
   if (params.searchQuery) body.search_query = params.searchQuery;
   if (params.includeArchived !== undefined) body.include_archived = params.includeArchived;
-  if (params.expertId) body.expert_id = params.expertId;
+  if (params.expertId) body.expert_id = requireSingleLineText(params.expertId, "expertId", endpoint);
   if (params.createdAfter) body.created_after = params.createdAfter;
   if (params.createdBefore) body.created_before = params.createdBefore;
   if (params.includeShared !== undefined) body.include_shared = params.includeShared;
   if (params.pageToken) body.page_token = params.pageToken;
-  const data = await transport.postJson("/cloud-agents/agents/list", body, {
+  const data = await transport.postJson(endpoint, body, {
     maxRetries: MAX_READ_RETRIES,
     signal: params.signal,
   });
@@ -753,24 +733,27 @@ export async function getAgent(
   signal?: AbortSignal,
 ): Promise<CosmosAgent> {
   const endpoint = "/cloud-agents/agents/get";
+  const id = requireSingleLineText(agentId, "agentId", endpoint);
   const data = await transport.postJson(
     endpoint,
-    { agent_id: agentId },
+    { agent_id: id },
     { maxRetries: MAX_READ_RETRIES, signal },
   );
-  return parseAgent(requireEntityRecord(data.agent, "agent_id", agentId, "agent", endpoint));
+  return parseAgent(requireEntityRecord(data.agent, "agent_id", id, "agent", endpoint));
 }
 
 export async function getMessages(
   transport: CosmosTransport,
   params: GetMessagesParams,
 ): Promise<CosmosGetMessagesResult> {
+  const endpoint = "/cloud-agents/agents/get-messages";
+  const agentId = requireSingleLineText(params.agentId, "agentId", endpoint);
   const body: JsonRecord = {
-    agent_id: params.agentId,
+    agent_id: agentId,
     include_replay_fidelity: true,
   };
-  if (params.limit !== undefined) body.limit = params.limit;
-  const data = await transport.postJson("/cloud-agents/agents/get-messages", body, {
+  if (params.limit !== undefined) body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
+  const data = await transport.postJson(endpoint, body, {
     maxRetries: MAX_READ_RETRIES,
     signal: params.signal,
   });
@@ -811,9 +794,11 @@ export async function sendMessage(
   transport: CosmosTransport,
   params: SendMessageParams,
 ): Promise<void> {
+  const endpoint = "/cloud-agents/agents/send-message";
+  const agentId = requireSingleLineText(params.agentId, "agentId", endpoint);
   await transport.postJson(
-    "/cloud-agents/agents/send-message",
-    { agent_id: params.agentId, message: params.message },
+    endpoint,
+    { agent_id: agentId, message: params.message },
     { maxRetries: 0, signal: params.signal, allowEmptyBody: true },
   );
 }
@@ -878,16 +863,8 @@ export async function updateSessionConfig(
   params: UpdateSessionConfigParams,
 ): Promise<void> {
   const endpoint = "/cloud-agents/agents/update-session-config";
-  const rawAgentId = typeof params.agentId === "string" ? params.agentId : "";
-  const agentId = rawAgentId.trim();
-  if (agentId.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(rawAgentId)) {
-    throw makeInputError("Invalid agentId: must be non-empty single-line text.", endpoint);
-  }
-  const rawModel = typeof params.model === "string" ? params.model : "";
-  const model = rawModel.trim();
-  if (model.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(rawModel)) {
-    throw makeInputError("Invalid model: must be non-empty single-line text.", endpoint);
-  }
+  const agentId = requireSingleLineText(params.agentId, "agentId", endpoint);
+  const model = requireSingleLineText(params.model, "model", endpoint);
   await transport.postJson(
     endpoint,
     { agent_id: agentId, session_config: { model } },

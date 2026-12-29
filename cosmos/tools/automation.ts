@@ -613,8 +613,8 @@ function buildSkillFileDisclosureFields(files: readonly CosmosSkillFile[]): Appr
   ];
 }
 
-function formatBooleanTransition(current: boolean, next: boolean): string {
-  return `${String(current)} → ${String(next)}`;
+function formatBooleanTransition(current: boolean | undefined, next: boolean): string {
+  return `${current === undefined ? "unknown" : String(current)} → ${String(next)}`;
 }
 
 export function registerCosmosAutomationTools<TSchema = unknown, TObject extends TSchema = TSchema>(
@@ -1227,6 +1227,11 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
             `Event source ${eventSourceId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion ?? "missing"}).`,
           );
         }
+        if (active === undefined && current.active === undefined) {
+          throw new Error(
+            `Event source ${eventSourceId} has unknown active state; specify active: true or active: false explicitly.`,
+          );
+        }
         const configPatch = hasConfigPatch
           ? validateEventSourceConfig(params.configPatch, current.eventSourceType, "configPatch", "patch")
           : undefined;
@@ -1235,7 +1240,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           { label: "Event Source ID", value: current.eventSourceId, exact: true },
           { label: "Event Source Type", value: current.eventSourceType, exact: true },
           { label: "Current Name", value: current.name, exact: true },
-          { label: "Current Active", value: String(current.active) },
+          { label: "Current Active", value: current.active === undefined ? "unknown" : String(current.active) },
           { label: "Expected Resource Version", value: String(expectedResourceVersion) },
           ...(name !== undefined ? [{ label: "New Name", value: name, exact: true }] : []),
           ...(active !== undefined

@@ -18,7 +18,7 @@ import { deleteResidents, getResident } from "../client/residents.ts";
 import { deleteEventSources, getEventSource } from "../client/skills-triggers.ts";
 import {
   appendVfsComment,
-  commitVfsChanges,
+  deleteVfsFile,
   fetchVfsChanges,
   formatVfsScopeLabel,
   resolveVfsTarget,
@@ -190,10 +190,11 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await commitVfsChanges(transport, {
+          const res = await deleteVfsFile(transport, {
             filesystemId: scope.filesystemId,
             spaceId: scope.spaceId,
-            fileChanges: [{ path, deleted: true, baseSeq }],
+            path,
+            baseSeq,
             modifiedBy: "user",
             signal: pollSignal,
           });
@@ -372,7 +373,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       { label: "Event Source ID", value: src.eventSourceId, exact: true },
       { label: "Name", value: src.name, exact: true },
       { label: "Type", value: src.eventSourceType, exact: true },
-      { label: "Active", value: String(src.active) },
+      { label: "Active", value: String(src.active ?? "unknown") },
       { label: "Slug", value: src.slug ?? "(none)", exact: true },
     ];
     return {
@@ -690,13 +691,19 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
         try {
           const res = await deleteSpace(transport, spaceId, pollSignal);
           const spaceFilterReset = resetSpaceFilterIfActive(spaceFilterState, freshSettings, spaceId);
+          const outcomeFields =
+            res.outcome === "deleted"
+              ? { deleted: true }
+              : res.outcome === "absent"
+                ? { deleted: false, alreadyAbsent: true }
+                : { note: "Server did not return a boolean success field; deletion outcome is unconfirmed." };
           return makeJsonResult({
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
             resourceType: "space",
             id: cleanId(spaceId) ?? spaceId,
-            deleted: res.success,
-            ...(res.success ? {} : { alreadyAbsent: true }),
+            outcome: res.outcome,
+            ...outcomeFields,
             ...(spaceFilterReset ? { spaceFilterReset: true } : {}),
           });
         } catch (err) {

@@ -1,15 +1,17 @@
 // Transport-backed cloud resident operations for Augment Cosmos (acyclic leaf over client-core/types).
 
 import {
+  CosmosApiError,
   MAX_READ_RETRIES,
   asString,
   asStringArray,
   cloneJsonValue,
+  fetchResourceVersion,
+  fetchResourceVersions,
   isOptionalUnavailable,
   makeConflictError,
   makeInputError,
   makeInvalidResponseError,
-  makeNotFoundError,
   normalizeScope,
   parseAgent,
   parseProtoInt64,
@@ -389,12 +391,13 @@ export async function listResidents(
   transport: CosmosTransport,
   params: ListResidentsParams = {},
 ): Promise<CosmosListResidentsResult> {
+  const endpoint = "/cloud-residents/residents/list";
   const body: JsonRecord = {};
-  if (params.scope) body.scope = COSMOS_SCOPE_WIRE_BY_FILTER[params.scope];
-  if (params.spaceId) body.space_id = params.spaceId;
+  if (params.scope !== undefined) body.scope = requireScopeWire(params.scope, endpoint);
+  if (params.spaceId !== undefined) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
   if (params.includeDeleted !== undefined) body.include_deleted = params.includeDeleted;
   try {
-    const data = await transport.postJson("/cloud-residents/residents/list", body, {
+    const data = await transport.postJson(endpoint, body, {
       maxRetries: MAX_READ_RETRIES,
       signal: params.signal,
     });
@@ -411,12 +414,13 @@ export async function getResident(
   signal?: AbortSignal,
 ): Promise<CosmosResident> {
   const endpoint = "/cloud-residents/residents/get";
+  const validId = requireSingleLineText(residentId, "residentId", endpoint);
   const data = await transport.postJson(
     endpoint,
-    { resident_id: residentId },
+    { resident_id: validId },
     { maxRetries: MAX_READ_RETRIES, signal },
   );
-  return parseResident(requireEntityRecord(data.resident, "resident_id", residentId, "resident", endpoint));
+  return parseResident(requireEntityRecord(data.resident, "resident_id", validId, "resident", endpoint));
 }
 
 export async function listResidentSessions(
@@ -424,15 +428,20 @@ export async function listResidentSessions(
   residentId: string,
   signal?: AbortSignal,
 ): Promise<CosmosListResidentSessionsResult> {
+  const endpoint = "/cloud-residents/residents/sessions/list";
+  const validId = requireSingleLineText(residentId, "residentId", endpoint);
   try {
     const data = await transport.postJson(
-      "/cloud-residents/residents/sessions/list",
-      { resident_id: residentId },
+      endpoint,
+      { resident_id: validId },
       { maxRetries: MAX_READ_RETRIES, signal },
     );
     return { sessions: Array.isArray(data.sessions) ? data.sessions.map(parseResidentSession) : [] };
   } catch (err) {
-    if (isOptionalUnavailable(err)) return { sessions: [], unavailable: true };
+    // Only 501/403 denote an unavailable feature; let 404 propagate for mistyped resident IDs.
+    if (err instanceof CosmosApiError && (err.status === 501 || err.status === 403)) {
+      return { sessions: [], unavailable: true };
+    }
     throw err;
   }
 }
@@ -443,10 +452,11 @@ export async function startResident(
   params: StartResidentParams,
 ): Promise<CosmosStartResidentResult> {
   const endpoint = "/cloud-residents/residents/start";
-  const body: JsonRecord = { resident_id: params.residentId };
+  const validId = requireSingleLineText(params.residentId, "residentId", endpoint);
+  const body: JsonRecord = { resident_id: validId };
   if (params.initialMessage) body.initial_message = params.initialMessage;
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  const resident = parseMutationResident(data, params.residentId, "start-resident", endpoint);
+  const resident = parseMutationResident(data, validId, "start-resident", endpoint);
   return {
     resident,
     agent: isRecord(data.agent) ? parseAgent(data.agent) : undefined,
@@ -460,8 +470,9 @@ export async function stopResident(
   signal?: AbortSignal,
 ): Promise<CosmosStopResidentResult> {
   const endpoint = "/cloud-residents/residents/stop";
-  const data = await transport.postJson(endpoint, { resident_id: residentId }, { maxRetries: 0, signal });
-  const resident = parseMutationResident(data, residentId, "stop-resident", endpoint);
+  const validId = requireSingleLineText(residentId, "residentId", endpoint);
+  const data = await transport.postJson(endpoint, { resident_id: validId }, { maxRetries: 0, signal });
+  const resident = parseMutationResident(data, validId, "stop-resident", endpoint);
   return { resident };
 }
 
@@ -490,6 +501,53 @@ export async function createResident(
     );
   }
   return resident;
+}
+
+function buildUpdatedResidentConfig(
+  rawConfig: JsonRecord,
+  params: CosmosUpdateResidentParams,
+  endpoint: string,
+): JsonRecord {
+  const config = cloneJsonValue(rawConfig) as JsonRecord;
+  if (params.name !== undefined) {
+    config.name = validateSingleLineName(params.name, "name", endpoint);
+  }
+  if (params.description !== undefined) {
+    config.description = params.description;
+  }
+  if (params.initialMessage !== undefined) {
+    config.initial_message = params.initialMessage;
+  }
+  if (params.expertId !== undefined) {
+    config.expert_id = requireSingleLineText(params.expertId, "expertId", endpoint);
+  }
+  if (params.runAsUserId === null) {
+    delete config.run_as_user_id;
+  } else if (params.runAsUserId !== undefined) {
+    config.run_as_user_id = validateSingleLineText(params.runAsUserId, "runAsUserId", endpoint);
+  }
+  if (params.icon === null) {
+    delete config.icon;
+  } else if (params.icon !== undefined) {
+    config.icon = validateSingleLineText(params.icon, "icon", endpoint);
+  }
+  if (params.overrides === null) {
+    delete config.overrides;
+  } else if (params.overrides !== undefined) {
+    config.overrides = mergeResidentOverrides(rawConfig.overrides, params.overrides, endpoint);
+  }
+  if (params.presence === null) {
+    delete config.presence;
+  } else if (params.presence !== undefined) {
+    config.presence = mergeResidentPresence(rawConfig.presence, params.presence, endpoint);
+  }
+  if (params.tags !== undefined) {
+    config.tags = validateTagRecord(params.tags, "tags", endpoint);
+    config.has_tags = true;
+  } else if (isRecord(rawConfig.tags) && Object.keys(rawConfig.tags).length > 0) {
+    config.has_tags = true;
+  }
+  return config;
 }
 
 // Non-idempotent mutation: zero automatic retries; raw read-modify-write preserves unknown config fields intact.
@@ -537,48 +595,7 @@ export async function updateResident(
       getEndpoint,
     );
   }
-  const rawConfig = rawResident.config;
-  const config = cloneJsonValue(rawConfig) as JsonRecord;
-
-  if (params.name !== undefined) {
-    config.name = validateSingleLineName(params.name, "name", updateEndpoint);
-  }
-  if (params.description !== undefined) {
-    config.description = params.description;
-  }
-  if (params.initialMessage !== undefined) {
-    config.initial_message = params.initialMessage;
-  }
-  if (params.expertId !== undefined) {
-    config.expert_id = requireSingleLineText(params.expertId, "expertId", updateEndpoint);
-  }
-  if (params.runAsUserId === null) {
-    delete config.run_as_user_id;
-  } else if (params.runAsUserId !== undefined) {
-    config.run_as_user_id = validateSingleLineText(params.runAsUserId, "runAsUserId", updateEndpoint);
-  }
-  if (params.icon === null) {
-    delete config.icon;
-  } else if (params.icon !== undefined) {
-    config.icon = validateSingleLineText(params.icon, "icon", updateEndpoint);
-  }
-  if (params.overrides === null) {
-    delete config.overrides;
-  } else if (params.overrides !== undefined) {
-    config.overrides = mergeResidentOverrides(rawConfig.overrides, params.overrides, updateEndpoint);
-  }
-  if (params.presence === null) {
-    delete config.presence;
-  } else if (params.presence !== undefined) {
-    config.presence = mergeResidentPresence(rawConfig.presence, params.presence, updateEndpoint);
-  }
-  if (params.tags !== undefined) {
-    config.tags = validateTagRecord(params.tags, "tags", updateEndpoint);
-    config.has_tags = true;
-  } else if (isRecord(rawConfig.tags) && Object.keys(rawConfig.tags).length > 0) {
-    config.has_tags = true;
-  }
-
+  const config = buildUpdatedResidentConfig(rawResident.config, params, updateEndpoint);
   const data = await transport.postJson(
     updateEndpoint,
     {
@@ -625,51 +642,33 @@ export async function restoreResident(
   return parseMutationResident(data, validatedId, "restore-resident", endpoint);
 }
 
-export async function listResidentVersions(
+export function listResidentVersions(
   transport: CosmosTransport,
   params: ListResidentVersionsParams,
 ): Promise<{ versions: CosmosResidentVersion[] }> {
-  const endpoint = "/cloud-residents/residents/versions/list";
-  const residentId = requireSingleLineText(params.residentId, "residentId", endpoint);
-  const body: JsonRecord = {
-    resident_id: residentId,
-    ...(params.limit !== undefined
-      ? { limit: requirePositiveSafeInt(params.limit, "limit", endpoint) }
-      : {}),
-  };
-  const data = await transport.postJson(endpoint, body, {
-    maxRetries: MAX_READ_RETRIES,
+  return fetchResourceVersions(transport, {
+    endpoint: "/cloud-residents/residents/versions/list",
+    idField: "resident_id",
+    idParam: "residentId",
+    id: params.residentId,
+    limit: params.limit,
     signal: params.signal,
+    parseVersion: parseResidentVersion,
   });
-  return {
-    versions: Array.isArray(data.versions)
-      ? data.versions.map((item) => parseResidentVersion(item, endpoint))
-      : [],
-  };
 }
 
-export async function getResidentVersion(
+export function getResidentVersion(
   transport: CosmosTransport,
   params: GetResidentVersionParams,
 ): Promise<CosmosResidentVersion> {
-  const endpoint = "/cloud-residents/residents/versions/get";
-  const residentId = requireSingleLineText(params.residentId, "residentId", endpoint);
-  const resourceVersion = requireNonNegativeSafeInt(params.resourceVersion, "resourceVersion", endpoint);
-  const data = await transport.postJson(
-    endpoint,
-    { resident_id: residentId, resource_version: resourceVersion },
-    { maxRetries: MAX_READ_RETRIES, signal: params.signal },
-  );
-  if (data.version === undefined || data.version === null) {
-    throw makeNotFoundError("resident version", `${residentId}@${resourceVersion}`, endpoint);
-  }
-  const version = parseResidentVersion(data.version, endpoint);
-  if (version.resourceVersion !== resourceVersion) {
-    throw makeInvalidResponseError(
-      `Cosmos resident version response returned mismatched resource_version (expected ${resourceVersion}, actual ${version.resourceVersion}).`,
-      502,
-      endpoint,
-    );
-  }
-  return version;
+  return fetchResourceVersion(transport, {
+    endpoint: "/cloud-residents/residents/versions/get",
+    kind: "resident",
+    idField: "resident_id",
+    idParam: "residentId",
+    id: params.residentId,
+    resourceVersion: params.resourceVersion,
+    signal: params.signal,
+    parseVersion: parseResidentVersion,
+  });
 }

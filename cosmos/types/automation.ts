@@ -65,7 +65,6 @@ export interface DeleteWorkflowsParams {
 }
 
 export interface DeleteWorkflowsResult {
-  success: boolean;
   deletedWorkflowIds: string[];
   failedWorkflowIds: string[];
   notFoundWorkflowIds: string[];
@@ -237,7 +236,6 @@ export interface DeleteWebhooksParams {
 }
 
 export interface DeleteWebhooksResult {
-  success: boolean;
   deletedWebhookIds: string[];
   failedWebhookIds: string[];
 }

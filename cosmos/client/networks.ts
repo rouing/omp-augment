@@ -1,7 +1,6 @@
 // Transport-backed Private Networks operations (/cloud-networks/*) for Augment Cosmos.
 // Acyclic leaf over client-core/types; NEVER echoes remote values, tokens, PEMs, or JWKS in errors.
 
-import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import {
   MAX_READ_RETRIES,
@@ -14,6 +13,7 @@ import {
   canonicalizeSecurityKey,
   isPlainObject,
   isRedactedOutputKey,
+  isValidHttpsUrl,
   makeInvalidResponseError,
   makeValidationError,
   parseProtoInt64,
@@ -22,6 +22,7 @@ import {
   requireResponseId,
   requireSingleLineText,
   validateDisplayName,
+  validateIdempotencyKey,
   CosmosApiError,
   type CosmosTransport,
   type JsonRecord,
@@ -29,7 +30,6 @@ import {
 import {
   COSMOS_NETWORK_PRINCIPAL_TYPES,
   COSMOS_NETWORK_REQUEST_TIMEOUT_MS,
-  IDEMPOTENCY_KEY_RE,
   MAX_NETWORK_JWKS_BYTES,
   MAX_NETWORK_PEM_BYTES,
   MAX_NETWORK_PRINCIPALS,
@@ -84,7 +84,7 @@ const KNOWN_POLICY_KEYS = [
   "connector_binary",
 ] as const;
 
-const RECOGNIZED_ACK_OBJECT_KEYS = ["tunnel", "rule", "ca", "route", "token"] as const;
+const RECOGNIZED_ACK_OBJECT_KEYS = ["tunnel", "rule", "ca", "route"] as const;
 const RECOGNIZED_ACK_STRING_KEYS = ["status", "message"] as const;
 
 const PRINCIPAL_TYPE_SET: ReadonlySet<string> = new Set(COSMOS_NETWORK_PRINCIPAL_TYPES);
@@ -93,21 +93,6 @@ export function isNetworkRedactedKey(key: string): boolean {
   const canonical = canonicalizeSecurityKey(key);
   if (canonical === "tokenid") return false;
   return canonical === "setupurl" || isRedactedOutputKey(key);
-}
-
-function isValidHttpsUrl(raw: string): boolean {
-  if (raw.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(raw) || /\s/.test(raw)) return false;
-  try {
-    const parsed = new URL(raw);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.hostname.length > 0 &&
-      parsed.username === "" &&
-      parsed.password === ""
-    );
-  } catch {
-    return false;
-  }
 }
 
 function hasPrototypeKeyRecursive(root: unknown): boolean {
@@ -167,19 +152,6 @@ function postNetworkAckMutation(
   });
 }
 
-// --- Exported Strict Validators (reused by tools/env-net.ts and ui/env-net.ts) ---
-
-export function validateNetworkIdempotencyKey(key: unknown, endpoint: string): string {
-  if (key === undefined) return randomUUID();
-  if (typeof key !== "string" || !IDEMPOTENCY_KEY_RE.test(key)) {
-    throw makeValidationError(
-      "Invalid idempotencyKey: must be 1..128 printable ASCII characters without whitespace.",
-      endpoint,
-    );
-  }
-  return key;
-}
-
 export function validateNetworkPrincipal(raw: unknown, endpoint: string): CosmosNetworkPrincipal {
   if (!isRecord(raw)) {
     throw makeValidationError("Invalid principal: expected an object.", endpoint);
@@ -230,8 +202,8 @@ export function validateSourceCidr(cidr: unknown, endpoint: string): string {
     if (prefix === 0) {
       throw makeValidationError("Invalid source CIDR: /0 is not allowed.", endpoint);
     }
-    if (prefix < 1 || prefix > 32) {
-      throw makeValidationError("Invalid source CIDR: IPv4 prefix length must be between 1 and 32.", endpoint);
+    if (prefix < 8 || prefix > 32) {
+      throw makeValidationError("Invalid source CIDR: IPv4 prefix length must be between 8 and 32.", endpoint);
     }
     return trimmed;
   }
@@ -246,16 +218,12 @@ export function validateSourceCidr(cidr: unknown, endpoint: string): string {
     if (prefix === 0) {
       throw makeValidationError("Invalid source CIDR: /0 is not allowed.", endpoint);
     }
-    if (prefix < 1 || prefix > 128) {
-      throw makeValidationError("Invalid source CIDR: IPv6 prefix length must be between 1 and 128.", endpoint);
+    if (prefix < 16 || prefix > 128) {
+      throw makeValidationError("Invalid source CIDR: IPv6 prefix length must be between 16 and 128.", endpoint);
     }
     return trimmed;
   }
   throw makeValidationError("Invalid source CIDR: expected a valid IPv4 or IPv6 CIDR.", endpoint);
-}
-
-export function validateExpectedPositiveInt(value: unknown, field: string, endpoint: string): number {
-  return requirePositiveSafeInt(value, field, endpoint);
 }
 
 export function validateCertificatePem(pem: unknown, endpoint: string): string {
@@ -329,8 +297,6 @@ export function validateOidcIssuerUrl(issuer: unknown, endpoint: string): string
   }
   return trimmed;
 }
-
-// --- Internal Wire Parsers (strictly allowlisted, never expose secrets/setupUrl on network) ---
 
 function parseNetworkHealth(raw: unknown): CosmosPrivateNetworkHealth | undefined {
   if (!isRecord(raw)) return undefined;
@@ -459,13 +425,15 @@ function parseNetworkReplica(raw: unknown): CosmosPrivateNetworkReplica | undefi
 function parseActivityItem(raw: unknown): CosmosPrivateNetworkActivityItem | undefined {
   if (!isRecord(raw)) return undefined;
   const rawSummary = asString(raw.summary) ?? asString(raw.message);
-  const summary =
+  const redactedSummary =
     rawSummary !== undefined
-      ? (redactCosmosSecretObject(rawSummary, MAX_REDACT_DEPTH, isNetworkRedactedKey) as string)
+      ? redactCosmosSecretObject(rawSummary, MAX_REDACT_DEPTH, isNetworkRedactedKey)
       : undefined;
-  const details = isPlainObject(raw.details)
-    ? (redactCosmosSecretObject(raw.details, MAX_REDACT_DEPTH, isNetworkRedactedKey) as JsonRecord)
+  const summary = typeof redactedSummary === "string" ? redactedSummary : undefined;
+  const redactedDetails = isPlainObject(raw.details)
+    ? redactCosmosSecretObject(raw.details, MAX_REDACT_DEPTH, isNetworkRedactedKey)
     : undefined;
+  const details = isRecord(redactedDetails) ? redactedDetails : undefined;
   return {
     id: asString(raw.id) ?? asString(raw.event_id),
     eventType: asString(raw.event_type) ?? asString(raw.type),
@@ -524,13 +492,20 @@ function parseUnverifiedNetworkMutationAck(raw: unknown, endpoint: string): Cosm
   for (const key of RECOGNIZED_ACK_STRING_KEYS) {
     if (typeof raw[key] === "string") summary[key] = raw[key];
   }
-  if (Object.keys(summary).length === 0) {
+  const tokenMeta = isPlainObject(raw.token) ? parseInstallTokenMeta(raw.token) : undefined;
+  if (Object.keys(summary).length === 0 && tokenMeta === undefined) {
     return { recognized: false, message: "succeeded, response shape unrecognized" };
+  }
+  const redactedSummary = redactCosmosSecretObject(summary, MAX_REDACT_DEPTH, isNetworkRedactedKey);
+  const data: JsonRecord = isRecord(redactedSummary) ? { ...redactedSummary } : {};
+  if (tokenMeta !== undefined) {
+    // Allowlist-parsed via parseInstallTokenMeta after top-level redaction so the "token" key does not blank tokenId/status.
+    data.token = redactCosmosSecretObject(tokenMeta, MAX_REDACT_DEPTH, isNetworkRedactedKey);
   }
   return {
     recognized: true,
     message: "succeeded",
-    data: redactCosmosSecretObject(summary, MAX_REDACT_DEPTH, isNetworkRedactedKey) as JsonRecord,
+    data,
   };
 }
 
@@ -556,8 +531,6 @@ async function postCertFingerprintAction(
   );
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
-
-// --- 7 Read Routes ---
 
 export async function listPrivateNetworks(
   transport: CosmosTransport,
@@ -754,15 +727,13 @@ export async function listPrivateNetworkRoutes(
   return { routes };
 }
 
-// --- 13 Standard / Admin Mutation Routes ---
-
 export async function createPrivateNetwork(
   transport: CosmosTransport,
   params: CreatePrivateNetworkParams,
 ): Promise<CreatePrivateNetworkResult> {
   const endpoint = "/cloud-networks/networks/create";
   const name = validateDisplayName(params.name, "name", endpoint);
-  const idempotencyKey = validateNetworkIdempotencyKey(params.idempotencyKey, endpoint);
+  const idempotencyKey = validateIdempotencyKey(params.idempotencyKey, endpoint);
   const body: JsonRecord = { idempotency_key: idempotencyKey, name };
   if (params.autoApproveCa !== undefined) {
     if (typeof params.autoApproveCa !== "boolean") {
@@ -782,7 +753,7 @@ export async function updatePrivateNetwork(
 ): Promise<{ network: CosmosPrivateNetwork }> {
   const endpoint = "/cloud-networks/networks/update";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const expectedVersion = validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint);
+  const expectedVersion = requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint);
   if (params.name === undefined && params.autoApproveCa === undefined) {
     throw makeValidationError("Invalid update: at least one of name or autoApproveCa must be provided.", endpoint);
   }
@@ -821,7 +792,7 @@ export async function setPrivateNetworkSourceCidrs(
 ): Promise<{ network: CosmosPrivateNetwork }> {
   const endpoint = "/cloud-networks/networks/set-source-cidrs";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const expectedVersion = validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint);
+  const expectedVersion = requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint);
   if (!Array.isArray(params.sourceCidrs)) {
     throw makeValidationError("Invalid sourceCidrs: expected an array.", endpoint);
   }
@@ -899,7 +870,7 @@ export async function createPrivateNetworkFederationRule(
 ): Promise<CreatePrivateNetworkFederationRuleResult> {
   const endpoint = "/cloud-networks/federation-rules/create";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const idempotencyKey = validateNetworkIdempotencyKey(params.idempotencyKey, endpoint);
+  const idempotencyKey = validateIdempotencyKey(params.idempotencyKey, endpoint);
   const issuer = validateOidcIssuerUrl(params.issuer, endpoint);
   const subject = requireSingleLineText(params.subject, "subject", endpoint);
   const body: JsonRecord = {
@@ -942,7 +913,7 @@ export async function grantPrivateNetworkRoute(
   if (typeof params.granted !== "boolean") {
     throw makeValidationError("Invalid granted: expected a boolean.", endpoint);
   }
-  const expectedRouteGeneration = validateExpectedPositiveInt(
+  const expectedRouteGeneration = requirePositiveSafeInt(
     params.expectedRouteGeneration,
     "expectedRouteGeneration",
     endpoint,
@@ -968,7 +939,7 @@ export async function setPrivateNetworkDefaultGrants(
 ): Promise<CosmosPrivateNetworkMutationAck> {
   const endpoint = "/cloud-networks/routes/default-grant";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const expectedVersion = validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint);
+  const expectedVersion = requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint);
   if (!Array.isArray(params.principals)) {
     throw makeValidationError("Invalid principals: expected an array.", endpoint);
   }
@@ -986,8 +957,6 @@ export async function setPrivateNetworkDefaultGrants(
   );
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
-
-// --- 1 TUI-Only Secret-Minting Route ---
 
 export async function createPrivateNetworkInstallToken(
   transport: CosmosTransport,

@@ -734,7 +734,7 @@ export function summarizeEventSource(src: CosmosEventSource, budget: number) {
     name: name.text,
     ...(name.truncated ? { nameTruncated: true } : {}),
     eventSourceType: src.eventSourceType,
-    active: src.active,
+    active: src.active ?? "unknown",
     ...(src.resourceVersion !== undefined ? { resourceVersion: src.resourceVersion } : {}),
     ...(slug !== undefined ? { slug } : {}),
     config: formatUntrustedTriggerConfig(src.config, budget),

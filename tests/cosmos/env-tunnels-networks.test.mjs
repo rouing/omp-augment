@@ -59,6 +59,7 @@ import {
   updatePrivateNetwork,
   validateCertificatePem,
   validateJwksJson,
+  validateSourceCidr,
 } from "../../cosmos/client/networks.ts";
 import {
   MAX_APPROVAL_PAYLOAD_CHARS,
@@ -805,11 +806,11 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   const seq = ["pending", "running", "succeeded"];
   let idx = 0;
   const seen = [];
-  const toWireOp = (state) => {
+  const toWireOp = (state, operationId = "op-poll-01") => {
     const op = makeOp(state);
     return {
       operation: {
-        operation_id: op.operationId,
+        operation_id: operationId,
         environment_id: "img-synth-01",
         operation_type: 2,
         state: op.state === "pending" ? 1 : op.state === "running" ? 2 : op.state === "succeeded" ? 4 : op.state === "failed" ? 5 : op.state === "canceled" ? 6 : 99,
@@ -820,7 +821,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   };
   const ok = await pollEnvironmentOperation({
     transport: makeFakeTransport({
-      "/cloud-environments/operations/get": () => toWireOp(seq[Math.min(idx++, seq.length - 1)]),
+      "/cloud-environments/operations/get": (body) => toWireOp(seq[Math.min(idx++, seq.length - 1)], body?.operation_id),
     }).transport,
     operationId: "op-poll-01",
     pollIntervalMs: 1,
@@ -833,7 +834,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   // failed & canceled
   assert.equal(
     (await pollEnvironmentOperation({
-      transport: makeFakeTransport({ "/cloud-environments/operations/get": () => toWireOp("failed") }).transport,
+      transport: makeFakeTransport({ "/cloud-environments/operations/get": (body) => toWireOp("failed", body?.operation_id) }).transport,
       operationId: "op-f",
       pollIntervalMs: 1,
       timeoutMs: 200,
@@ -842,7 +843,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   );
   assert.equal(
     (await pollEnvironmentOperation({
-      transport: makeFakeTransport({ "/cloud-environments/operations/get": () => toWireOp("canceled") }).transport,
+      transport: makeFakeTransport({ "/cloud-environments/operations/get": (body) => toWireOp("canceled", body?.operation_id) }).transport,
       operationId: "op-c",
       pollIntervalMs: 1,
       timeoutMs: 200,
@@ -854,7 +855,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   let unknownCalls = 0;
   const unk = await pollEnvironmentOperation({
     transport: makeFakeTransport({
-      "/cloud-environments/operations/get": () => { unknownCalls++; return toWireOp("unknown"); },
+      "/cloud-environments/operations/get": (body) => { unknownCalls++; return toWireOp("unknown", body?.operation_id); },
     }).transport,
     operationId: "op-u",
     pollIntervalMs: 1,
@@ -869,9 +870,9 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   const ac = new AbortController();
   const ab = await pollEnvironmentOperation({
     transport: makeFakeTransport({
-      "/cloud-environments/operations/get": () => {
+      "/cloud-environments/operations/get": (body) => {
         ac.abort();
-        return toWireOp("running");
+        return toWireOp("running", body?.operation_id);
       },
     }).transport,
     operationId: "op-a",
@@ -883,7 +884,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
 
   // Timeout
   const to = await pollEnvironmentOperation({
-    transport: makeFakeTransport({ "/cloud-environments/operations/get": () => toWireOp("running") }).transport,
+    transport: makeFakeTransport({ "/cloud-environments/operations/get": (body) => toWireOp("running", body?.operation_id) }).transport,
     operationId: "op-t",
     pollIntervalMs: 20,
     timeoutMs: 35,
@@ -3628,5 +3629,321 @@ test("Wave 3 transport: Retry-After, stream disposal & credential immutability",
         err.retryable === false,
     );
     assert.equal(attempts, 1);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Wave 4 Regressions (S2-9, S2-12, S2-17, S2-19, S2-20, S2-Ctx-2)
+// ---------------------------------------------------------------------------
+
+test("S2-9: env and tunnel endpoints reject response ID mismatches with 502 INVALID_RESPONSE", async () => {
+  const isInvalid502 = (err) =>
+    err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE";
+  const isInvalid502WithPostWriteHint = (err) =>
+    isInvalid502(err) && err.message.includes("may already have taken effect");
+
+  const { transport } = makeFakeTransport({
+    "/cloud-environments/base-images/update": () => ({
+      environment: makeWireBaseImage({ image_id: "img-wrong-99" }),
+    }),
+    "/cloud-environments/base-images/restore": () => ({
+      environment: makeWireBaseImage({ image_id: "img-wrong-99" }),
+    }),
+    "/cloud-environments/base-images/versions/get": (body) => ({
+      version:
+        body?.resource_version === 99
+          ? { image_id: "img-synth-01", resource_version: 1 }
+          : { image_id: "img-wrong-99", resource_version: body?.resource_version },
+    }),
+    "/cloud-environments/pools/update": () => ({
+      pool: { id: "pool-wrong-99", display_name: "Wrong Pool", visibility: 1 },
+    }),
+    "/cloud-environments/operations/get": () => ({
+      operation: makeWireOperation({ operation_id: "op-wrong-99" }),
+    }),
+    "/cloud-environments/operations/cancel": () => ({
+      operation: makeWireOperation({ operation_id: "op-wrong-99", state: 3 }),
+    }),
+    "/cloud-tunnels/tunnels/close": () => ({
+      tunnel: makeWireTunnel({ tunnel_id: "tun-wrong-99", status: "closed" }),
+    }),
+    "/cloud-environments/environments/get": (body) => {
+      if (body?.ref?.daemon_vm_id === "vm-omit") {
+        return { summary: { id: "vm-omit", kind: "daemon_vm", display_name: "VM" } };
+      }
+      return {
+        summary: { id: "vm-synth-01", kind: "daemon_vm", display_name: "VM" },
+        daemon: { vm_id: "vm-wrong-99", name: "wrong" },
+      };
+    },
+  });
+
+  await assert.rejects(
+    () => updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, displayName: "New" }),
+    isInvalid502WithPostWriteHint,
+  );
+  await assert.rejects(() => restoreBaseImage(transport, "img-synth-01"), isInvalid502WithPostWriteHint);
+  await assert.rejects(
+    () => getBaseImageVersion(transport, { imageId: "img-synth-01", resourceVersion: 3 }),
+    isInvalid502,
+  );
+  await assert.rejects(
+    () => getBaseImageVersion(transport, { imageId: "img-synth-01", resourceVersion: 99 }),
+    isInvalid502,
+  );
+  await assert.rejects(
+    () => updatePool(transport, { poolId: "pool-synth-01", expectedResourceVersion: 1, displayName: "New Pool" }),
+    isInvalid502WithPostWriteHint,
+  );
+  await assert.rejects(() => getEnvironmentOperation(transport, "op-synth-01"), isInvalid502);
+  await assert.rejects(() => cancelEnvironmentOperation(transport, "op-synth-01"), isInvalid502WithPostWriteHint);
+  await assert.rejects(() => closeTunnel(transport, { tunnelId: "tun-synth-01" }), isInvalid502WithPostWriteHint);
+  await assert.rejects(() => getEnvironment(transport, { daemonVmId: "vm-omit" }), isInvalid502);
+  await assert.rejects(() => getEnvironment(transport, { daemonVmId: "vm-synth-01" }), isInvalid502);
+});
+
+test("A-16: getBaseImageVersion accepts omitted image_id and differing row id while rejecting mismatched image_id", async () => {
+  const { transport: omitTransport } = makeFakeTransport({
+    "/cloud-environments/base-images/versions/get": () => ({
+      version: { resource_version: 7, modified_by: "user-synth", change_type: "UPDATE" },
+    }),
+  });
+  const omitted = await getBaseImageVersion(omitTransport, { imageId: "img-synth-01", resourceVersion: 7 });
+  assert.equal(omitted.resourceVersion, 7);
+
+  const { transport: rowIdTransport } = makeFakeTransport({
+    "/cloud-environments/base-images/versions/get": () => ({
+      version: { id: "ver-row-99", resource_version: 7, modified_by: "user-synth", change_type: "UPDATE" },
+    }),
+  });
+  const withRowId = await getBaseImageVersion(rowIdTransport, { imageId: "img-synth-01", resourceVersion: 7 });
+  assert.equal(withRowId.resourceVersion, 7);
+
+  const { transport: mismatchTransport } = makeFakeTransport({
+    "/cloud-environments/base-images/versions/get": () => ({
+      version: { image_id: "img-wrong-99", resource_version: 7 },
+    }),
+  });
+  await assert.rejects(
+    () => getBaseImageVersion(mismatchTransport, { imageId: "img-synth-01", resourceVersion: 7 }),
+    (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+  );
+});
+
+test("S2-17: validateSourceCidr enforces IPv4 /8../32 and IPv6 /16../128 bounds and rejects /0", () => {
+  const endpoint = "/cloud-networks/networks/set-source-cidrs";
+  assert.equal(validateSourceCidr("10.0.0.0/8", endpoint), "10.0.0.0/8");
+  assert.equal(validateSourceCidr("192.0.2.1/32", endpoint), "192.0.2.1/32");
+  assert.equal(validateSourceCidr("2001:db8::/16", endpoint), "2001:db8::/16");
+  assert.equal(validateSourceCidr("2001:db8::1/128", endpoint), "2001:db8::1/128");
+
+  for (const bad of ["0.0.0.0/0", "10.0.0.0/7", "::/0", "2001:db8::/15"]) {
+    assert.throws(
+      () => validateSourceCidr(bad, endpoint),
+      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
+      `Expected CIDR ${bad} to be rejected`,
+    );
+  }
+});
+
+test("S2-12: network mutation ack preserves allowlisted token metadata while stripping raw secrets and unknown fields", async () => {
+  const rawTokenCanary = ["raw", "tok", "secret", "s212"].join("_");
+  const { transport } = makeFakeTransport({
+    "/cloud-networks/install-tokens/revoke": () => ({
+      success: true,
+      token: {
+        token_id: "tok-s212-01",
+        status: "REVOKED",
+        raw_token: rawTokenCanary,
+        secret: rawTokenCanary,
+        token: rawTokenCanary,
+        extra_unknown: rawTokenCanary,
+      },
+    }),
+  });
+
+  const ack = await revokePrivateNetworkInstallToken(transport, {
+    tunnelId: "net-synth-01",
+    tokenId: "tok-s212-01",
+  });
+  assert.equal(ack.recognized, true);
+  assert.equal(ack.data?.token?.tokenId, "tok-s212-01");
+  assert.equal(ack.data?.token?.status, "REVOKED");
+  const serialized = JSON.stringify(ack);
+  assert.equal(serialized.includes(rawTokenCanary), false);
+  assert.equal("raw_token" in ack.data.token, false);
+  assert.equal("secret" in ack.data.token, false);
+  assert.equal("token" in ack.data.token, false);
+  assert.equal("extra_unknown" in ack.data.token, false);
+});
+
+test("S2-Ctx-2: listBaseImageBuilds truncation across cap, invalid items, server flags, tool, and TUI view", async () => {
+  const makeBuild = (i) => ({
+    image_id: "img-synth-01",
+    version: String(i + 1),
+    status: "READY",
+    created_at: "2026-12-01T00:00:00Z",
+  });
+
+  // 1. 200 valid builds + 1 invalid build -> truncated is undefined
+  {
+    const builds = [...Array.from({ length: 200 }, (_, i) => makeBuild(i)), null];
+    const { transport } = makeFakeTransport({
+      "/cloud-environments/base-images/builds/list": () => ({ builds }),
+    });
+    const res = await listBaseImageBuilds(transport, { imageId: "img-synth-01" });
+    assert.equal(res.builds.length, 200);
+    assert.equal(res.truncated, undefined);
+  }
+
+  // 2. 201 valid builds -> truncated: true, builds.length === 200
+  {
+    const builds = Array.from({ length: 201 }, (_, i) => makeBuild(i));
+    const { transport } = makeFakeTransport({
+      "/cloud-environments/base-images/builds/list": () => ({ builds }),
+    });
+    const res = await listBaseImageBuilds(transport, { imageId: "img-synth-01" });
+    assert.equal(res.builds.length, 200);
+    assert.equal(res.truncated, true);
+  }
+
+  // 3. Server truncated: true and has_more: true with <= 200 valid builds do NOT set truncated
+  {
+    const { transport: t1 } = makeFakeTransport({
+      "/cloud-environments/base-images/builds/list": () => ({ builds: [], truncated: true }),
+    });
+    const r1 = await listBaseImageBuilds(t1, { imageId: "img-synth-01" });
+    assert.equal(r1.builds.length, 0);
+    assert.equal(r1.truncated, undefined);
+
+    const { transport: t2 } = makeFakeTransport({
+      "/cloud-environments/base-images/builds/list": () => ({ builds: [makeBuild(0)], has_more: true }),
+    });
+    const r2 = await listBaseImageBuilds(t2, { imageId: "img-synth-01" });
+    assert.equal(r2.builds.length, 1);
+    assert.equal(r2.truncated, undefined);
+  }
+
+  // 4. Tool cosmos_inspect_environment(action: "builds") with 201 valid builds keeps buildsTruncated/buildsTruncatedNote independent of local-budget truncated/omittedCount
+  {
+    const builds = Array.from({ length: 201 }, (_, i) => makeBuild(i));
+    const mock = makeMockPi();
+    registerCosmosTools(mock.pi, {
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport({
+        "/cloud-environments/base-images/builds/list": () => ({ builds }),
+      }).transportFactory,
+    });
+    const tool = mock.state.tools.get("cosmos_inspect_environment");
+    assert.ok(tool);
+    const result = await tool.execute(
+      "tc-builds-trunc",
+      { action: "builds", imageId: "img-synth-01" },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
+    assert.equal(result.isError, undefined);
+    const parsed = JSON.parse(result.content[0].text);
+    assert.equal(parsed.builds.length, 200);
+    assert.equal(parsed.buildsTruncated, true);
+    assert.equal(result.details.buildsTruncated, true);
+    assert.equal(
+      parsed.buildsTruncatedNote,
+      "Only the first 200 builds are shown (client cap reached; exact omitted count unknown).",
+    );
+    assert.equal(result.details.buildsTruncatedNote, parsed.buildsTruncatedNote);
+    assert.equal(parsed.truncated, undefined);
+    assert.equal(parsed.omittedCount, undefined);
+  }
+
+  // 5. TUI builds view notifies truncation warning when 201 valid builds exceed client cap
+  {
+    const notifications = [];
+    const { transport } = makeFakeTransport({
+      "/cloud-environments/environments/list": () => ({
+        environments: [
+          {
+            id: "img-synth-01",
+            kind: "base_image",
+            display_name: "Synth Base Image",
+            visibility: 1,
+          },
+        ],
+      }),
+      "/cloud-environments/environments/get": () => ({
+        summary: { id: "img-synth-01", kind: "base_image", display_name: "Synth Base Image", visibility: 1 },
+        details: { base_image: makeWireBaseImage() },
+      }),
+      "/cloud-environments/base-images/builds/list": () => ({
+        builds: Array.from({ length: 201 }, (_, i) => makeBuild(i)),
+      }),
+    });
+    const selectQueue = [
+      (label) => label.includes("Synth Base Image"),
+      (label) => label === "Actions",
+      (label) => /Browse builds/i.test(label),
+      undefined,
+      undefined,
+    ];
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          const matcher = selectQueue.shift();
+          if (!matcher) return undefined;
+          const found = options.find((opt) => matcher(typeof opt === "string" ? opt : opt.label));
+          return found ? (typeof found === "string" ? found : found.label) : undefined;
+        },
+        notify: (msg, level) => notifications.push({ msg, level }),
+      },
+    });
+    const { deps } = makeFlowDeps(transport, { ownerCtx: ctx });
+    await browseEnvironments(deps, ctx, new AbortController().signal);
+    assert.ok(
+      notifications.some((n) => n.level === "warning" && /additional builds were omitted/i.test(n.msg)),
+      `Expected truncation warning notification, got: ${JSON.stringify(notifications)}`,
+    );
+  }
+});
+
+test("S2-19: normalizeVisibility normalizes numeric, enum-suffixed, and plain visibility strings", async () => {
+  const cases = [
+    [1, "tenant"],
+    ["1", "tenant"],
+    [2, "user"],
+    ["2", "user"],
+    ["VISIBILITY_TENANT", "tenant"],
+    ["VISIBILITY_USER", "user"],
+    ["tenant", "tenant"],
+    ["user", "user"],
+    ["CUSTOM_SCOPE", "CUSTOM_SCOPE"],
+    ["   ", undefined],
+  ];
+  for (const [rawVisibility, expected] of cases) {
+    const { transport } = makeFakeTransport({
+      "/cloud-environments/environments/get": () => ({
+        summary: { id: "img-synth-01", kind: "base_image", display_name: "Img", visibility: rawVisibility },
+        details: { base_image: makeWireBaseImage({ visibility: rawVisibility }) },
+      }),
+    });
+    const res = await getEnvironment(transport, { baseImageId: "img-synth-01" });
+    assert.equal(res.baseImage?.visibility, expected, `Expected ${String(rawVisibility)} -> ${String(expected)}`);
+  }
+});
+
+test("S2-20: env.ts validates required IDs and positive integer limits", async () => {
+  const { transport } = makeFakeTransport({});
+  const isInvalidInput = (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT";
+
+  for (const badId of ["", "   ", "bad\nid"]) {
+    await assert.rejects(() => listBaseImageBuilds(transport, { imageId: badId }), isInvalidInput);
+    await assert.rejects(() => listBaseImageVersions(transport, { imageId: badId }), isInvalidInput);
+    await assert.rejects(() => getBaseImageVersion(transport, { imageId: badId, resourceVersion: 1 }), isInvalidInput);
+    await assert.rejects(() => getEnvironmentOperation(transport, badId), isInvalidInput);
+    await assert.rejects(() => cancelEnvironmentOperation(transport, badId), isInvalidInput);
+    await assert.rejects(() => getEnvironment(transport, { baseImageId: badId }), isInvalidInput);
+  }
+  for (const badLimit of [0, -1, 1.5, Number.NaN]) {
+    await assert.rejects(() => listBaseImageVersions(transport, { imageId: "img-synth-01", limit: badLimit }), isInvalidInput);
   }
 });

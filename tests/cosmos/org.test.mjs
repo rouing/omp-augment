@@ -246,11 +246,11 @@ test("client/org routes: spaces (createSpace, updateSpace + mismatch 502, delete
     (err) => err instanceof CosmosApiError && err.status === 502,
   );
 
-  assert.deepEqual(await deleteSpace(transport, SYNTHETIC_IDS.space), { success: true });
+  assert.deepEqual(await deleteSpace(transport, SYNTHETIC_IDS.space), { outcome: "deleted" });
   deleteMode = "false";
-  assert.deepEqual(await deleteSpace(transport, SYNTHETIC_IDS.space), { success: false });
+  assert.deepEqual(await deleteSpace(transport, SYNTHETIC_IDS.space), { outcome: "absent" });
   deleteMode = "empty";
-  assert.deepEqual(await deleteSpace(transport, SYNTHETIC_IDS.space), { success: false });
+  assert.deepEqual(await deleteSpace(transport, SYNTHETIC_IDS.space), { outcome: "unknown" });
 
   assert.deepEqual(
     calls.slice(0, 6).map((c) => c.pathname),
@@ -1763,5 +1763,80 @@ test("B-2: active Space filter resets across cosmos_delete_resource(space) and /
     assert.equal(res.isError, true);
     await h.runSessions();
     assert.deepEqual(h.listAgentSpaceIds, [SPACE_A]);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Wave 4 Regressions (3-state DeleteSpaceResult)
+// ---------------------------------------------------------------------------
+
+test("DeleteSpaceResult: cosmos_delete_resource and browseSpaces distinguish deleted, absent, and unknown outcomes", async () => {
+  const cases = [
+    {
+      wire: { success: true },
+      outcome: "deleted",
+      deleted: true,
+      alreadyAbsent: undefined,
+      noteRe: undefined,
+      notifyLevel: "info",
+      notifyRe: /Deleted Cosmos space/i,
+    },
+    {
+      wire: { success: false },
+      outcome: "absent",
+      deleted: false,
+      alreadyAbsent: true,
+      noteRe: undefined,
+      notifyLevel: "info",
+      notifyRe: /already absent/i,
+    },
+    {
+      wire: {},
+      outcome: "unknown",
+      deleted: undefined,
+      alreadyAbsent: undefined,
+      noteRe: /unconfirmed/i,
+      notifyLevel: "warning",
+      notifyRe: /unconfirmed/i,
+    },
+  ];
+
+  for (const tc of cases) {
+    // 1. Tool cosmos_delete_resource (space)
+    const { transport } = makeFakeTransport({
+      "/cloud-spaces/spaces/list": () => ({ spaces: [makeWireSpace()] }),
+      "/cloud-spaces/spaces/delete": () => tc.wire,
+    });
+    const mock = makeRegisterMock(transport, { enableDestructiveAdminTools: true });
+    const del = mock.state.tools.get("cosmos_delete_resource");
+    assert.ok(del);
+    const toolCtx = makeTuiCtx({ ui: { approve: async () => "once", notify: () => {} } });
+    const res = await del.execute(`tc-del-${tc.outcome}`, { resourceType: "space", id: SYNTHETIC_IDS.space }, undefined, undefined, toolCtx);
+    assert.equal(res.isError, undefined);
+    const parsed = parseToolJson(res);
+    assert.equal(parsed.outcome, tc.outcome);
+    assert.equal(parsed.deleted, tc.deleted);
+    assert.equal(parsed.alreadyAbsent, tc.alreadyAbsent);
+    if (tc.noteRe) {
+      assert.match(parsed.note, tc.noteRe);
+    } else {
+      assert.equal(parsed.note, undefined);
+    }
+
+    // 2. TUI browseSpaces
+    const notifications = [];
+    const queue = ["Synth Space", "Delete space"];
+    const harness = makeUiHarness(transport, {
+      ui: {
+        select: async (_title, options) => pickOption(options, queue.shift()),
+        approve: async () => "once",
+        notify: (msg, level) => notifications.push({ msg, level }),
+      },
+    });
+    await browseSpaces(harness.flowDeps, harness.ctx, new AbortController().signal);
+    assert.ok(
+      notifications.some((n) => n.level === tc.notifyLevel && tc.notifyRe.test(n.msg)),
+      `Expected ${tc.notifyLevel} notification matching ${tc.notifyRe} for outcome=${tc.outcome}, got: ${JSON.stringify(notifications)}`,
+    );
   }
 });

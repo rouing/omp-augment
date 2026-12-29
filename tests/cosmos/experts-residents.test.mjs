@@ -23,8 +23,11 @@ import {
 import {
   createResident,
   deleteResidents,
+  getResident,
   getResidentVersion,
+  listResidentSessions,
   listResidentVersions,
+  listResidents,
   restoreResident,
   updateResident,
 } from "../../cosmos/client/residents.ts";
@@ -3286,9 +3289,9 @@ test("B-1 & B-2: total output budgets <= 32,000 chars and untrusted framing acro
       "/cloud-residents/residents/sessions/list": (body) => {
         if (body.resident_id === longResidentId) {
           throw new CosmosApiError({
-            status: 404,
-            code: "NOT_FOUND",
-            message: "not found",
+            status: 501,
+            code: "UNIMPLEMENTED",
+            message: "not implemented",
             retryable: false,
             endpoint: "/cloud-residents/residents/sessions/list",
           });
@@ -4838,4 +4841,119 @@ test("wave0 A-8/A-12/A-13: mixed vm_config + stale daemon_vm_id agrees across wi
   assert.equal(serializedOverridesOptions.includes("(default)"), false);
 
   assert.ok(uiPrompts[0].full.includes('base_image(id="img-mix", cpu=8, mem=8192)'));
+});
+
+// ---------------------------------------------------------------------------
+// Wave 4 Regressions (S2-11, S2-20)
+// ---------------------------------------------------------------------------
+
+test("S2-11: listResidentSessions treats 403 and 501 as unavailable and propagates 404", async () => {
+  for (const status of [403, 501]) {
+    const { transport } = makeFakeTransport({
+      "/cloud-residents/residents/sessions/list": () => {
+        throw new CosmosApiError({
+          status,
+          code: status === 403 ? "FORBIDDEN" : "UNIMPLEMENTED",
+          message: `http ${status}`,
+          retryable: false,
+          endpoint: "/cloud-residents/residents/sessions/list",
+        });
+      },
+    });
+    const res = await listResidentSessions(transport, SYNTHETIC_IDS.resident);
+    assert.deepEqual(res, { sessions: [], unavailable: true });
+  }
+
+  const { transport: notFoundTransport } = makeFakeTransport({
+    "/cloud-residents/residents/sessions/list": () => {
+      throw new CosmosApiError({
+        status: 404,
+        code: "NOT_FOUND",
+        message: "resident not found",
+        retryable: false,
+        endpoint: "/cloud-residents/residents/sessions/list",
+      });
+    },
+  });
+  await assert.rejects(
+    () => listResidentSessions(notFoundTransport, SYNTHETIC_IDS.resident),
+    (err) => err instanceof CosmosApiError && err.status === 404,
+  );
+});
+
+test("S2-20: experts and residents client functions validate IDs and limits", async () => {
+  const { transport } = makeFakeTransport({});
+  const isInvalidInput = (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT";
+
+  for (const badId of ["", "   ", "bad\nid"]) {
+    await assert.rejects(() => listExpertVersions(transport, { expertId: badId }), isInvalidInput);
+    await assert.rejects(() => getExpertVersion(transport, { expertId: badId, resourceVersion: 1 }), isInvalidInput);
+    await assert.rejects(() => listResidents(transport, { spaceId: badId }), isInvalidInput);
+    await assert.rejects(() => getResident(transport, badId), isInvalidInput);
+    await assert.rejects(() => listResidentSessions(transport, badId), isInvalidInput);
+    await assert.rejects(() => listResidentVersions(transport, { residentId: badId }), isInvalidInput);
+    await assert.rejects(() => getResidentVersion(transport, { residentId: badId, resourceVersion: 1 }), isInvalidInput);
+  }
+  for (const badLimit of [0, -1, 1.5, Number.NaN]) {
+    await assert.rejects(() => listExpertVersions(transport, { expertId: SYNTHETIC_IDS.expert, limit: badLimit }), isInvalidInput);
+    await assert.rejects(() => listResidentVersions(transport, { residentId: SYNTHETIC_IDS.resident, limit: badLimit }), isInvalidInput);
+  }
+});
+
+test("A-12: cosmos_list_residents marks per-row 404 sessionsUnavailable on list and still propagates 404 for explicit residentId", async () => {
+  const resOk = { resident_id: "res-ok-01", scope: 1, config: { name: "Alive Resident" } };
+  const resGone = { resident_id: "res-gone-02", scope: 1, config: { name: "Deleted Resident" } };
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: makeFakeTransport({
+      "/cloud-residents/residents/list": () => ({ residents: [resOk, resGone] }),
+      "/cloud-residents/residents/get": (body) => ({
+        resident: body.resident_id === "res-gone-02" ? resGone : resOk,
+      }),
+      "/cloud-residents/residents/sessions/list": (body) => {
+        if (body.resident_id === "res-gone-02") {
+          throw new CosmosApiError({
+            status: 404,
+            code: "NOT_FOUND",
+            message: "resident not found",
+            retryable: false,
+            endpoint: "/cloud-residents/residents/sessions/list",
+          });
+        }
+        return {
+          sessions: [{ agent_id: "ag-01", status: "RUNNING", started_at: "2026-12-01T00:00:00Z" }],
+        };
+      },
+    }).transportFactory,
+  });
+  const tool = mock.state.tools.get("cosmos_list_residents");
+  assert.ok(tool);
+  const ctx = makeTuiCtx();
+
+  const listResult = await tool.execute(
+    "tc-list-404",
+    { includeSessions: true },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(listResult.isError, undefined);
+  const okRow = listResult.details.residents.find((r) => r.residentId === "res-ok-01");
+  const goneRow = listResult.details.residents.find((r) => r.residentId === "res-gone-02");
+  assert.ok(okRow);
+  assert.ok(goneRow);
+  assert.equal(okRow.sessionsUnavailable, undefined);
+  assert.equal(okRow.sessions?.[0]?.agentId, "ag-01");
+  assert.equal(goneRow.sessionsUnavailable, true);
+
+  const singleResult = await tool.execute(
+    "tc-single-404",
+    { residentId: "res-gone-02", includeSessions: true },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(singleResult.isError, true);
+  assert.match(singleResult.content[0].text, /resident not found/i);
 });

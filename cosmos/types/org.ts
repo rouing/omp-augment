@@ -21,8 +21,10 @@ export interface UpdateSpaceParams {
   signal?: AbortSignal;
 }
 
+export type DeleteSpaceOutcome = "deleted" | "absent" | "unknown";
+
 export interface DeleteSpaceResult {
-  success: boolean;
+  readonly outcome: DeleteSpaceOutcome;
 }
 
 // --- Projects ---

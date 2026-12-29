@@ -84,13 +84,6 @@ export interface CosmosVfsReadVersionResult {
   modifiedAt?: string;
 }
 
-export interface CosmosVfsFileChangeInput {
-  path: string;
-  content?: Uint8Array;
-  deleted?: boolean;
-  baseSeq: number;
-}
-
 export interface CosmosVfsCommitResult {
   newSeq?: number;
 }
@@ -195,12 +188,35 @@ export interface CosmosKbSnapshot {
   totalBytes: number;
 }
 
+export type CosmosKbLocalEntry =
+  | {
+      readonly path: string;
+      readonly kind: "file";
+      readonly sha256: string;
+    }
+  | {
+      readonly path: string;
+      readonly kind: "symlink";
+      readonly linkTarget: string;
+      readonly identity: string;
+    };
+
+export interface CosmosKbLocalPlan {
+  readonly removals: CosmosKbLocalEntry[];
+  readonly modified: CosmosKbLocalEntry[];
+  readonly approvalDigest: string;
+  readonly restoreBackupPath?: string;
+  readonly leftoverBackups: string[];
+  readonly legacyUnscopedDirs: string[];
+}
+
 export interface ApplyKbSnapshotParams {
   targetDir: string;
   snapshot: CosmosKbSnapshot;
-  approvedRemovals: readonly string[];
+  approvedPlan: CosmosKbLocalPlan;
   allowedRoot?: string;
   restrictToRoot?: boolean;
+  signal?: AbortSignal;
 }
 
 export type CosmosKbLocalSyncResult =
@@ -216,4 +232,6 @@ export type CosmosKbLocalSyncResult =
       targetDir: string;
       filesWritten: number;
       localFilesRemoved: number;
+      restoredFromBackupPath?: string;
+      backupCleanupWarning?: string;
     };

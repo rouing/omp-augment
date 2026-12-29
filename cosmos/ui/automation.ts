@@ -175,13 +175,19 @@ function formatSkillDetailLines(detail: CosmosSkillDetail): string[] {
   return lines;
 }
 
+function formatEventSourceActiveLabel(active: boolean | undefined): string {
+  if (active === undefined) return "unknown";
+  return active ? "active" : "inactive";
+}
+
 function formatEventSourceDetailLines(source: CosmosEventSource): string[] {
+  const activeText = source.active === undefined ? "unknown" : source.active ? "yes" : "no";
   const lines = [
     `Link: cosmos:trigger/${cleanOneLine(source.eventSourceId)}`,
     `ID: ${cleanOneLine(source.eventSourceId)}`,
     `Name: ${cleanOneLine(source.name, source.eventSourceId, MAX_LABEL_CHARS)}`,
     `Type: ${cleanOneLine(source.eventSourceType, "unknown", 32)}`,
-    `Active: ${source.active ? "yes" : "no"}`,
+    `Active: ${activeText}`,
   ];
   if (source.slug) lines.push(`Slug: ${cleanOneLine(source.slug, "-", 80)}`);
   if (source.resourceVersion !== undefined) lines.push(`Resource Version: ${String(source.resourceVersion)}`);
@@ -904,7 +910,21 @@ async function runPatchEventSourceFlow(
   let configPatch: Record<string, unknown> | undefined;
 
   if (toggleOnly) {
-    nextActive = !detail.active;
+    if (detail.active === undefined) {
+      const chosen = await pickFromList(
+        ctx,
+        "Current active state is unknown — choose target state",
+        [
+          { label: "Enable (active)", value: true as const },
+          { label: "Disable (inactive)", value: false as const },
+        ],
+        { noun: "states", signal: opSignal },
+      );
+      if (chosen === undefined || opSignal.aborted) return;
+      nextActive = chosen;
+    } else {
+      nextActive = !detail.active;
+    }
   }
   if (!toggleOnly) {
     const rawName = typeof ctx.ui?.input === "function"
@@ -920,19 +940,22 @@ async function runPatchEventSourceFlow(
       if (candidate && candidate !== detail.name) nextName = candidate;
     }
 
+    const activeOptions: Array<CosmosListItem<"keep" | "on" | "off">> = [
+      ...(detail.active !== undefined
+        ? [{ label: `Keep current (${formatEventSourceActiveLabel(detail.active)})`, value: "keep" as const }]
+        : []),
+      { label: "Enable (active)", value: "on" as const },
+      { label: "Disable (inactive)", value: "off" as const },
+    ];
     const activeChoice = await pickFromList(
       ctx,
-      "Active state",
-      [
-        { label: `Keep current (${detail.active ? "active" : "inactive"})`, value: "keep" as const },
-        { label: "Enable (active)", value: "on" as const },
-        { label: "Disable (inactive)", value: "off" as const },
-      ],
+      detail.active === undefined ? "Current active state is unknown — choose target state" : "Active state",
+      activeOptions,
       { noun: "states", signal: opSignal },
     );
     if (!activeChoice || opSignal.aborted) return;
-    if (activeChoice === "on" && !detail.active) nextActive = true;
-    if (activeChoice === "off" && detail.active) nextActive = false;
+    if (activeChoice === "on" && detail.active !== true) nextActive = true;
+    if (activeChoice === "off" && detail.active !== false) nextActive = false;
 
     const rawPatch = await promptTextContent(
       ctx,
@@ -992,7 +1015,7 @@ async function runPatchEventSourceFlow(
   const updated = await patchEventSource(transport, patch);
   if (opSignal.aborted) return;
   ctx.ui?.notify?.(
-    `Updated event source ${cleanOneLine(updated.name, updated.eventSourceId, 50)} [${updated.active ? "active" : "inactive"}] (v${updated.resourceVersion !== undefined ? String(updated.resourceVersion) : "unknown"}).`,
+    `Updated event source ${cleanOneLine(updated.name, updated.eventSourceId, 50)} [${formatEventSourceActiveLabel(updated.active)}] (v${updated.resourceVersion !== undefined ? String(updated.resourceVersion) : "unknown"}).`,
     "info",
   );
 }
@@ -1064,7 +1087,7 @@ export async function browseTriggers(
       ? [{ label: "Create event source", description: "Create a new Cloud Trigger (one-shot approval)", value: { kind: "create" as const } }]
       : []),
     ...res.eventSources.map((source) => ({
-      label: `${cleanOneLine(source.name || source.eventSourceId, source.eventSourceId, 50)} [${source.active ? "active" : "inactive"}]`,
+      label: `${cleanOneLine(source.name || source.eventSourceId, source.eventSourceId, 50)} [${formatEventSourceActiveLabel(source.active)}]`,
       description: `${cleanOneLine(source.eventSourceType, "unknown", 24)} · id:${cleanOneLine(source.eventSourceId)}`,
       searchText: `${source.eventSourceId} ${source.name} ${source.eventSourceType} ${source.slug ?? ""}`,
       value: { kind: "source" as const, source },
@@ -1086,7 +1109,7 @@ export async function browseTriggers(
     title: `Trigger: ${cleanOneLine(detail.name || detail.eventSourceId, detail.eventSourceId, 50)}`,
     lines: formatEventSourceDetailLines(detail),
     ...(canMutate ? {
-      acceptLabel: detail.active ? "Disable trigger" : "Enable trigger",
+      acceptLabel: detail.active === undefined ? "Set active state" : detail.active ? "Disable trigger" : "Enable trigger",
       extraActions: [
         { label: "Edit trigger", value: "edit" },
         { label: "Delete event source", value: "delete" },

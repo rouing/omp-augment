@@ -205,14 +205,19 @@ function parseGroupMember(raw: unknown, endpoint: string): CosmosGroupMember {
   };
 }
 
+interface CollectOrgPagesOptions<T> {
+  readonly endpoint: string;
+  readonly baseBody: JsonRecord;
+  readonly listKey: string;
+  readonly parseItem: (raw: unknown, endpoint: string) => T;
+  readonly signal?: AbortSignal;
+}
+
 async function collectOrgPages<T>(
   transport: CosmosTransport,
-  endpoint: string,
-  baseBody: JsonRecord,
-  listKey: string,
-  parseItem: (raw: unknown, endpoint: string) => T,
-  signal?: AbortSignal,
+  opts: CollectOrgPagesOptions<T>,
 ): Promise<{ items: T[]; truncated?: true }> {
+  const { endpoint, baseBody, listKey, parseItem, signal } = opts;
   const items: T[] = [];
   const seenTokens = new Set<string>([""]);
   let pageToken = "";
@@ -306,8 +311,6 @@ async function mutateGroupMembers(
   });
 }
 
-// --- Spaces ---
-
 export async function listSpaces(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -370,10 +373,10 @@ export async function deleteSpace(
     { space_id: validatedSpaceId },
     { maxRetries: 0, allowEmptyBody: true, signal },
   );
-  return { success: data.success === true };
+  if (data.success === true) return { outcome: "deleted" };
+  if (data.success === false) return { outcome: "absent" };
+  return { outcome: "unknown" };
 }
-
-// --- Projects ---
 
 export async function listProjects(
   transport: CosmosTransport,
@@ -471,20 +474,17 @@ export function removeProjectAgent(
   return mutateProjectAgent(transport, "/cloud-projects/projects/remove-agent", params);
 }
 
-// --- Groups ---
-
 export async function listGroups(
   transport: CosmosTransport,
   signal?: AbortSignal,
 ): Promise<ListGroupsResult> {
-  const { items, truncated } = await collectOrgPages(
-    transport,
-    "/cloud-groups/list",
-    {},
-    "groups",
-    parseGroup,
+  const { items, truncated } = await collectOrgPages(transport, {
+    endpoint: "/cloud-groups/list",
+    baseBody: {},
+    listKey: "groups",
+    parseItem: parseGroup,
     signal,
-  );
+  });
   return truncated ? { groups: items, truncated: true } : { groups: items };
 }
 
@@ -546,14 +546,13 @@ export async function listGroupMembers(
 ): Promise<ListGroupMembersResult> {
   const endpoint = "/cloud-groups/members/list";
   const validatedGroupId = requireOrgId(groupId, "groupId", endpoint);
-  const { items, truncated } = await collectOrgPages(
-    transport,
+  const { items, truncated } = await collectOrgPages(transport, {
     endpoint,
-    { group_id: validatedGroupId },
-    "members",
-    parseGroupMember,
+    baseBody: { group_id: validatedGroupId },
+    listKey: "members",
+    parseItem: parseGroupMember,
     signal,
-  );
+  });
   return truncated ? { members: items, truncated: true } : { members: items };
 }
 

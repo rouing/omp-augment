@@ -1794,6 +1794,12 @@ async function runBaseImageDetailFlow(
     if (action === "builds") {
       const res = await listBaseImageBuilds(transport, { imageId: img.imageId, includeUpdateScripts: false, signal: opSignal });
       if (opSignal.aborted) return;
+      if (res.truncated) {
+        ctx.ui?.notify?.(
+          `Showing ${res.builds.length} builds for ${cleanOneLine(img.displayName || img.imageId, img.imageId, 40)}; additional builds were omitted.`,
+          "warning",
+        );
+      }
       const pickedBuild = await pickFromList<CosmosBaseImageBuild>(
         ctx,
         `Builds: ${cleanOneLine(img.displayName || img.imageId, img.imageId, 40)}`,

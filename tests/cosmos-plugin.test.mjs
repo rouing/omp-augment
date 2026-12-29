@@ -554,7 +554,7 @@ function toWireEnv(e) {
 
 function throwIfUnavailable(res, endpoint) {
   if (res && typeof res === "object" && res.unavailable === true) {
-    throw new CosmosApiError({ message: "unavailable", status: 404, code: "HTTP_404", retryable: false, endpoint });
+    throw new CosmosApiError({ message: "unavailable", status: 501, code: "HTTP_501", retryable: false, endpoint });
   }
 }
 
@@ -1345,7 +1345,14 @@ test("cosmos/client: optional 403/404/501 handling, ID validation, proto enums, 
     });
     assert.deepEqual(await listSpaces(transport), { spaces: [], unavailable: true });
     assert.deepEqual(await listResidents(transport), { residents: [], unavailable: true });
-    assert.deepEqual(await listResidentSessions(transport, RESIDENT_ID), { sessions: [], unavailable: true });
+    if (status === 404) {
+      await assert.rejects(
+        () => listResidentSessions(transport, RESIDENT_ID),
+        (err) => err instanceof CosmosApiError && err.status === 404,
+      );
+    } else {
+      assert.deepEqual(await listResidentSessions(transport, RESIDENT_ID), { sessions: [], unavailable: true });
+    }
   }
 
   // Required matching nonblank resident_id on start/stop & getter ID match validation.
@@ -3485,7 +3492,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
   assert.deepEqual(multiRes.workers.map((w) => w.agentId), ["w-1", "w-2"]);
   assert.equal(multiRes.truncated, false);
 
-  // Repeating token breaks cleanly with truncated: false.
+  // Repeating token breaks cleanly with truncated: true when has_more remains true.
   let repeatCalls = 0;
   const repeatTransport = createCosmosTransport({
     credentials: CREDS,
@@ -3502,7 +3509,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
   const repeatRes = await listWorkerSessions(repeatTransport, parentId);
   assert.equal(repeatCalls, 2);
   assert.deepEqual(repeatRes.workers.map((w) => w.agentId), ["r-1", "r-2"]);
-  assert.equal(repeatRes.truncated, false);
+  assert.equal(repeatRes.truncated, true);
 
   // Exactly 20 pages with has_more: true + non-empty next_page_token returns truncated: true.
   let capCalls = 0;
@@ -7023,7 +7030,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
         return new Response(
           JSON.stringify({
             artifact: {
-              hosted_artifact_id: `art-${idx}`,
+              hosted_artifact_id: "art-x",
               ...(vis !== undefined ? { visibility: vis } : {}),
               media_type: "image/png",
               size_bytes: "123",
@@ -7041,6 +7048,29 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
       assert.equal(res.sizeBytes, 123);
     }
     assert.equal(reqs.length, cases.length);
+
+    // Mismatched hosted_artifact_id in finalize response rejects with 502 INVALID_RESPONSE.
+    const mismatchFinalize = createCosmosTransport({
+      credentials: CREDS,
+      retryBaseDelayMs: 1,
+      fetchImpl: async () => new Response(
+        JSON.stringify({
+          artifact: {
+            hosted_artifact_id: "art-wrong",
+            visibility: "secret-url",
+            media_type: "image/png",
+            size_bytes: "123",
+            sha256_hex: SYNTH_SHA256,
+            canonical_url: "https://artifacts.example.com/a/wrong",
+          },
+        }),
+        { status: 200 },
+      ),
+    });
+    await assert.rejects(
+      () => finalizeHostedArtifact(mismatchFinalize, { hostedArtifactId: "art-x" }),
+      (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+    );
 
     const badCanonicalUrls = [
       "http://artifacts.example.com/insecure",
@@ -8559,6 +8589,20 @@ test("cosmos/wave5: cloud triggers list/get/create/patch/delete contracts, secre
     ),
     (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
   );
+  let invalidConfigPosts = 0;
+  await assert.rejects(
+    () => createEventSource(
+      {
+        postJson: async () => {
+          invalidConfigPosts += 1;
+          throw new Error("must not call");
+        },
+      },
+      { name: "BadKey", eventSourceType: "webhook", config: { channel: "ops" } },
+    ),
+    (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
+  );
+  assert.equal(invalidConfigPosts, 0);
   let sentCreateJson;
   await createEventSource(
     {
@@ -8569,7 +8613,7 @@ test("cosmos/wave5: cloud triggers list/get/create/patch/delete contracts, secre
         return { event_source_json: JSON.stringify({ event_source_id: "es-1", name: "Hook", event_source_type: 4, active: true, resource_version: 1 }) };
       },
     },
-    { name: "Hook", eventSourceType: "webhook", desiredSlug: "my-hook", config: { channel: "ops" } },
+    { name: "Hook", eventSourceType: "webhook", desiredSlug: "my-hook", config: { slack_config: { channel: "ops" } } },
   );
   assert.equal(sentCreateJson.event_source_type, COSMOS_EVENT_SOURCE_TYPE_CODE.webhook);
 
@@ -9233,7 +9277,7 @@ test("cosmos/wave5r1: canonical secret redactor, camelCase event sources/events,
     assert.equal(updateCalled, false);
   }
 
-  // R-4: exact key match takes precedence over canonical key match in deepMergeRecords.
+  // A-9 (Wave 4): patching a key that matches multiple canonical aliases in fetched base config fails closed with CONFLICT.
   const collisionRaw = {
     event_source_id: "es-coll",
     name: "Collision",
@@ -9242,21 +9286,23 @@ test("cosmos/wave5r1: canonical secret redactor, camelCase event sources/events,
     resource_version: 2,
     webhook_config: { a_b: "1", ab: "2" },
   };
-  let collisionUpdate;
-  await patchEventSource(
-    {
-      postJson: async (endpoint, body) => {
-        if (endpoint === "/cloud-triggers/event-sources/get") {
-          return { event_source_json: JSON.stringify(collisionRaw) };
-        }
-        collisionUpdate = JSON.parse(body.event_source_json);
-        return { event_source_json: JSON.stringify({ ...collisionRaw, resource_version: 3 }) };
+  let collisionUpdateCalled = false;
+  await assert.rejects(
+    () => patchEventSource(
+      {
+        postJson: async (endpoint) => {
+          if (endpoint === "/cloud-triggers/event-sources/get") {
+            return { event_source_json: JSON.stringify(collisionRaw) };
+          }
+          collisionUpdateCalled = true;
+          return { event_source_json: JSON.stringify({ ...collisionRaw, resource_version: 3 }) };
+        },
       },
-    },
-    { eventSourceId: "es-coll", expectedResourceVersion: 2, configPatch: { webhook_config: { a_b: "X" } } },
+      { eventSourceId: "es-coll", expectedResourceVersion: 2, configPatch: { webhook_config: { a_b: "X" } } },
+    ),
+    (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
   );
-  assert.equal(collisionUpdate.webhook_config.a_b, "X");
-  assert.equal(collisionUpdate.webhook_config.ab, "2");
+  assert.equal(collisionUpdateCalled, false);
 
   // user_id / userId rejected in createEventSource and patchEventSource.
   for (const badKey of ["user_id", "userId", "resourceVersion"]) {

@@ -1,14 +1,18 @@
 // Error class, field helpers, core wire parsers, validation helpers, and transport contract.
 
+import { randomUUID } from "node:crypto";
 import {
+  CONTROL_CHAR_RE,
   REDACTION_MARKER_RE,
   SINGLE_LINE_DISALLOWED_RE,
   hasDisallowedDisplayNameChars,
   isPlainObject,
 } from "./redaction.ts";
+import { MAX_VFS_PATH_CHARS } from "./types/vfs-kb.ts";
 import {
   COSMOS_AGENT_STATUSES,
   COSMOS_EXECUTION_ENV_BY_CODE,
+  IDEMPOTENCY_KEY_RE,
   isRecord,
   type CosmosAgent,
   type CosmosAgentStatus,
@@ -823,6 +827,74 @@ export function makeInputError(message: string, endpoint: string): CosmosApiErro
   return makeValidationError(message, endpoint, 0);
 }
 
+const POST_WRITE_HINT =
+  "The change may already have taken effect; inspect the resource before retrying.";
+
+export function parsePostWriteResponse<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (err) {
+    if (
+      err instanceof CosmosApiError &&
+      err.code === "INVALID_RESPONSE" &&
+      err.notDispatched !== true
+    ) {
+      const suffix = err.remoteDetail ? ` — ${err.remoteDetail}` : "";
+      const baseMessage =
+        suffix && err.message.endsWith(suffix)
+          ? err.message.slice(0, -suffix.length)
+          : err.message;
+      const message = baseMessage.includes(POST_WRITE_HINT)
+        ? baseMessage
+        : `${baseMessage} ${POST_WRITE_HINT}`;
+      const wrapped = new CosmosApiError({
+        message,
+        remoteDetail: err.remoteDetail,
+        status: err.status,
+        code: err.code,
+        retryable: err.retryable,
+        endpoint: err.endpoint,
+        fromServer: err.fromServer,
+        notDispatched: err.notDispatched,
+      });
+      wrapped.cause = err;
+      throw wrapped;
+    }
+    throw err;
+  }
+}
+
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+
+export function assertStructuralVfsPath(rawPath: string, endpoint: string): void {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    throw makeInputError("Invalid VFS path: must be a non-empty POSIX relative path.", endpoint);
+  }
+  if (rawPath.length > MAX_VFS_PATH_CHARS) {
+    throw makeInputError(`Invalid VFS path: exceeds ${MAX_VFS_PATH_CHARS} characters.`, endpoint);
+  }
+  if (CONTROL_CHAR_RE.test(rawPath)) {
+    throw makeInputError("Invalid VFS path: control characters are not allowed.", endpoint);
+  }
+  if (rawPath.startsWith("/")) {
+    throw makeInputError("Invalid VFS path: leading slash is not allowed.", endpoint);
+  }
+  if (rawPath.includes("\\")) {
+    throw makeInputError("Invalid VFS path: backslashes are not allowed.", endpoint);
+  }
+  if (WINDOWS_DRIVE_RE.test(rawPath)) {
+    throw makeInputError("Invalid VFS path: Windows drive prefixes are not allowed.", endpoint);
+  }
+  for (const segment of rawPath.split("/")) {
+    if (segment.length === 0) {
+      throw makeInputError("Invalid VFS path: empty segments are not allowed.", endpoint);
+    }
+    if (segment === "." || segment === "..") {
+      throw makeInputError(`Invalid VFS path: "${segment}" segments are not allowed.`, endpoint);
+    }
+  }
+}
+
 export function makeConflictError(message: string, endpoint: string, notDispatched?: boolean): CosmosApiError {
   return new CosmosApiError({
     message,
@@ -900,6 +972,55 @@ export function requirePositiveSafeInt(raw: unknown, field: string, endpoint: st
 export function requireNonNegativeSafeInt(raw: unknown, field: string, endpoint: string): number {
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
     throw makeValidationError(`Invalid ${field}: must be a non-negative safe integer.`, endpoint);
+  }
+  return raw;
+}
+
+const WHITESPACE_RE = /\s/;
+
+export function isValidHttpsUrl(raw: string): boolean {
+  if (raw.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(raw) || WHITESPACE_RE.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname.length > 0 &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface ValidateHttpsUrlOptions {
+  readonly field: string;
+  readonly endpoint: string;
+  readonly allowEmpty?: boolean;
+  readonly onError?: "validation" | "invalid_response";
+}
+
+export function validateHttpsUrl(raw: unknown, opts: ValidateHttpsUrlOptions): string {
+  if (opts.allowEmpty === true && (raw === undefined || raw === null || raw === "")) {
+    return "";
+  }
+  if (typeof raw !== "string" || !isValidHttpsUrl(raw)) {
+    const message = `Invalid ${opts.field}: expected a valid https: URL without whitespace, control characters, or userinfo (${opts.endpoint}).`;
+    if (opts.onError === "invalid_response") {
+      throw makeInvalidResponseError(message, 502, opts.endpoint);
+    }
+    throw makeValidationError(message, opts.endpoint);
+  }
+  return raw;
+}
+
+export function validateIdempotencyKey(raw: unknown, endpoint: string): string {
+  if (raw === undefined) return randomUUID();
+  if (typeof raw !== "string" || !IDEMPOTENCY_KEY_RE.test(raw)) {
+    throw makeValidationError(
+      "Invalid idempotencyKey: must be 1..128 printable ASCII characters without whitespace.",
+      endpoint,
+    );
   }
   return raw;
 }
@@ -1250,4 +1371,72 @@ export function requireEntityRecord(
   }
   requireResponseId(raw[idField], expectedId, kind, endpoint);
   return raw;
+}
+
+export interface FetchResourceVersionsOptions<T> {
+  readonly endpoint: string;
+  readonly idField: string;
+  readonly idParam: string;
+  readonly id: string;
+  readonly limit?: number;
+  readonly signal?: AbortSignal;
+  readonly parseVersion: (raw: unknown, endpoint: string) => T;
+}
+
+export async function fetchResourceVersions<T>(
+  transport: CosmosTransport,
+  opts: FetchResourceVersionsOptions<T>,
+): Promise<{ versions: T[] }> {
+  const id = requireSingleLineText(opts.id, opts.idParam, opts.endpoint);
+  const body: JsonRecord = {
+    [opts.idField]: id,
+    ...(opts.limit !== undefined
+      ? { limit: requirePositiveSafeInt(opts.limit, "limit", opts.endpoint) }
+      : {}),
+  };
+  const data = await transport.postJson(opts.endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: opts.signal,
+  });
+  return {
+    versions: Array.isArray(data.versions)
+      ? data.versions.map((item) => opts.parseVersion(item, opts.endpoint))
+      : [],
+  };
+}
+
+export interface FetchResourceVersionOptions<T extends { readonly resourceVersion: number }> {
+  readonly endpoint: string;
+  readonly kind: string;
+  readonly idField: string;
+  readonly idParam: string;
+  readonly id: string;
+  readonly resourceVersion: number;
+  readonly signal?: AbortSignal;
+  readonly parseVersion: (raw: unknown, endpoint: string) => T;
+}
+
+export async function fetchResourceVersion<T extends { readonly resourceVersion: number }>(
+  transport: CosmosTransport,
+  opts: FetchResourceVersionOptions<T>,
+): Promise<T> {
+  const id = requireSingleLineText(opts.id, opts.idParam, opts.endpoint);
+  const resourceVersion = requireNonNegativeSafeInt(opts.resourceVersion, "resourceVersion", opts.endpoint);
+  const data = await transport.postJson(
+    opts.endpoint,
+    { [opts.idField]: id, resource_version: resourceVersion },
+    { maxRetries: MAX_READ_RETRIES, signal: opts.signal },
+  );
+  if (data.version === undefined || data.version === null) {
+    throw makeNotFoundError(`${opts.kind} version`, `${id}@${resourceVersion}`, opts.endpoint);
+  }
+  const version = opts.parseVersion(data.version, opts.endpoint);
+  if (version.resourceVersion !== resourceVersion) {
+    throw makeInvalidResponseError(
+      `Cosmos ${opts.kind} version response returned mismatched resource_version (expected ${resourceVersion}, actual ${version.resourceVersion}).`,
+      502,
+      opts.endpoint,
+    );
+  }
+  return version;
 }

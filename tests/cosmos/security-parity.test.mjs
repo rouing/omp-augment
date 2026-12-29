@@ -74,7 +74,7 @@ import {
   patchEventSource,
   previewSkillImport,
 } from "../../cosmos/client/skills-triggers.ts";
-import { applyKbSnapshotToDir } from "../../cosmos/client/vfs-kb.ts";
+import { applyKbSnapshotToDir, planKbLocalChanges } from "../../cosmos/kb-sync.ts";
 import {
   LLM_UPLOAD_SECRET_DENYLIST_NOTE,
   isDeniedLlmUploadPath,
@@ -3378,23 +3378,28 @@ test("wave2 S1A-7, S1A-Ctx-1 & S1A-Ctx-2: redaction markers, empty vm_config, an
     (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
   );
 
-  withTempDir("cosmos-kb-conflict-", (dir) => {
-    const real = fs.realpathSync(dir);
+  const kbConflictDir = fs.mkdtempSync(path.join(os.tmpdir(), "cosmos-kb-conflict-"));
+  try {
+    const real = fs.realpathSync(kbConflictDir);
     const target = path.join(real, "kb-real");
     fs.mkdirSync(target, { recursive: true });
     fs.writeFileSync(path.join(target, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
     fs.writeFileSync(path.join(target, "stale.md"), "old", "utf8");
-    assert.throws(
+    const conflictSnap = { files: [{ path: "keep.md", content: Buffer.from("ok"), deleted: false }], version: "v1", nonDeletedCount: 1, totalBytes: 2 };
+    const stalePlan = { ...(await planKbLocalChanges(target, conflictSnap)), approvalDigest: "0".repeat(64) };
+    await assert.rejects(
       () => applyKbSnapshotToDir({
         targetDir: target,
         allowedRoot: real,
         restrictToRoot: true,
-        snapshot: { files: [{ path: "keep.md", content: Buffer.from("ok"), deleted: false }], version: "v1" },
-        approvedRemovals: [],
+        snapshot: conflictSnap,
+        approvedPlan: stalePlan,
       }),
       (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
-  });
+  } finally {
+    fs.rmSync(kbConflictDir, { recursive: true, force: true });
+  }
 });
 
 test("wave2 S4-Ctx-2 & S4-15: requestOneShotApproval sanitizes errors and runGuardedTuiOnlyMutation handles cancelled prepare", async () => {

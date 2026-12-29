@@ -14,6 +14,8 @@ import {
   isExplicitRejectionError,
   isPlainObject,
   requireNonNegativeSafeInt,
+  requirePositiveSafeInt,
+  validateIdempotencyKey,
 } from "../client-core.ts";
 import {
   cancelEnvironmentOperation,
@@ -65,9 +67,7 @@ import {
   setPrivateNetworkSourceCidrs,
   updatePrivateNetwork,
   validateCertificatePem,
-  validateExpectedPositiveInt,
   validateJwksJson,
-  validateNetworkIdempotencyKey,
   validateNetworkPrincipal,
   validateOidcIssuerUrl,
   validateSourceCidr,
@@ -1315,7 +1315,17 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const includeUpdateScripts = readOptionalBoolean(params, "includeUpdateScripts") ?? false;
           const res = await listBaseImageBuilds(transport, { imageId, includeUpdateScripts, signal });
           return budgetedListPayload(
-            { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
+            {
+              untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
+              imageId,
+              ...(res.truncated
+                ? {
+                    buildsTruncated: true as const,
+                    buildsTruncatedNote:
+                      "Only the first 200 builds are shown (client cap reached; exact omitted count unknown).",
+                  }
+                : {}),
+            },
             "builds",
             res.builds,
             (build, remaining) =>
@@ -2549,7 +2559,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             displayName: true,
           }) as string;
           const autoApproveCa = readOptionalBoolean(params, "autoApproveCa");
-          const idempotencyKey = validateNetworkIdempotencyKey(
+          const idempotencyKey = validateIdempotencyKey(
             params.idempotencyKey,
             "/cloud-networks/networks/create",
           );
@@ -2596,7 +2606,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           }
           const suppliedVersion =
             params.expectedVersion !== undefined
-              ? validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", "/cloud-networks/networks/update")
+              ? requirePositiveSafeInt(params.expectedVersion, "expectedVersion", "/cloud-networks/networks/update")
               : undefined;
           const current = await getPrivateNetwork(transport, tunnelId, signal);
           const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
@@ -2645,7 +2655,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const sourceCidrs = parseSourceCidrs(params.sourceCidrs, endpoint);
           const suppliedVersion =
             params.expectedVersion !== undefined
-              ? validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint)
+              ? requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint)
               : undefined;
           const current = await getPrivateNetwork(transport, tunnelId, signal);
           const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
@@ -2781,7 +2791,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             maxLength: MAX_METADATA_FIELD_CHARS,
           }) as string;
           const jwksJson = params.jwksJson !== undefined ? validateJwksJson(params.jwksJson, endpoint) : undefined;
-          const idempotencyKey = validateNetworkIdempotencyKey(params.idempotencyKey, endpoint);
+          const idempotencyKey = validateIdempotencyKey(params.idempotencyKey, endpoint);
           const fields: ApprovalPromptField[] = [
             { label: "Action", value: "create_federation_rule", exact: true },
             { label: "Tunnel ID", value: tunnelId, exact: true },
@@ -2863,7 +2873,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           }
           const suppliedGen =
             params.expectedRouteGeneration !== undefined
-              ? validateExpectedPositiveInt(params.expectedRouteGeneration, "expectedRouteGeneration", endpoint)
+              ? requirePositiveSafeInt(params.expectedRouteGeneration, "expectedRouteGeneration", endpoint)
               : undefined;
           const routesRes = await listPrivateNetworkRoutes(transport, tunnelId, signal);
           const matched = routesRes.routes.find((r) => r.name === routeName);
@@ -2918,7 +2928,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const principals = parsePrincipals(params.principals, endpoint);
           const suppliedVersion =
             params.expectedVersion !== undefined
-              ? validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint)
+              ? requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint)
               : undefined;
           const current = await getPrivateNetwork(transport, tunnelId, signal);
           const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");

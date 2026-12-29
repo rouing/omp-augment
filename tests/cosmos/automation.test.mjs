@@ -26,8 +26,13 @@ import {
 } from "../../cosmos/client/automation.ts";
 import {
   createEventSource,
+  createSkill,
   getEventSource,
+  getSkill,
+  listEventSources,
+  listSkills,
   patchEventSource,
+  proposeSkillVersion,
 } from "../../cosmos/client/skills-triggers.ts";
 import { CosmosApiError, REDACTED_VALUE } from "../../cosmos/client-core.ts";
 import {
@@ -315,7 +320,7 @@ test("cosmos/client/workflows: create/update/delete enforce payloads, version lo
     { workflow_id: "wf-b", expected_resource_version: 4 },
     { workflow_id: "wf-c", expected_resource_version: 5 },
   ]);
-  assert.equal(deleted.success, false);
+  assert.equal("success" in deleted, false);
   assert.deepEqual(deleted.deletedWorkflowIds, ["wf-a"]);
   assert.deepEqual(deleted.failedWorkflowIds, ["wf-b"]);
   assert.deepEqual(deleted.notFoundWorkflowIds, ["wf-c"]);
@@ -436,9 +441,14 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
         }),
       });
     }
+    if (call.pathname === "/cloud-webhooks/webhooks/get") {
+      return makeJsonResponse({
+        webhook_json: JSON.stringify({ webhook_id: "wh-new-01", type: "WEBHOOK_TYPE_BEARER", active: true, captured_headers: [] }),
+      });
+    }
     if (call.pathname === "/cloud-webhooks/webhooks/update") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-new-01", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
+        webhook_json: JSON.stringify({ webhook_id: "wh-new-01", type: "WEBHOOK_TYPE_BEARER", active: true, captured_headers: [] }),
       });
     }
     if (call.pathname === "/cloud-webhooks/webhooks/delete") {
@@ -490,12 +500,13 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
   await updateWebhook(transport, { webhookId: "wh-new-01", description: "Only desc" });
   assert.equal("update_captured_headers" in calls[1].body, false);
   await updateWebhook(transport, { webhookId: "wh-new-01", capturedHeaders: ["X-Trace"] });
-  assert.equal(calls[2].body.update_captured_headers, true);
-  assert.deepEqual(calls[2].body.captured_headers, ["X-Trace"]);
+  assert.equal(calls[2].pathname, "/cloud-webhooks/webhooks/get");
+  assert.equal(calls[3].body.update_captured_headers, true);
+  assert.deepEqual(calls[3].body.captured_headers, ["X-Trace"]);
 
   const del = await deleteWebhooks(transport, { webhookIds: ["wh-1", "wh-1", "wh-2"] });
-  assert.deepEqual(calls[3].body.webhook_ids, ["wh-1", "wh-2"]);
-  assert.equal(del.success, false);
+  assert.deepEqual(calls[4].body.webhook_ids, ["wh-1", "wh-2"]);
+  assert.equal("success" in del, false);
   assert.deepEqual(del.deletedWebhookIds, ["wh-1"]);
   assert.deepEqual(del.failedWebhookIds, ["wh-2"]);
 
@@ -869,7 +880,7 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
       };
     },
     "/cloud-webhooks/webhooks/get": (body) => ({
-      webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_GITHUB", active: true, description: "old", captured_headers: [] }),
+      webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_BEARER", active: true, description: "old", captured_headers: [] }),
     }),
     "/cloud-webhooks/webhooks/update": (body) => {
       updateBody = {
@@ -878,7 +889,7 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
         capturedHeaders: body?.captured_headers,
       };
       return {
-        webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_GITHUB", active: true, description: body?.description, captured_headers: body?.captured_headers ?? [] }),
+        webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_BEARER", active: true, description: body?.description, captured_headers: body?.captured_headers ?? [] }),
       };
     },
   });
@@ -4289,4 +4300,599 @@ test("wave0 S3-2: shortening oversized workflow instructions and deleting webhoo
   assert.equal(whRes.isError, undefined);
   assert.equal(deleteWhCalls, 1);
   assert.match(prompts[1].full, /existing remote value truncated/);
+});
+
+// --- Wave 4 regression tests (S2-4, S2-5, S2-9, S2-11, S2-13, S1B-6, S2-16, S2-18) ---
+
+test("cosmos/wave4 S2-4: patchEventSource raw RMW preserves unknown fields & secrets, strips server-owned metadata, enforces active, and merges snake/camel aliases", async () => {
+  let sentUpdatePayload;
+  const serverRaw = {
+    event_source_id: "es-rmw-1",
+    name: "Primary Hook",
+    event_source_type: 4,
+    active: true,
+    resource_version: "3",
+    slug: "primary-hook",
+    desired_slug: "should-strip",
+    desiredSlug: "should-strip-camel",
+    user_id: SYNTHETIC_IDS.user,
+    userId: SYNTHETIC_IDS.user,
+    tenant_id: "tenant-synth-01",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    future_unknown_flag: "keep-me",
+    webhook_config: {
+      channel_id: "c-old",
+      signing_secret: SECRET_CANARY,
+    },
+  };
+  const { transport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/get": () => ({ event_source_json: JSON.stringify(serverRaw) }),
+    "/cloud-triggers/event-sources/update": (body) => {
+      sentUpdatePayload = JSON.parse(body.event_source_json);
+      return {
+        event_source_json: JSON.stringify({
+          ...sentUpdatePayload,
+          resource_version: "4",
+        }),
+      };
+    },
+  });
+
+  const patched = await patchEventSource(transport, {
+    eventSourceId: "es-rmw-1",
+    expectedResourceVersion: 3,
+    active: false,
+    configPatch: { webhookConfig: { channelId: "c-new" } },
+  });
+
+  // Unknown non-_config field preserved; server-owned metadata stripped.
+  assert.equal(sentUpdatePayload.future_unknown_flag, "keep-me");
+  for (const stripped of ["user_id", "userId", "desired_slug", "desiredSlug", "slug", "tenant_id", "created_at", "updated_at", "resource_version"]) {
+    assert.equal(stripped in sentUpdatePayload, false, `expected ${stripped} to be stripped`);
+  }
+  // Canonical fields re-set, explicit active: false preserved.
+  assert.equal(sentUpdatePayload.event_source_id, "es-rmw-1");
+  assert.equal(sentUpdatePayload.name, "Primary Hook");
+  assert.equal(sentUpdatePayload.event_source_type, 4);
+  assert.equal(sentUpdatePayload.active, false);
+  // Raw server secret preserved on write, redacted on return; snake/camel merged onto existing key.
+  assert.equal(sentUpdatePayload.webhook_config.channel_id, "c-new");
+  assert.equal(sentUpdatePayload.webhook_config.signing_secret, SECRET_CANARY);
+  assert.equal("webhookConfig" in sentUpdatePayload, false);
+  assert.equal("channelId" in sentUpdatePayload.webhook_config, false);
+  assert.equal(patched.active, false);
+  assert.equal(patched.resourceVersion, 4);
+  assert.equal(patched.config.webhook_config.signing_secret, REDACTED_VALUE);
+
+  // Missing active in both patch input and raw server record fails closed (502 INVALID_RESPONSE).
+  let updateCalls = 0;
+  const noActiveTransport = makeFakeTransport({
+    "/cloud-triggers/event-sources/get": () => ({
+      event_source_json: JSON.stringify({
+        event_source_id: "es-no-active",
+        name: "No Active",
+        event_source_type: 4,
+        resource_version: 2,
+      }),
+    }),
+    "/cloud-triggers/event-sources/update": () => {
+      updateCalls += 1;
+      return {};
+    },
+  });
+  await assert.rejects(
+    () => patchEventSource(noActiveTransport.transport, {
+      eventSourceId: "es-no-active",
+      expectedResourceVersion: 2,
+      name: "Renamed",
+    }),
+    (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+  );
+  assert.equal(updateCalls, 0);
+
+  // createEventSource rejects invalid top-level config key before issuing any POST.
+  let createPosts = 0;
+  const createGuard = makeFakeTransport({
+    "/cloud-triggers/event-sources/create": () => {
+      createPosts += 1;
+      return {};
+    },
+  });
+  await assert.rejects(
+    () => createEventSource(createGuard.transport, {
+      name: "Invalid",
+      eventSourceType: "webhook",
+      config: { channel: "ops" },
+    }),
+    (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
+  );
+  assert.equal(createPosts, 0);
+});
+
+test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool approval and requires explicit Enable/Disable choice in UI", async () => {
+  const prompts = [];
+  let updatedActive;
+  const { transport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/list": () => ({
+      event_sources_json: JSON.stringify([
+        { event_source_id: "es-unk", name: "Unknown Trigger", event_source_type: 4, resource_version: 5 },
+      ]),
+    }),
+    "/cloud-triggers/event-sources/get": () => ({
+      event_source_json: JSON.stringify({ event_source_id: "es-unk", name: "Unknown Trigger", event_source_type: 4, resource_version: 5 }),
+    }),
+    "/cloud-triggers/event-sources/update": (body) => {
+      const parsed = JSON.parse(body.event_source_json);
+      updatedActive = parsed.active;
+      return {
+        event_source_json: JSON.stringify({ ...parsed, resource_version: 6 }),
+      };
+    },
+  });
+
+  const got = await getEventSource(transport, "es-unk");
+  assert.equal(got.active, undefined);
+
+  const { pi, state } = makeMockPi();
+  registerCosmosTools(pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => transport });
+  const toolCtx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        prompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+  const res = await state.tools.get("cosmos_manage_triggers").execute(
+    "s2-4-tool",
+    { action: "patch_event_source", eventSourceId: "es-unk", expectedResourceVersion: 5, active: true },
+    undefined,
+    undefined,
+    toolCtx,
+  );
+  assert.equal(Boolean(res.isError), false);
+  assert.match(prompts[0].full, /Current Active:\s*unknown/);
+  assert.equal(updatedActive, true);
+
+  // UI "Set active state" flow shows "Active: unknown", requires explicit Enable/Disable, and writes active: false.
+  const labelOf = (o) => (typeof o === "string" ? o : o.label);
+  const togglePrompts = [];
+  let toggleStep = 0;
+  updatedActive = undefined;
+  const toggleUiCtx = makeTuiCtx({
+    ui: {
+      select: async (title, options) => {
+        togglePrompts.push({ title, options });
+        toggleStep += 1;
+        // 1: pick Unknown Trigger, 2: pick Set active state, 3: choose explicit Disable
+        if (toggleStep === 1) return labelOf(options.find((o) => labelOf(o).startsWith("Unknown Trigger")));
+        if (toggleStep === 2) return labelOf(options.find((o) => labelOf(o) === "Set active state"));
+        if (toggleStep === 3) return labelOf(options.find((o) => labelOf(o).includes("Disable")));
+        return undefined;
+      },
+      approve: async () => "once",
+    },
+  });
+  await browseTriggers(toggleUiCtx, makeFlowDeps(transport).deps, new AbortController().signal);
+  assert.match(String(togglePrompts[1].title), /Active:\s*unknown/);
+  const toggleStatePrompt = togglePrompts.find((p) => String(p.title).includes("Current active state is unknown"));
+  assert.ok(toggleStatePrompt, "expected Set active state to prompt explicitly for unknown active state");
+  assert.equal(toggleStatePrompt.options.some((o) => labelOf(o).includes("Keep current")), false);
+  assert.equal(toggleStatePrompt.options.some((o) => labelOf(o).includes("Enable")), true);
+  assert.equal(toggleStatePrompt.options.some((o) => labelOf(o).includes("Disable")), true);
+  assert.equal(updatedActive, false);
+
+  // UI "Edit trigger" branch also omits "Keep current" and sends nothing when cancelled.
+  const editPrompts = [];
+  let editStep = 0;
+  updatedActive = undefined;
+  const editUiCtx = makeTuiCtx({
+    ui: {
+      input: async () => "",
+      select: async (title, options) => {
+        editPrompts.push({ title, options });
+        editStep += 1;
+        // 1: pick Unknown Trigger, 2: pick Edit trigger, 3: cancel at active-state picker
+        if (editStep === 1) return labelOf(options.find((o) => labelOf(o).startsWith("Unknown Trigger")));
+        if (editStep === 2) return labelOf(options.find((o) => labelOf(o) === "Edit trigger"));
+        return undefined;
+      },
+      approve: async () => "once",
+    },
+  });
+  await browseTriggers(editUiCtx, makeFlowDeps(transport).deps, new AbortController().signal);
+  assert.match(String(editPrompts[1].title), /Active:\s*unknown/);
+  const editStatePrompt = editPrompts.find((p) => String(p.title).includes("Current active state is unknown"));
+  assert.ok(editStatePrompt, "expected Edit trigger to prompt explicitly for unknown active state");
+  assert.equal(editStatePrompt.options.some((o) => labelOf(o).includes("Keep current")), false);
+  assert.equal(editStatePrompt.options.some((o) => labelOf(o).includes("Enable")), true);
+  assert.equal(editStatePrompt.options.some((o) => labelOf(o).includes("Disable")), true);
+  assert.equal(updatedActive, undefined);
+});
+
+test("cosmos/wave4 S2-5 & S2-9: skill resource_version parses string int64 and skill mutations reject invalid/mismatched IDs with 502 INVALID_RESPONSE", async () => {
+  const { transport } = makeFakeTransport({
+    "/cloud-agents/skills/list": () => ({
+      skills: [{ skill_id: "sk-1", slug: "s1", description: "d", resource_version: "7" }],
+    }),
+    "/cloud-agents/skills/get": () => ({
+      skill: { skill_id: "sk-1", slug: "s1", description: "d", resource_version: "7" },
+      versions: [],
+    }),
+    "/cloud-agents/skills/create": () => ({
+      skill: { skill_id: "   ", slug: "s-bad", description: "d", resource_version: "1" },
+    }),
+    "/cloud-agents/skills/propose-version": () => ({
+      skill: { skill_id: "sk-wrong", slug: "s1", description: "d", resource_version: "8" },
+    }),
+  });
+
+  const listed = await listSkills(transport);
+  assert.equal(listed.skills[0].resourceVersion, 7);
+  const got = await getSkill(transport, "sk-1");
+  assert.equal(got.skill.resourceVersion, 7);
+
+  await assert.rejects(
+    () => createSkill(transport, { files: [{ path: "SKILL.md", content: "# Hi" }], allSpaces: true }),
+    (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+  );
+  await assert.rejects(
+    () => proposeSkillVersion(transport, { skillId: "sk-1", files: [{ path: "SKILL.md", content: "# v2" }], expectedResourceVersion: 7 }),
+    (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+  );
+});
+
+test("cosmos/wave4 S2-11: invokeIntegrationAction surfaces unavailability instead of 'was not found'", async () => {
+  let invokeCalls = 0;
+  const { transport } = makeTransportWithFetch((call) => {
+    if (call.pathname === "/cloud-integrations/list") return makeJsonResponse({}, 501);
+    if (call.pathname === "/cloud-integrations/invoke-action") {
+      invokeCalls += 1;
+      return makeJsonResponse({});
+    }
+    return makeJsonResponse({}, 404);
+  });
+
+  await assert.rejects(
+    () => invokeIntegrationAction(transport, { integrationId: "slack", kind: "configure" }),
+    (err) =>
+      err instanceof CosmosApiError &&
+      err.status === 501 &&
+      err.code === "UNAVAILABLE" &&
+      /unavailable/i.test(err.message) &&
+      !/was not found/i.test(err.message),
+  );
+  assert.equal(invokeCalls, 0);
+});
+
+test("cosmos/wave4 S2-13 & S1B-6: unknown webhook type normalizes to 'unknown' and updateWebhook rejects capturedHeaders for non-bearer and unknown types", async () => {
+  let webhookType = "WEBHOOK_TYPE_FUTURE_THING";
+  let updateCalls = 0;
+  const { transport } = makeFakeTransport({
+    "/cloud-webhooks/webhooks/get": (body) => ({
+      webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: webhookType, active: true, captured_headers: [] }),
+    }),
+    "/cloud-webhooks/webhooks/update": () => {
+      updateCalls += 1;
+      return {};
+    },
+  });
+
+  const unknownWh = await getWebhook(transport, "wh-unk-1");
+  assert.equal(unknownWh.type, "unknown");
+
+  await assert.rejects(
+    () => updateWebhook(transport, { webhookId: "wh-unk-1", capturedHeaders: ["X-Custom"] }),
+    (err) => err instanceof CosmosApiError && err.status === 400 && err.code === "INVALID_INPUT",
+  );
+
+  webhookType = "WEBHOOK_TYPE_GITHUB";
+  await assert.rejects(
+    () => updateWebhook(transport, { webhookId: "wh-gh-1", capturedHeaders: ["X-Custom"] }),
+    (err) => err instanceof CosmosApiError && err.status === 400 && err.code === "INVALID_INPUT",
+  );
+  assert.equal(updateCalls, 0);
+});
+
+test("cosmos/wave4 S2-16: integration details preserve non-secret labels like 'Authenticated as' and 'Author' while redacting true secret keys", async () => {
+  const { transport } = makeFakeTransport({
+    "/cloud-integrations/list": () => ({
+      integrations: [
+        {
+          id: "gh",
+          label: "GitHub",
+          description: "",
+          connected: true,
+          status_kind: "ok",
+          status_label: "Connected",
+          details: [
+            { key: "authenticated_as", label: "Authenticated as", value: "octo-synth" },
+            { key: "author", label: "Author", value: "dev-synth" },
+            { key: "authority", label: "authority", value: "idp.example" },
+            { key: "authorized_user", label: "Authorized user", value: "user-synth" },
+            { key: "auth", label: "Auth", value: TOKEN_CANARY },
+            { key: "basic_auth", label: "Basic", value: TOKEN_CANARY },
+            { key: "basicAuth", label: "Credentials", value: TOKEN_CANARY },
+            { key: "auth_key", label: "Key", value: TOKEN_CANARY },
+            { key: "authKey", label: "Key", value: TOKEN_CANARY },
+            { key: "auth_code", label: "Code", value: TOKEN_CANARY },
+            { key: "proxy_auth", label: "Proxy", value: TOKEN_CANARY },
+            { key: "webhook_auth", label: "Webhook", value: TOKEN_CANARY },
+            { key: "ca_certificate", label: "CA", value: PEM_CANARY },
+            { key: "server_certificate", label: "Server", value: PEM_CANARY },
+            { key: "serverCertificate", label: "Server", value: PEM_CANARY },
+            { key: "client_cert", label: "Client", value: PEM_CANARY },
+            { key: "client_certificate", label: "Client Certificate", value: PEM_CANARY },
+            { key: "custom_label_auth", label: "Proxy Auth", value: TOKEN_CANARY },
+          ],
+          actions: [],
+        },
+      ],
+    }),
+  });
+
+  const listed = await listIntegrations(transport);
+  const byKey = new Map(listed.integrations[0].details.map((d) => [d.key, d.value]));
+  assert.equal(byKey.get("authenticated_as"), "octo-synth");
+  assert.equal(byKey.get("author"), "dev-synth");
+  assert.equal(byKey.get("authority"), "idp.example");
+  assert.equal(byKey.get("authorized_user"), "user-synth");
+  for (const secretKey of [
+    "auth",
+    "basic_auth",
+    "basicAuth",
+    "auth_key",
+    "authKey",
+    "auth_code",
+    "proxy_auth",
+    "webhook_auth",
+    "ca_certificate",
+    "server_certificate",
+    "serverCertificate",
+    "client_cert",
+    "client_certificate",
+    "custom_label_auth",
+  ]) {
+    assert.equal(byKey.get(secretKey), REDACTED_VALUE, `expected ${secretKey} to be redacted`);
+  }
+});
+
+test("cosmos/wave4 S2-18: listEventSources treats absent/null/empty event_sources_json as empty and rejects whitespace/non-string with INVALID_RESPONSE", async () => {
+  let payload = {};
+  const { transport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/list": () => payload,
+  });
+
+  for (const emptyPayload of [{}, { event_sources_json: null }, { event_sources_json: "" }]) {
+    payload = emptyPayload;
+    assert.deepEqual(await listEventSources(transport), { eventSources: [] });
+  }
+
+  for (const badField of ["   ", 123, [], {}, true]) {
+    payload = { event_sources_json: badField };
+    await assert.rejects(
+      () => listEventSources(transport),
+      (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+    );
+  }
+});
+
+test("cosmos/wave4r2 A-9: event source alias collisions fail before write while unrelated patches preserve untouched aliases", async () => {
+  let createPosts = 0;
+  const createTransport = makeFakeTransport({
+    "/cloud-triggers/event-sources/create": () => {
+      createPosts += 1;
+      return {};
+    },
+  });
+  for (const config of [
+    { webhook_config: { channel: "a" }, webhookConfig: { channel: "b" } },
+    { webhook_config: { channel_id: "a", channelId: "b" } },
+  ]) {
+    await assert.rejects(
+      () => createEventSource(createTransport.transport, { name: "Alias", eventSourceType: "webhook", config }),
+      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true,
+    );
+  }
+  assert.equal(createPosts, 0);
+
+  let updatePosts = 0;
+  let lastUpdatePayload;
+  const serverRaw = {
+    event_source_id: "es-alias-1",
+    name: "Alias Trigger",
+    event_source_type: 4,
+    active: true,
+    resource_version: 2,
+    webhook_config: { channel_id: "c1", channelId: "c2", keep_me: "yes" },
+    webhookConfig: { dup: true },
+  };
+  const { transport: patchTransport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/get": () => ({ event_source_json: JSON.stringify(serverRaw) }),
+    "/cloud-triggers/event-sources/update": (body) => {
+      updatePosts += 1;
+      lastUpdatePayload = JSON.parse(body.event_source_json);
+      return { event_source_json: JSON.stringify({ ...lastUpdatePayload, resource_version: 3 }) };
+    },
+  });
+
+  // Input alias collisions rejected before update POST (top-level and nested).
+  for (const configPatch of [
+    { webhook_config: { x: 1 }, webhookConfig: { x: 2 } },
+    { slack_config: { channel_id: "a", channelId: "b" } },
+  ]) {
+    await assert.rejects(
+      () => patchEventSource(patchTransport, { eventSourceId: "es-alias-1", expectedResourceVersion: 2, configPatch }),
+      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true,
+    );
+  }
+  assert.equal(updatePosts, 0);
+
+  // Patching a top-level colliding alias fails with CONFLICT (notDispatched: true).
+  await assert.rejects(
+    () => patchEventSource(patchTransport, {
+      eventSourceId: "es-alias-1",
+      expectedResourceVersion: 2,
+      configPatch: { webhook_config: { keep_me: "no" } },
+    }),
+    (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+  );
+  assert.equal(updatePosts, 0);
+
+  // Nested colliding alias fails with CONFLICT (notDispatched: true).
+  const nestedAliasServer = {
+    ...serverRaw,
+    webhookConfig: undefined,
+  };
+  delete nestedAliasServer.webhookConfig;
+  const { transport: nestedTransport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/get": () => ({ event_source_json: JSON.stringify(nestedAliasServer) }),
+    "/cloud-triggers/event-sources/update": (body) => {
+      updatePosts += 1;
+      lastUpdatePayload = JSON.parse(body.event_source_json);
+      return { event_source_json: JSON.stringify({ ...lastUpdatePayload, resource_version: 3 }) };
+    },
+  });
+  await assert.rejects(
+    () => patchEventSource(nestedTransport, {
+      eventSourceId: "es-alias-1",
+      expectedResourceVersion: 2,
+      configPatch: { webhook_config: { channel_id: "new" } },
+    }),
+    (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+  );
+  assert.equal(updatePosts, 0);
+
+  // Unrelated patch preserves untouched aliases intact.
+  await patchEventSource(nestedTransport, {
+    eventSourceId: "es-alias-1",
+    expectedResourceVersion: 2,
+    configPatch: { webhook_config: { keep_me: "updated" } },
+  });
+  assert.equal(updatePosts, 1);
+  assert.equal(lastUpdatePayload.webhook_config.channel_id, "c1");
+  assert.equal(lastUpdatePayload.webhook_config.channelId, "c2");
+  assert.equal(lastUpdatePayload.webhook_config.keep_me, "updated");
+});
+
+test("cosmos/wave4r2 A-10/A-17: missing active renders 'unknown', explicit false renders false, and patch_event_source refuses before approval", async () => {
+  let updatePosts = 0;
+  const { transport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/list": () => ({
+      event_sources_json: JSON.stringify([
+        { event_source_id: "es-unk-1", name: "No Active", event_source_type: 4, resource_version: 1 },
+        { event_source_id: "es-off-1", name: "Explicit Off", event_source_type: 4, active: false, resource_version: 1 },
+      ]),
+    }),
+    "/cloud-triggers/event-sources/get": (body) => ({
+      event_source_json: JSON.stringify(
+        body.event_source_id === "es-off-1"
+          ? { event_source_id: "es-off-1", name: "Explicit Off", event_source_type: 4, active: false, resource_version: 1 }
+          : { event_source_id: "es-unk-1", name: "No Active", event_source_type: 4, resource_version: 1 },
+      ),
+    }),
+    "/cloud-triggers/event-sources/update": () => {
+      updatePosts += 1;
+      return {};
+    },
+  });
+
+  await assert.rejects(
+    () => patchEventSource(transport, { eventSourceId: "es-unk-1", expectedResourceVersion: 1, name: "Renamed" }),
+    (err) => err instanceof CosmosApiError && err.code === "INVALID_RESPONSE" && err.notDispatched === true,
+  );
+  assert.equal(updatePosts, 0);
+
+  const prompts = [];
+  const { pi, state } = makeMockPi();
+  registerCosmosTools(pi, {
+    loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
+    transportFactory: async () => transport,
+  });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        prompts.push(prompt);
+        return "cancel";
+      },
+    },
+  });
+
+  const listedRes = await state.tools.get("cosmos_list_triggers").execute("r2-list", {}, undefined, undefined, ctx);
+  const listedText = listedRes.content.map((c) => c.text ?? "").join("\n");
+  assert.match(listedText, /"eventSourceId":\s*"es-unk-1"[\s\S]*?"active":\s*"unknown"/);
+  assert.match(listedText, /"eventSourceId":\s*"es-off-1"[\s\S]*?"active":\s*false/);
+  assert.doesNotMatch(listedText, /"active":\s*undefined/);
+
+  await state.tools.get("cosmos_delete_resource").execute(
+    "r2-del-unk",
+    { resourceType: "event_source", id: "es-unk-1" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.match(prompts[0].full, /Active:\s*unknown/);
+  assert.doesNotMatch(prompts[0].full, /Active:\s*undefined/);
+
+  const promptsBeforePatch = prompts.length;
+  const patchRes = await state.tools.get("cosmos_manage_triggers").execute(
+    "r2-patch-unk",
+    { action: "patch_event_source", eventSourceId: "es-unk-1", expectedResourceVersion: 1, name: "Renamed" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(patchRes.isError, true);
+  assert.match(patchRes.content[0].text, /unknown active state.*active: true or active: false/i);
+  assert.equal(prompts.length, promptsBeforePatch, "must not prompt for approval when active state is unknown");
+  assert.equal(updatePosts, 0);
+});
+
+test("cosmos/wave4r2 A-11/A-23: post-write INVALID_RESPONSE appends hint exactly once across skill, event-source, workflow, and webhook mutations", async () => {
+  const hintPhrase = "may already have taken effect";
+  const assertSingleHint = (err, label) => {
+    assert.ok(err instanceof CosmosApiError, `${label}: expected CosmosApiError`);
+    assert.equal(err.code, "INVALID_RESPONSE", `${label}: expected INVALID_RESPONSE`);
+    const count = err.message.split(hintPhrase).length - 1;
+    assert.equal(count, 1, `${label}: expected exactly 1 hint in "${err.message}"`);
+    return true;
+  };
+
+  const { transport } = makeFakeTransport({
+    "/cloud-agents/skills/create": () => ({}),
+    "/cloud-agents/skills/propose-version": () => ({}),
+    "/cloud-triggers/event-sources/create": () => ({}),
+    "/cloud-triggers/event-sources/get": () => ({
+      event_source_json: JSON.stringify({
+        event_source_id: "es-h1",
+        name: "Hint ES",
+        event_source_type: 4,
+        active: true,
+        resource_version: 1,
+      }),
+    }),
+    "/cloud-triggers/event-sources/update": () => ({}),
+    "/cloud-triggers/workflows/create": () => ({}),
+    "/cloud-triggers/workflows/update": () => ({}),
+    "/cloud-webhooks/webhooks/create": () => ({}),
+    "/cloud-webhooks/webhooks/update": () => ({}),
+    "/cloud-webhooks/webhooks/set-secret": () => ({}),
+  });
+
+  const cases = [
+    ["createSkill", () => createSkill(transport, { files: [{ path: "SKILL.md", content: "# Hi" }], allSpaces: true })],
+    ["proposeSkillVersion", () => proposeSkillVersion(transport, { skillId: "sk-1", files: [{ path: "SKILL.md", content: "# Hi" }] })],
+    ["createEventSource", () => createEventSource(transport, { name: "ES", eventSourceType: "webhook", config: { webhook_config: {} } })],
+    ["patchEventSource", () => patchEventSource(transport, { eventSourceId: "es-h1", expectedResourceVersion: 1, name: "ES2" })],
+    ["createWorkflow", () => createWorkflow(transport, { eventSourceId: "es-h1", name: "WF", expertId: "exp-1" })],
+    ["updateWorkflow", () => updateWorkflow(transport, { workflowId: "wf-1", expectedResourceVersion: 1, name: "WF2" })],
+    ["createWebhook", () => createWebhook(transport, { type: "github" })],
+    ["updateWebhook", () => updateWebhook(transport, { webhookId: "wh-1", description: "Updated" })],
+    ["setWebhookSecret", () => setWebhookSecret(transport, { webhookId: "wh-1", secret: "synth-secret-value-1" })],
+  ];
+
+  for (const [label, run] of cases) {
+    await assert.rejects(run, (err) => assertSingleHint(err, label));
+  }
 });

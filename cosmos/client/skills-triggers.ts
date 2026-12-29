@@ -1,6 +1,7 @@
 // Transport-backed cloud skills, event sources (triggers), and cloud events operations for Augment Cosmos.
 
 import {
+  CosmosApiError,
   MAX_READ_RETRIES,
   MAX_REDACT_DEPTH,
   PROTOTYPE_KEYS,
@@ -14,17 +15,21 @@ import {
   isOptionalUnavailable,
   isRedactedOutputKey,
   makeConflictError,
-  makeInputError,
   makeInvalidResponseError,
+  makeValidationError,
+  parsePostWriteResponse,
   parseProtoInt64,
   redactCosmosSecretObject,
   requireEntityRecord,
+  requireNonNegativeSafeInt,
+  requirePositiveSafeInt,
   requireResponseId,
+  requireSingleLineText,
   validateSingleLineName,
+  validateSingleLineText,
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
-import { nonEmptyString } from "../../shared/utils.ts";
 import {
   COSMOS_EVENT_SOURCE_TYPE_CODE,
   isRecord,
@@ -51,18 +56,27 @@ import {
 const SKILL_IMPORT_TIMEOUT_MS = 190_000;
 const EVENT_SOURCE_TYPE_CONFIG_KEY_RE = /(_config|Config)$/;
 
-const RESERVED_EVENT_SOURCE_KEYS: ReadonlySet<string> = new Set([
+const SERVER_OWNED_EVENT_SOURCE_KEYS: ReadonlySet<string> = new Set([
+  "id",
   "eventsourceid",
-  "name",
-  "eventsourcetype",
-  "active",
-  "resourceversion",
   "slug",
   "desiredslug",
-  "tenantid",
   "userid",
+  "resourceversion",
   "createdat",
   "updatedat",
+  "createdby",
+  "updatedby",
+  "tenantid",
+  "spaceid",
+  "type",
+  "eventsourcetype",
+  "name",
+  "active",
+]);
+
+const RESERVED_EVENT_SOURCE_KEYS: ReadonlySet<string> = new Set([
+  ...SERVER_OWNED_EVENT_SOURCE_KEYS,
   "proto",
   "constructor",
   "prototype",
@@ -128,8 +142,6 @@ const EVENT_SOURCE_TYPE_BY_NAME: Readonly<Record<string, Exclude<CosmosEventSour
   event_source_type_teams: "teams",
   event_source_type_azure_devops: "azure_devops",
 };
-
-// --- Cloud Skills ---
 
 export interface ListSkillsParams {
   query?: string;
@@ -226,7 +238,7 @@ function parseSkill(raw: unknown): CosmosSkill {
     spaceIds: asStringArray(obj.space_ids),
     manualOnly: obj.manual_only === true,
     runtimePath: asString(obj.runtime_path),
-    resourceVersion: asNumber(obj.resource_version),
+    resourceVersion: parseProtoInt64(obj.resource_version),
     updatedAt: asString(obj.updated_at),
   };
 }
@@ -235,6 +247,7 @@ function parseSkillMutationResult(
   data: JsonRecord,
   action: string,
   endpoint: string,
+  expectedSkillId?: string,
 ): { skill: CosmosSkill; version?: CosmosSkillVersion } {
   if (!isRecord(data.skill)) {
     throw makeInvalidResponseError(
@@ -243,19 +256,21 @@ function parseSkillMutationResult(
       endpoint,
     );
   }
+  const skill = parseSkill(data.skill);
+  requireResponseId(skill.skillId, expectedSkillId, "skill", endpoint);
   return {
-    skill: parseSkill(data.skill),
+    skill,
     ...(isRecord(data.version) ? { version: parseSkillVersion(data.version) } : {}),
   };
 }
 
 function validateSkillFiles(files: readonly CosmosSkillFile[], endpoint: string): Array<{ path: string; content: string }> {
   if (!Array.isArray(files) || files.length === 0) {
-    throw makeInputError("Invalid files: must be a non-empty array of { path, content }.", endpoint);
+    throw makeValidationError("Invalid files: must be a non-empty array of { path, content }.", endpoint);
   }
   return files.map((file, idx) => {
     if (!isRecord(file) || typeof file.path !== "string" || file.path.trim().length === 0 || typeof file.content !== "string") {
-      throw makeInputError(`Invalid files[${idx}]: requires non-empty path and string content.`, endpoint);
+      throw makeValidationError(`Invalid files[${idx}]: requires non-empty path and string content.`, endpoint);
     }
     return { path: file.path, content: file.content };
   });
@@ -268,13 +283,12 @@ function validateSkillSpaceScope(
 ): { space_ids: string[]; all_spaces: boolean } {
   const wantsAll = allSpaces === true;
   const hasArray = Array.isArray(spaceIds);
-  const trimmedIds = hasArray ? spaceIds.map((id) => (typeof id === "string" ? id.trim() : "")) : [];
-  if (hasArray && trimmedIds.some((id) => id.length === 0)) {
-    throw makeInputError("Invalid spaceIds: every entry must be a non-empty string.", endpoint);
-  }
+  const trimmedIds = hasArray
+    ? spaceIds.map((id, idx) => requireSingleLineText(id, `spaceIds[${idx}]`, endpoint))
+    : [];
   const hasSpaces = trimmedIds.length > 0;
   if (wantsAll === hasSpaces) {
-    throw makeInputError("Specify exactly one of allSpaces: true or a non-empty spaceIds list.", endpoint);
+    throw makeValidationError("Specify exactly one of allSpaces: true or a non-empty spaceIds list.", endpoint);
   }
   return { space_ids: wantsAll ? [] : trimmedIds, all_spaces: wantsAll };
 }
@@ -283,10 +297,13 @@ export async function listSkills(
   transport: CosmosTransport,
   params?: ListSkillsParams,
 ): Promise<CosmosListSkillsResult> {
+  const endpoint = "/cloud-agents/skills/list";
+  const query = params?.query !== undefined ? validateSingleLineText(params.query, "query", endpoint) : "";
+  const spaceId = params?.spaceId !== undefined ? validateSingleLineText(params.spaceId, "spaceId", endpoint) : "";
   try {
     const data = await transport.postJson(
-      "/cloud-agents/skills/list",
-      { query: params?.query ?? "", space_id: params?.spaceId ?? "" },
+      endpoint,
+      { query, space_id: spaceId },
       { maxRetries: MAX_READ_RETRIES, signal: params?.signal },
     );
     return { skills: Array.isArray(data.skills) ? data.skills.map(parseSkill) : [] };
@@ -302,12 +319,13 @@ export async function getSkill(
   signal?: AbortSignal,
 ): Promise<CosmosSkillDetail> {
   const endpoint = "/cloud-agents/skills/get";
+  const validSkillId = requireSingleLineText(skillId, "skillId", endpoint);
   const data = await transport.postJson(
     endpoint,
-    { skill_id: skillId },
+    { skill_id: validSkillId },
     { maxRetries: MAX_READ_RETRIES, signal },
   );
-  const rawSkill = requireEntityRecord(data.skill, "skill_id", skillId, "skill", endpoint);
+  const rawSkill = requireEntityRecord(data.skill, "skill_id", validSkillId, "skill", endpoint);
   return {
     skill: parseSkill(rawSkill),
     ...(isRecord(data.current) ? { current: parseSkillVersion(data.current) } : {}),
@@ -328,7 +346,7 @@ export async function createSkill(
     { files, change_note: params.changeNote ?? "", ...scope },
     { maxRetries: 0, signal: params.signal },
   );
-  return parseSkillMutationResult(data, "create skill", endpoint);
+  return parsePostWriteResponse(() => parseSkillMutationResult(data, "create skill", endpoint));
 }
 
 function hasDisallowedSourceUserinfo(source: string): boolean {
@@ -372,12 +390,9 @@ export async function previewSkillImport(
   signal?: AbortSignal,
 ): Promise<CosmosSkillImportPreview> {
   const endpoint = "/cloud-agents/skills/preview-import";
-  const trimmedSource = nonEmptyString(source);
-  if (!trimmedSource) {
-    throw makeInputError("Invalid source: must be a non-empty string.", endpoint);
-  }
+  const trimmedSource = requireSingleLineText(source, "source", endpoint);
   if (hasDisallowedSourceUserinfo(trimmedSource)) {
-    throw makeInputError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
+    throw makeValidationError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
   }
   const data = await transport.postJson(
     endpoint,
@@ -411,22 +426,20 @@ export async function importSkills(
   params: ImportSkillsParams,
 ): Promise<CosmosSkillImportResult> {
   const endpoint = "/cloud-agents/skills/import";
-  const trimmedSource = nonEmptyString(params.source);
-  if (!trimmedSource) {
-    throw makeInputError("Invalid source: must be a non-empty string.", endpoint);
-  }
+  const trimmedSource = requireSingleLineText(params.source, "source", endpoint);
   if (hasDisallowedSourceUserinfo(trimmedSource)) {
-    throw makeInputError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
+    throw makeValidationError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
   }
-  if (!Array.isArray(params.paths) || params.paths.length === 0 || params.paths.some((p) => typeof p !== "string" || p.trim().length === 0)) {
-    throw makeInputError("Invalid paths: must be a non-empty array of non-empty strings.", endpoint);
+  if (!Array.isArray(params.paths) || params.paths.length === 0) {
+    throw makeValidationError("Invalid paths: must be a non-empty array of non-empty strings.", endpoint);
   }
+  const paths = params.paths.map((p, idx) => requireSingleLineText(p, `paths[${idx}]`, endpoint));
   const scope = validateSkillSpaceScope(params.spaceIds, params.allSpaces, endpoint);
   const data = await transport.postJson(
     endpoint,
     {
       source: trimmedSource,
-      paths: [...params.paths],
+      paths,
       keep_in_sync: false,
       ...scope,
     },
@@ -444,20 +457,22 @@ export async function proposeSkillVersion(
   params: ProposeSkillVersionParams,
 ): Promise<{ skill: CosmosSkill; version?: CosmosSkillVersion }> {
   const endpoint = "/cloud-agents/skills/propose-version";
+  const skillId = requireSingleLineText(params.skillId, "skillId", endpoint);
   const files = validateSkillFiles(params.files, endpoint);
+  const expectedResourceVersion = params.expectedResourceVersion !== undefined
+    ? requireNonNegativeSafeInt(params.expectedResourceVersion, "expectedResourceVersion", endpoint)
+    : undefined;
   const body: JsonRecord = {
-    skill_id: params.skillId,
+    skill_id: skillId,
     files,
     change_note: params.changeNote ?? "",
-    ...(params.expectedResourceVersion !== undefined
-      ? { expected_resource_version: params.expectedResourceVersion }
+    ...(expectedResourceVersion !== undefined
+      ? { expected_resource_version: expectedResourceVersion }
       : {}),
   };
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  return parseSkillMutationResult(data, "propose skill version", endpoint);
+  return parsePostWriteResponse(() => parseSkillMutationResult(data, "propose skill version", endpoint, skillId));
 }
-
-// --- Cloud Triggers (Event Sources) ---
 
 export interface CreateEventSourceParams {
   name: string;
@@ -477,7 +492,7 @@ function normalizeEventSourceType(raw: unknown): CosmosEventSourceType {
 
 function eventSourceTypeToCode(type: CosmosEventSourceType, endpoint: string): number {
   if (type === "unknown" || !Object.hasOwn(COSMOS_EVENT_SOURCE_TYPE_CODE, type)) {
-    throw makeInputError(`Invalid or unknown eventSourceType: ${String(type)}`, endpoint);
+    throw makeValidationError(`Invalid or unknown eventSourceType: ${String(type)}`, endpoint);
   }
   return COSMOS_EVENT_SOURCE_TYPE_CODE[type];
 }
@@ -485,14 +500,14 @@ function eventSourceTypeToCode(type: CosmosEventSourceType, endpoint: string): n
 function assertNoReservedTopLevelKeys(config: JsonRecord, endpoint: string): void {
   for (const key of Object.keys(config)) {
     if (PROTOTYPE_KEYS.has(key) || RESERVED_EVENT_SOURCE_KEYS.has(canonicalizeKey(key))) {
-      throw makeInputError(`Disallowed reserved event source key: ${key}`, endpoint);
+      throw makeValidationError(`Disallowed reserved event source key: ${key}`, endpoint);
     }
   }
 }
 
 function assertSafeConfigPatch(value: unknown, endpoint: string, path = "configPatch"): void {
   if (typeof value === "string" && REDACTION_MARKER_RE.test(value)) {
-    throw makeInputError(`Refusing redaction marker placeholder at ${path} to protect hidden secrets.`, endpoint);
+    throw makeValidationError(`Refusing redaction marker placeholder at ${path} to protect hidden secrets.`, endpoint);
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
@@ -501,12 +516,35 @@ function assertSafeConfigPatch(value: unknown, endpoint: string, path = "configP
     return;
   }
   if (!isRecord(value)) return;
+  const seenCanonical = new Set<string>();
   for (const [key, val] of Object.entries(value)) {
     if (PROTOTYPE_KEYS.has(key)) {
-      throw makeInputError(`Disallowed prototype key "${key}" at ${path}.${key}`, endpoint);
+      throw makeValidationError(`Disallowed prototype key "${key}" at ${path}.${key}`, endpoint);
     }
+    const canon = canonicalizeKey(key);
+    if (seenCanonical.has(canon)) {
+      throw makeValidationError(`Conflicting alias key "${key}" at ${path}.${key}`, endpoint);
+    }
+    seenCanonical.add(canon);
     assertSafeConfigPatch(val, endpoint, `${path}.${key}`);
   }
+}
+
+function validateEventSourceConfigInput(config: unknown, field: string, endpoint: string): JsonRecord {
+  if (!isRecord(config)) {
+    throw makeValidationError(`Invalid ${field}: expected a plain object.`, endpoint);
+  }
+  assertNoReservedTopLevelKeys(config, endpoint);
+  assertSafeConfigPatch(config, endpoint, field);
+  for (const key of Object.keys(config)) {
+    if (!EVENT_SOURCE_TYPE_CONFIG_KEY_RE.test(key)) {
+      throw makeValidationError(
+        `Unrecognized top-level event source config key: ${key} (expected key ending in _config or Config).`,
+        endpoint,
+      );
+    }
+  }
+  return config;
 }
 
 function isEventSourceTypeConfigKey(key: string): boolean {
@@ -525,21 +563,34 @@ function extractEventSourceTypeConfig(raw: JsonRecord): JsonRecord {
   );
 }
 
-function deepMergeRecords(base: JsonRecord, patch: JsonRecord): JsonRecord {
+function deepMergeRecords(base: JsonRecord, patch: JsonRecord, endpoint: string, path = "configPatch"): JsonRecord {
   const entries = new Map<string, unknown>(Object.entries(base));
-  const canonicalToKey = new Map<string, string>();
+  const canonicalToKeys = new Map<string, string[]>();
   for (const key of entries.keys()) {
-    canonicalToKey.set(canonicalizeKey(key), key);
+    const canon = canonicalizeKey(key);
+    const list = canonicalToKeys.get(canon);
+    if (list) list.push(key);
+    else canonicalToKeys.set(canon, [key]);
   }
   for (const [key, patchVal] of Object.entries(patch)) {
     const canon = canonicalizeKey(key);
-    const targetKey = entries.has(key) ? key : (canonicalToKey.get(canon) ?? key);
+    const matches = canonicalToKeys.get(canon);
+    if (matches && matches.length > 1) {
+      throw makeConflictError(
+        `Existing event source config has conflicting alias keys (${matches.join(", ")}) for "${key}" at ${path}.`,
+        endpoint,
+        true,
+      );
+    }
+    const targetKey = entries.has(key) ? key : (matches?.[0] ?? key);
     const baseVal = entries.get(targetKey);
     entries.set(
       targetKey,
-      isRecord(baseVal) && isRecord(patchVal) ? deepMergeRecords(baseVal, patchVal) : cloneJsonValue(patchVal),
+      isRecord(baseVal) && isRecord(patchVal)
+        ? deepMergeRecords(baseVal, patchVal, endpoint, `${path}.${key}`)
+        : cloneJsonValue(patchVal),
     );
-    canonicalToKey.set(canon, targetKey);
+    canonicalToKeys.set(canon, [targetKey]);
   }
   return Object.fromEntries(entries);
 }
@@ -567,7 +618,7 @@ function parseEventSource(raw: JsonRecord): CosmosEventSource {
     eventSourceId,
     name: asRawString(raw.name) ?? eventSourceId,
     eventSourceType: normalizeEventSourceType(raw.event_source_type ?? raw.eventSourceType),
-    active: typeof raw.active === "boolean" ? raw.active : true,
+    ...(typeof raw.active === "boolean" ? { active: raw.active } : {}),
     resourceVersion: parseProtoInt64(raw.resource_version ?? raw.resourceVersion),
     slug: asString(raw.slug),
     config: redactCosmosSecretObject(rawTypeConfig, MAX_REDACT_DEPTH, isRedactedOutputKey) as JsonRecord,
@@ -581,9 +632,15 @@ export async function listEventSources(
   const endpoint = "/cloud-triggers/event-sources/list";
   try {
     const data = await transport.postJson(endpoint, {}, { maxRetries: MAX_READ_RETRIES, signal });
-    const rawJson = typeof data.event_sources_json === "string" && data.event_sources_json.trim().length > 0
-      ? data.event_sources_json
-      : "[]";
+    const rawField = data.event_sources_json;
+    if (rawField !== undefined && rawField !== null && typeof rawField !== "string") {
+      throw makeInvalidResponseError(
+        `Cosmos event sources list event_sources_json was not a string (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    const rawJson = rawField === undefined || rawField === null || rawField === "" ? "[]" : rawField;
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawJson);
@@ -610,13 +667,14 @@ export async function getEventSource(
   signal?: AbortSignal,
 ): Promise<CosmosEventSource> {
   const endpoint = "/cloud-triggers/event-sources/get";
+  const validId = requireSingleLineText(eventSourceId, "eventSourceId", endpoint);
   const data = await transport.postJson(
     endpoint,
-    { event_source_id: eventSourceId },
+    { event_source_id: validId },
     { maxRetries: MAX_READ_RETRIES, signal },
   );
   const rawSource = parseEventSourceJsonObject(data.event_source_json, endpoint);
-  requireResponseId(rawSource.event_source_id ?? rawSource.eventSourceId, eventSourceId, "event source", endpoint);
+  requireResponseId(rawSource.event_source_id ?? rawSource.eventSourceId, validId, "event source", endpoint);
   return parseEventSource(rawSource);
 }
 
@@ -628,84 +686,94 @@ export async function createEventSource(
   const endpoint = "/cloud-triggers/event-sources/create";
   const name = validateSingleLineName(params.name, "name", endpoint);
   const typeCode = eventSourceTypeToCode(params.eventSourceType, endpoint);
-  if (!isRecord(params.config)) {
-    throw makeInputError("Invalid config: expected a plain object.", endpoint);
-  }
-  assertNoReservedTopLevelKeys(params.config, endpoint);
+  const desiredSlug = params.desiredSlug !== undefined
+    ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint)
+    : undefined;
+  const validatedConfig = validateEventSourceConfigInput(params.config, "config", endpoint);
   const payload = {
-    ...(cloneJsonValue(params.config) as JsonRecord),
+    ...(cloneJsonValue(validatedConfig) as JsonRecord),
     name,
     event_source_type: typeCode,
   };
   const body: JsonRecord = {
-    ...(params.desiredSlug ? { desired_slug: params.desiredSlug } : {}),
+    ...(desiredSlug !== undefined ? { desired_slug: desiredSlug } : {}),
     event_source_json: JSON.stringify(payload),
   };
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  const createdRaw = parseEventSourceJsonObject(data.event_source_json, endpoint);
-  requireResponseId(createdRaw.event_source_id ?? createdRaw.eventSourceId, undefined, "event source", endpoint);
-  return parseEventSource(createdRaw);
+  return parsePostWriteResponse(() => {
+    const createdRaw = parseEventSourceJsonObject(data.event_source_json, endpoint);
+    requireResponseId(createdRaw.event_source_id ?? createdRaw.eventSourceId, undefined, "event source", endpoint);
+    return parseEventSource(createdRaw);
+  });
 }
 
-// Non-idempotent mutation: zero automatic retries; raw read-modify-write preserves hidden secrets.
+// Non-idempotent mutation: zero automatic retries; raw read-modify-write preserves hidden secrets and unknown fields.
 export async function patchEventSource(
   transport: CosmosTransport,
   params: CosmosEventSourcePatch,
 ): Promise<CosmosEventSource> {
   const getEndpoint = "/cloud-triggers/event-sources/get";
   const updateEndpoint = "/cloud-triggers/event-sources/update";
-  const resolvedNameInput = params.name !== undefined ? validateSingleLineName(params.name, "name", updateEndpoint) : undefined;
-  if (params.configPatch !== undefined) {
-    if (!isRecord(params.configPatch)) {
-      throw makeInputError("Invalid configPatch: expected a plain object.", updateEndpoint);
-    }
-    assertNoReservedTopLevelKeys(params.configPatch, updateEndpoint);
-    assertSafeConfigPatch(params.configPatch, updateEndpoint);
-    for (const key of Object.keys(params.configPatch)) {
-      if (!EVENT_SOURCE_TYPE_CONFIG_KEY_RE.test(key)) {
-        throw makeInputError(
-          `Unrecognized top-level event source config key: ${key} (expected key ending in _config or Config).`,
-          updateEndpoint,
-        );
-      }
-    }
+  const eventSourceId = requireSingleLineText(params.eventSourceId, "eventSourceId", updateEndpoint);
+  if (params.expectedResourceVersion !== undefined) {
+    requireNonNegativeSafeInt(params.expectedResourceVersion, "expectedResourceVersion", updateEndpoint);
   }
+  const resolvedNameInput = params.name !== undefined ? validateSingleLineName(params.name, "name", updateEndpoint) : undefined;
+  const validatedPatch = params.configPatch !== undefined
+    ? validateEventSourceConfigInput(params.configPatch, "configPatch", updateEndpoint)
+    : undefined;
 
   const getData = await transport.postJson(
     getEndpoint,
-    { event_source_id: params.eventSourceId },
+    { event_source_id: eventSourceId },
     { maxRetries: MAX_READ_RETRIES, signal: params.signal },
   );
   const rawSource = parseEventSourceJsonObject(getData.event_source_json, getEndpoint);
-  requireResponseId(rawSource.event_source_id ?? rawSource.eventSourceId, params.eventSourceId, "event source", getEndpoint);
+  requireResponseId(rawSource.event_source_id ?? rawSource.eventSourceId, eventSourceId, "event source", getEndpoint);
   const currentVersion = parseProtoInt64(rawSource.resource_version ?? rawSource.resourceVersion);
   if (currentVersion === undefined || currentVersion !== params.expectedResourceVersion) {
     throw makeConflictError(
-      `Event source ${params.eventSourceId} resource_version mismatch (expected ${params.expectedResourceVersion}, actual ${currentVersion ?? "missing"}).`,
+      `Event source ${eventSourceId} resource_version mismatch (expected ${params.expectedResourceVersion}, actual ${currentVersion ?? "missing"}).`,
       updateEndpoint,
       true,
     );
   }
   const sourceType = normalizeEventSourceType(rawSource.event_source_type ?? rawSource.eventSourceType);
   const typeCode = eventSourceTypeToCode(sourceType, updateEndpoint);
-  const resolvedName = resolvedNameInput ?? asRawString(rawSource.name) ?? params.eventSourceId;
-  const resolvedActive = params.active !== undefined
-    ? params.active
-    : typeof rawSource.active === "boolean"
-      ? rawSource.active
-      : true;
+  const resolvedName = resolvedNameInput ?? asRawString(rawSource.name) ?? eventSourceId;
+  const rawActive = typeof rawSource.active === "boolean" ? rawSource.active : undefined;
+  const resolvedActive = params.active !== undefined ? params.active : rawActive;
+  if (resolvedActive === undefined) {
+    throw new CosmosApiError({
+      message: `Cosmos event source ${eventSourceId} response omitted boolean active state (${getEndpoint}).`,
+      status: 502,
+      code: "INVALID_RESPONSE",
+      retryable: false,
+      endpoint: getEndpoint,
+      notDispatched: true,
+    });
+  }
   const rawTypeConfig = extractEventSourceTypeConfig(rawSource);
-  const mergedTypeConfig = params.configPatch
-    ? deepMergeRecords(rawTypeConfig, extractEventSourceTypeConfig(params.configPatch))
+  const mergedTypeConfig = validatedPatch
+    ? deepMergeRecords(rawTypeConfig, extractEventSourceTypeConfig(validatedPatch), updateEndpoint)
     : rawTypeConfig;
 
-  const payload: JsonRecord = {
-    ...mergedTypeConfig,
-    event_source_id: params.eventSourceId,
-    name: resolvedName,
-    event_source_type: typeCode,
-    active: resolvedActive,
-  };
+  // Clone raw server object minus canonicalized server-owned read-only metadata, then re-set canonical fields.
+  const payload: JsonRecord = {};
+  for (const [key, val] of Object.entries(rawSource)) {
+    if (PROTOTYPE_KEYS.has(key)) continue;
+    if (SERVER_OWNED_EVENT_SOURCE_KEYS.has(canonicalizeKey(key))) continue;
+    if (isEventSourceTypeConfigKey(key)) continue;
+    payload[key] = cloneJsonValue(val);
+  }
+  for (const [key, val] of Object.entries(mergedTypeConfig)) {
+    payload[key] = val;
+  }
+  payload.event_source_id = eventSourceId;
+  payload.name = resolvedName;
+  payload.event_source_type = typeCode;
+  payload.active = resolvedActive;
+
   const data = await transport.postJson(
     updateEndpoint,
     {
@@ -714,9 +782,11 @@ export async function patchEventSource(
     },
     { maxRetries: 0, signal: params.signal },
   );
-  const updatedRaw = parseEventSourceJsonObject(data.event_source_json, updateEndpoint);
-  requireResponseId(updatedRaw.event_source_id ?? updatedRaw.eventSourceId, params.eventSourceId, "event source", updateEndpoint);
-  return parseEventSource(updatedRaw);
+  return parsePostWriteResponse(() => {
+    const updatedRaw = parseEventSourceJsonObject(data.event_source_json, updateEndpoint);
+    requireResponseId(updatedRaw.event_source_id ?? updatedRaw.eventSourceId, eventSourceId, "event source", updateEndpoint);
+    return parseEventSource(updatedRaw);
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -726,20 +796,22 @@ export async function deleteEventSources(
   signal?: AbortSignal,
 ): Promise<{ success: boolean; deletedIds: string[]; failedIds: string[] }> {
   const endpoint = "/cloud-triggers/event-sources/delete";
-  if (!Array.isArray(eventSourceIds) || eventSourceIds.length === 0 || eventSourceIds.some((id) => typeof id !== "string" || id.trim().length === 0)) {
-    throw makeInputError("Invalid eventSourceIds: must be a non-empty array of non-empty IDs.", endpoint);
+  if (!Array.isArray(eventSourceIds) || eventSourceIds.length === 0) {
+    throw makeValidationError("Invalid eventSourceIds: must be a non-empty array of non-empty IDs.", endpoint);
+  }
+  const validatedIds: string[] = [];
+  for (const [idx, rawId] of eventSourceIds.entries()) {
+    validatedIds.push(requireSingleLineText(rawId, `eventSourceIds[${idx}]`, endpoint));
   }
   const data = await transport.postJson(
     endpoint,
-    { event_source_ids: [...eventSourceIds] },
+    { event_source_ids: validatedIds },
     { maxRetries: 0, signal },
   );
   const deletedIds = asStringArray(data.deleted_event_source_ids);
   const failedIds = asStringArray(data.failed_event_source_ids);
   return { success: data.success !== false && failedIds.length === 0, deletedIds, failedIds };
 }
-
-// --- Cloud Events ---
 
 export interface ListEventsParams {
   limit?: number;
@@ -780,17 +852,18 @@ export async function listEvents(
   transport: CosmosTransport,
   params?: ListEventsParams,
 ): Promise<CosmosListEventsResult> {
+  const endpoint = "/cloud-events/events/list";
   const body: JsonRecord = {};
-  if (params?.limit !== undefined) body.limit = params.limit;
-  if (params?.pageToken) body.page_token = params.pageToken;
-  if (params?.source) body.source = params.source;
-  if (params?.eventType) body.event_type = params.eventType;
-  if (params?.since) body.since = params.since;
-  if (params?.until) body.until = params.until;
+  if (params?.limit !== undefined) body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
+  if (params?.pageToken) body.page_token = validateSingleLineText(params.pageToken, "pageToken", endpoint);
+  if (params?.source) body.source = validateSingleLineText(params.source, "source", endpoint);
+  if (params?.eventType) body.event_type = validateSingleLineText(params.eventType, "eventType", endpoint);
+  if (params?.since) body.since = validateSingleLineText(params.since, "since", endpoint);
+  if (params?.until) body.until = validateSingleLineText(params.until, "until", endpoint);
   if (params?.filterPayload) body.filter_payload = params.filterPayload;
   try {
     const data = await transport.postJson(
-      "/cloud-events/events/list",
+      endpoint,
       body,
       { maxRetries: MAX_READ_RETRIES, signal: params?.signal },
     );

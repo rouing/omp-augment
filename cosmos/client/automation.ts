@@ -11,7 +11,6 @@ import {
   asString,
   asStringArray,
   canonicalizeKey,
-  canonicalizeSecurityKey,
   cloneJsonValue,
   isOptionalUnavailable,
   isPlainObject,
@@ -19,6 +18,7 @@ import {
   makeInvalidResponseError,
   makeNotFoundError,
   makeValidationError,
+  parsePostWriteResponse,
   parseVersionField,
   redactCosmosSecretObject,
   requireNonNegativeSafeInt,
@@ -28,6 +28,7 @@ import {
   sanitizeErrorSnippet,
   sanitizeForDisplay,
   stripControlChars,
+  validateHttpsUrl,
   validateSingleLineName,
   validateSingleLineText,
   type CosmosTransport,
@@ -112,8 +113,13 @@ export const RESERVED_WORKFLOW_KEYS: ReadonlySet<string> = new Set([
   "constructor",
   "prototype",
 ]);
-const EXTRA_SECRET_DETAIL_RE = /auth|certificate/;
-const WHITESPACE_RE = /\s/;
+const SECRET_DETAIL_WORD_RE = /(?:^|[^a-z0-9])(?:auth|certs?)(?:$|[^a-z0-9])|certificate/;
+
+function isSecretDetailKeyOrLabel(raw: string): boolean {
+  if (isRedactedOutputKey(raw)) return true;
+  const words = sanitizeForDisplay(raw).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return SECRET_DETAIL_WORD_RE.test(words);
+}
 
 function parseJsonString(raw: unknown, field: string, endpoint: string): unknown {
   if (typeof raw !== "string") {
@@ -143,11 +149,11 @@ function assertNoPrototypeKeys(value: unknown, field: string, endpoint: string):
   }
 }
 
-function requireWebhookProto(type: unknown, endpoint: string, requireCreatable: boolean): string {
+function requireWebhookProto(type: unknown, endpoint: string, mode: "creatable" | "any"): string {
   if (typeof type !== "string" || type === "unknown" || !Object.hasOwn(COSMOS_WEBHOOK_TYPE_TO_PROTO, type)) {
     throw makeValidationError("Invalid webhook type.", endpoint);
   }
-  if (requireCreatable && !CREATABLE_WEBHOOK_TYPE_SET.has(type)) {
+  if (mode === "creatable" && !CREATABLE_WEBHOOK_TYPE_SET.has(type)) {
     throw makeValidationError(`Webhook type "${type}" cannot be created via the API.`, endpoint);
   }
   return COSMOS_WEBHOOK_TYPE_TO_PROTO[type as Exclude<CosmosWebhookType, "unknown">];
@@ -177,11 +183,12 @@ function exceedsCapturedHeadersLimit(raw: unknown): boolean {
 export function assertCapturedHeadersAllowed(
   type: CosmosWebhookType,
   headers: readonly string[] | undefined,
+  endpoint = "/cloud-webhooks/webhooks/create",
 ): void {
   if (headers && headers.length > 0 && type !== "bearer") {
     throw makeValidationError(
       `capturedHeaders are only supported for "bearer" webhooks, not "${type}".`,
-      "/cloud-webhooks/webhooks/create",
+      endpoint,
     );
   }
 }
@@ -232,12 +239,15 @@ const OUTPUT_FORMS = [
   (t: string): string => oneLineForOutput(displayForOutput(t)),
 ] as const;
 
+type DecodedByteEncoding = "percent" | "form";
+
 // Zero-allocation UTF-8 / %XX / + byte traversal (lone surrogates emit U+FFFD to match TextEncoder).
 function walkDecodedBytes(
   text: string,
-  plusAsSpace: boolean,
+  encoding: DecodedByteEncoding,
   onByte: (byte: number, start: number) => boolean,
 ): void {
+  const plusAsSpace = encoding === "form";
   for (let i = 0; i < text.length; ) {
     const code = text.charCodeAt(i);
     if (code === 0x25 && i + 2 < text.length) {
@@ -291,13 +301,13 @@ function matchesBytesStreaming(
   text: string,
   needle: Uint8Array,
   lps: Int32Array,
-  plusAsSpace: boolean,
+  encoding: DecodedByteEncoding,
 ): boolean {
   const m = needle.length;
   let j = 0;
   let found = false;
 
-  walkDecodedBytes(text, plusAsSpace, (byte) => {
+  walkDecodedBytes(text, encoding, (byte) => {
     while (j > 0 && byte !== needle[j]) j = lps[j - 1] ?? 0;
     if (byte === needle[j]) j++;
     if (j === m) {
@@ -316,9 +326,9 @@ function matchesSuffixAfterPercent(
   fullBytes: Uint8Array,
   skip: 1 | 2,
   suffix: { readonly bytes: Uint8Array; readonly lps: Int32Array },
-  plusAsSpace: boolean,
+  encoding: DecodedByteEncoding,
 ): boolean {
-  if (!matchesBytesStreaming(text, suffix.bytes, suffix.lps, plusAsSpace)) return false;
+  if (!matchesBytesStreaming(text, suffix.bytes, suffix.lps, encoding)) return false;
   const { bytes: needle, lps } = suffix;
   const m = needle.length;
   const ring = new Int32Array(m);
@@ -326,7 +336,7 @@ function matchesSuffixAfterPercent(
   let j = 0;
   let found = false;
 
-  walkDecodedBytes(text, plusAsSpace, (byte, start) => {
+  walkDecodedBytes(text, encoding, (byte, start) => {
     ring[bi % m] = start;
     while (j > 0 && byte !== needle[j]) j = lps[j - 1] ?? 0;
     if (byte === needle[j]) j++;
@@ -353,28 +363,27 @@ function matchesSuffixAfterPercent(
   return found;
 }
 
+function matchesPercentSuffixes(
+  text: string,
+  pattern: SecretPattern,
+  encoding: DecodedByteEncoding,
+): boolean {
+  if (pattern.suffix2 && matchesSuffixAfterPercent(text, pattern.bytes, 2, pattern.suffix2, encoding)) {
+    return true;
+  }
+  return Boolean(
+    pattern.suffix1 && matchesSuffixAfterPercent(text, pattern.bytes, 1, pattern.suffix1, encoding),
+  );
+}
+
 function matchesDecodedStreaming(
   text: string,
   pattern: SecretPattern,
-  plusAsSpace: boolean,
-  hasPct: boolean,
+  encoding: DecodedByteEncoding,
+  scanPercentSuffixes: "check-suffixes" | "bytes-only",
 ): boolean {
-  if (matchesBytesStreaming(text, pattern.bytes, pattern.lps, plusAsSpace)) return true;
-  if (hasPct) {
-    if (
-      pattern.suffix2 &&
-      matchesSuffixAfterPercent(text, pattern.bytes, 2, pattern.suffix2, plusAsSpace)
-    ) {
-      return true;
-    }
-    if (
-      pattern.suffix1 &&
-      matchesSuffixAfterPercent(text, pattern.bytes, 1, pattern.suffix1, plusAsSpace)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  if (matchesBytesStreaming(text, pattern.bytes, pattern.lps, encoding)) return true;
+  return scanPercentSuffixes === "check-suffixes" && matchesPercentSuffixes(text, pattern, encoding);
 }
 
 // Compiles secret entries (already deduplicated by callers) and their 5 normalized forms once per response.
@@ -424,9 +433,9 @@ function prepareSecretScrubber(secrets: readonly string[]): PreparedSecretScrubb
 function matchesPatternStreaming(text: string, pattern: SecretPattern): boolean {
   if (!text) return false;
   if (text.includes(pattern.literal)) return true;
-  const hasPct = text.includes("%");
-  if (hasPct && matchesDecodedStreaming(text, pattern, false, true)) return true;
-  if (pattern.hasSpace && text.includes("+") && matchesDecodedStreaming(text, pattern, true, hasPct)) {
+  const pctMode = text.includes("%") ? "check-suffixes" : "bytes-only";
+  if (pctMode === "check-suffixes" && matchesDecodedStreaming(text, pattern, "percent", "check-suffixes")) return true;
+  if (pattern.hasSpace && text.includes("+") && matchesDecodedStreaming(text, pattern, "form", pctMode)) {
     return true;
   }
   return false;
@@ -513,34 +522,8 @@ function collectKnownSecrets(issuedSecret: string, rawSetup: unknown): PreparedS
 
 // Allows "" or a strict https: URL with no userinfo, whitespace, or control characters.
 export function validateIntegrationHttpsUrl(raw: unknown, field: string, endpoint: string): string {
-  if (raw === undefined || raw === null || raw === "") return "";
-  if (typeof raw !== "string") {
-    throw makeInvalidResponseError(`Invalid ${field}: expected an https URL string (${endpoint}).`, 502, endpoint);
-  }
-  if (SINGLE_LINE_DISALLOWED_RE.test(raw) || WHITESPACE_RE.test(raw)) {
-    throw makeInvalidResponseError(
-      `Invalid ${field}: URL must not contain whitespace or control characters (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw makeInvalidResponseError(`Invalid ${field}: malformed URL (${endpoint}).`, 502, endpoint);
-  }
-  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "" || !parsed.hostname) {
-    throw makeInvalidResponseError(
-      `Invalid ${field}: only https: URLs without userinfo are allowed (${endpoint}).`,
-      502,
-      endpoint,
-    );
-  }
-  return raw;
+  return validateHttpsUrl(raw, { field, endpoint, allowEmpty: true, onError: "invalid_response" });
 }
-
-// --- Workflows ---
 
 function parseWorkflow(raw: unknown, endpoint: string): CosmosWorkflow {
   if (!isRecord(raw) || Array.isArray(raw)) {
@@ -587,7 +570,11 @@ function parseWorkflow(raw: unknown, endpoint: string): CosmosWorkflow {
   };
 }
 
-function parseWorkflowObjectResponse(rawJson: unknown, endpoint: string, expectedId?: string): CosmosWorkflow {
+function parseWorkflowObjectResponse(
+  rawJson: unknown,
+  endpoint: string,
+  expectedId?: string,
+): CosmosWorkflow {
   if (rawJson === undefined || rawJson === null || rawJson === "") {
     if (expectedId !== undefined) throw makeNotFoundError("workflow", expectedId, endpoint);
     throw makeInvalidResponseError(`Cosmos response omitted workflow_json (${endpoint}).`, 502, endpoint);
@@ -706,7 +693,7 @@ export async function createWorkflow(
     workflow_json: JSON.stringify(workflowPayload),
   };
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  return parseWorkflowObjectResponse(data.workflow_json, endpoint);
+  return parsePostWriteResponse(() => parseWorkflowObjectResponse(data.workflow_json, endpoint));
 }
 
 // Non-idempotent mutation: zero automatic retries; requires expectedResourceVersion optimistic lock.
@@ -767,9 +754,11 @@ export async function updateWorkflow(
     throw makeValidationError("Invalid updateWorkflow request: no fields to update.", endpoint);
   }
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  const workflow = parseWorkflowObjectResponse(data.workflow_json, endpoint);
-  requireResponseId(workflow.workflowId, workflowId, "workflow", endpoint);
-  return workflow;
+  return parsePostWriteResponse(() => {
+    const workflow = parseWorkflowObjectResponse(data.workflow_json, endpoint);
+    requireResponseId(workflow.workflowId, workflowId, "workflow", endpoint);
+    return workflow;
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries; requires explicit expectedResourceVersion per workflow.
@@ -782,8 +771,8 @@ export async function deleteWorkflows(
     throw makeValidationError("Invalid workflows: must be a non-empty array.", endpoint);
   }
   const seen = new Map<string, number>();
-  for (let i = 0; i < params.workflows.length; i++) {
-    const entry = params.workflows[i];
+  for (const [i, rawEntry] of params.workflows.entries()) {
+    const entry: unknown = rawEntry;
     if (!isRecord(entry)) {
       throw makeValidationError(`Invalid workflows[${i}]: expected an object.`, endpoint);
     }
@@ -815,16 +804,11 @@ export async function deleteWorkflows(
   const deletedWorkflowIds = asStringArray(data.deleted_workflow_ids ?? data.deletedWorkflowIds);
   const failedWorkflowIds = asStringArray(data.failed_workflow_ids ?? data.failedWorkflowIds);
   const notFoundWorkflowIds = asStringArray(data.not_found_workflow_ids ?? data.notFoundWorkflowIds);
-  const success = typeof data.success === "boolean"
-    ? data.success
-    : failedWorkflowIds.length === 0 && notFoundWorkflowIds.length === 0;
-  return { success, deletedWorkflowIds, failedWorkflowIds, notFoundWorkflowIds };
+  return { deletedWorkflowIds, failedWorkflowIds, notFoundWorkflowIds };
 }
 
-// --- Webhooks ---
-
 function normalizeWebhookType(raw: unknown): CosmosWebhookType {
-  if (typeof raw === "number") return COSMOS_WEBHOOK_TYPE_FROM_NUMERIC[raw] ?? "bearer";
+  if (typeof raw === "number") return COSMOS_WEBHOOK_TYPE_FROM_NUMERIC[raw] ?? "unknown";
   if (typeof raw === "string") {
     if (Object.hasOwn(COSMOS_WEBHOOK_TYPE_FROM_PROTO, raw)) {
       const mapped = COSMOS_WEBHOOK_TYPE_FROM_PROTO[raw];
@@ -839,7 +823,7 @@ function normalizeWebhookType(raw: unknown): CosmosWebhookType {
       return raw as CosmosWebhookType;
     }
   }
-  return "bearer";
+  return "unknown";
 }
 
 // Strict allowlisted parser matching auggie-v2.mjs Nue — never runs redactCosmosSecretObject (preserves webhookId).
@@ -896,6 +880,50 @@ function normalizeSetupFieldValueKind(raw: unknown): CosmosWebhookSetupFieldValu
   return "unknown";
 }
 
+function parseSetupSteps(
+  rawSteps: unknown,
+  resolveTemplate: (text: string) => string,
+): CosmosWebhookSetupStep[] {
+  if (!Array.isArray(rawSteps)) return [];
+  const steps: CosmosWebhookSetupStep[] = [];
+  for (const item of rawSteps) {
+    if (!isRecord(item)) continue;
+    steps.push({
+      title: resolveTemplate(asRawString(item.title) ?? ""),
+      bodyMarkdown: resolveTemplate(asRawString(item.bodyMarkdown ?? item.body_markdown) ?? ""),
+    });
+  }
+  return steps;
+}
+
+function parseSetupFields(
+  rawFields: unknown,
+  scrub: (text: string) => string,
+  resolvedWebhookUrl: string,
+  consumeExpansionUrl: (rawText: string, emptyFallback: string) => string,
+): CosmosWebhookSetupField[] {
+  if (!Array.isArray(rawFields)) return [];
+  const fields: CosmosWebhookSetupField[] = [];
+  for (const item of rawFields) {
+    if (!isRecord(item)) continue;
+    const valueKind = normalizeSetupFieldValueKind(item.valueKind ?? item.value_kind);
+    const label = scrub(asRawString(item.label) ?? "");
+    if (item.secret === true || valueKind === "secret") {
+      fields.push({ label, value: REDACTED_VALUE, valueKind, literalValue: REDACTED_VALUE, secret: true });
+      continue;
+    }
+    const scrubbedValue = scrub(asRawString(item.value) ?? "");
+    const scrubbedLiteral = scrub(asRawString(item.literalValue ?? item.literal_value) ?? "");
+    const value = valueKind === "webhook_url"
+      ? (resolvedWebhookUrl === REDACTED_VALUE ? REDACTED_VALUE : scrub(consumeExpansionUrl(resolvedWebhookUrl, "")))
+      : valueKind === "literal"
+        ? (scrubbedLiteral || scrubbedValue)
+        : (scrubbedValue || scrubbedLiteral);
+    fields.push({ label, value, valueKind, literalValue: scrubbedLiteral, secret: false });
+  }
+  return fields;
+}
+
 function parseSetupInstructions(
   raw: unknown,
   endpoint: string,
@@ -908,15 +936,9 @@ function parseSetupInstructions(
   const scrub = (text: string): string => scrubPrepared(text, scrubber);
   const rawSetupUrl = asRawString(raw.webhookUrl ?? raw.webhook_url) ?? "";
   const preferredWasRedacted = preferredWebhookUrl === REDACTED_VALUE;
-  // If a caller could only supply an already-redacted URL (e.g. TUI post-create fallback), prefer raw setup.webhook_url
-  // when available; otherwise treat the URL as secret-contaminated and fail closed on {{webhook_url}} expansion.
-  const rawWebhookUrlInput = preferredWasRedacted
-    ? rawSetupUrl
-    : (preferredWebhookUrl || rawSetupUrl);
-  const resolvedWebhookUrl =
-    preferredWasRedacted && rawSetupUrl.length === 0
-      ? REDACTED_VALUE
-      : scrub(rawWebhookUrlInput);
+  // Prefer raw setup.webhook_url when caller only has a redacted URL; otherwise fail closed on {{webhook_url}} expansion.
+  const rawWebhookUrlInput = preferredWasRedacted ? rawSetupUrl : (preferredWebhookUrl || rawSetupUrl);
+  const resolvedWebhookUrl = preferredWasRedacted && rawSetupUrl.length === 0 ? REDACTED_VALUE : scrub(rawWebhookUrlInput);
   const urlBudgetCost = Math.max(rawWebhookUrlInput.length, resolvedWebhookUrl.length);
   let expansionBudget = MAX_TRANSCRIPT_TOTAL_CHARS;
   const consumeExpansionUrl = (rawText: string, emptyFallback: string): string => {
@@ -932,8 +954,7 @@ function parseSetupInstructions(
     const hasUrlPlaceholder = text.includes("{{webhook_url}}");
     if (!hasSecretPlaceholder && !hasUrlPlaceholder) return preScrubbed;
     if (hasUrlPlaceholder && resolvedWebhookUrl === REDACTED_VALUE) return REDACTED_VALUE;
-    // When known secrets exist, never substitute <your webhook URL> before scrubbing if URL expansion hits budget
-    // (that would hide boundary-spanning secrets such as "{{webhook_url}}acct-TAIL"); fail closed to [REDACTED].
+    // Fail closed to [REDACTED] if URL expansion hits budget while secrets are known.
     let urlBudgetExhausted = false;
     const expanded = text
       .replaceAll("{{secret}}", () => SETUP_SECRET_PLACEHOLDER)
@@ -949,53 +970,9 @@ function parseSetupInstructions(
     if (urlBudgetExhausted && scrubber.length > 0) return REDACTED_VALUE;
     return scrub(expanded);
   };
-
-  const steps: CosmosWebhookSetupStep[] = [];
-  if (Array.isArray(raw.steps)) {
-    for (const item of raw.steps) {
-      if (!isRecord(item)) continue;
-      steps.push({
-        title: resolveTemplate(asRawString(item.title) ?? ""),
-        bodyMarkdown: resolveTemplate(asRawString(item.bodyMarkdown ?? item.body_markdown) ?? ""),
-      });
-    }
-  }
-  const fields: CosmosWebhookSetupField[] = [];
-  if (Array.isArray(raw.fields)) {
-    for (const item of raw.fields) {
-      if (!isRecord(item)) continue;
-      const valueKind = normalizeSetupFieldValueKind(item.valueKind ?? item.value_kind);
-      const isSecret = item.secret === true || valueKind === "secret";
-      const label = scrub(asRawString(item.label) ?? "");
-      if (isSecret) {
-        fields.push({
-          label,
-          value: REDACTED_VALUE,
-          valueKind,
-          literalValue: REDACTED_VALUE,
-          secret: true,
-        });
-      } else {
-        const scrubbedValue = scrub(asRawString(item.value) ?? "");
-        const scrubbedLiteral = scrub(asRawString(item.literalValue ?? item.literal_value) ?? "");
-        const value = valueKind === "webhook_url"
-          ? (resolvedWebhookUrl === REDACTED_VALUE ? REDACTED_VALUE : scrub(consumeExpansionUrl(resolvedWebhookUrl, "")))
-          : valueKind === "literal"
-            ? (scrubbedLiteral || scrubbedValue)
-            : (scrubbedValue || scrubbedLiteral);
-        fields.push({
-          label,
-          value,
-          valueKind,
-          literalValue: scrubbedLiteral,
-          secret: false,
-        });
-      }
-    }
-  }
   return {
-    steps,
-    fields,
+    steps: parseSetupSteps(raw.steps, resolveTemplate),
+    fields: parseSetupFields(raw.fields, scrub, resolvedWebhookUrl, consumeExpansionUrl),
     webhookUrl: resolvedWebhookUrl,
     secretSource: normalizeSecretSource(raw.secretSource ?? raw.secret_source),
   };
@@ -1147,113 +1124,123 @@ export async function getWebhookWithSetup(
   return { webhook, setupInstructions };
 }
 
+interface ParsedCreatedWebhook {
+  readonly webhook?: CosmosWebhook;
+  readonly rawWebhookUrl?: string;
+  readonly limitExceeded?: boolean;
+}
+
+function parseCreatedWebhookWithSecret(
+  rawWebhookJson: unknown,
+  endpoint: string,
+  scrubber: PreparedSecretScrubber,
+): ParsedCreatedWebhook {
+  if (typeof rawWebhookJson !== "string" || rawWebhookJson.length === 0) return {};
+  let rawWebhook: unknown;
+  try {
+    rawWebhook = parseJsonString(rawWebhookJson, "webhook_json", endpoint);
+  } catch {
+    return {};
+  }
+  if (exceedsCapturedHeadersLimit(rawWebhook)) return { limitExceeded: true };
+  try {
+    const parsed = parseWebhook(rawWebhook, endpoint, scrubber);
+    if (!isUsableCreatedWebhookId(parsed.webhookId, scrubber)) return {};
+    const rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
+    return { webhook: parsed, rawWebhookUrl };
+  } catch {
+    return {};
+  }
+}
+
+function parseCreatedWebhookStrict(
+  rawWebhookJson: unknown,
+  endpoint: string,
+  scrubber: PreparedSecretScrubber,
+): ParsedCreatedWebhook {
+  if (rawWebhookJson === undefined || rawWebhookJson === null || rawWebhookJson === "") {
+    throw makeInvalidResponseError(`Cosmos create webhook response omitted webhook_json (${endpoint}).`, 502, endpoint);
+  }
+  const rawWebhook = parseJsonString(rawWebhookJson, "webhook_json", endpoint);
+  if (exceedsCapturedHeadersLimit(rawWebhook)) {
+    throw makeSetupLimitsError(endpoint);
+  }
+  const parsed = parseWebhook(rawWebhook, endpoint, scrubber);
+  requireResponseId(parsed.webhookId, undefined, "webhook", endpoint);
+  if (!isUsableCreatedWebhookId(parsed.webhookId, scrubber)) {
+    throw makeInvalidResponseError(`Cosmos create webhook response returned an unusable webhook ID (${endpoint}).`, 502, endpoint);
+  }
+  const rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
+  return { webhook: parsed, rawWebhookUrl };
+}
+
 // Non-idempotent mutation: zero automatic retries. Once a secret is issued, no parse failure may discard it.
 export async function createWebhook(
   transport: CosmosTransport,
   params: CreateWebhookParams,
 ): Promise<CreateWebhookResult> {
   const endpoint = "/cloud-webhooks/webhooks/create";
-  const protoType = requireWebhookProto(params.type, endpoint, true);
+  const protoType = requireWebhookProto(params.type, endpoint, "creatable");
   if (params.description !== undefined && typeof params.description !== "string") {
     throw makeValidationError("Invalid description: expected a string.", endpoint);
   }
   const capturedHeaders = params.capturedHeaders !== undefined
     ? validateCapturedHeaders(params.capturedHeaders, endpoint)
     : [];
-  assertCapturedHeadersAllowed(params.type, capturedHeaders);
+  assertCapturedHeadersAllowed(params.type, capturedHeaders, endpoint);
   const data = await transport.postJson(
     endpoint,
     { description: params.description ?? "", type: protoType, captured_headers: capturedHeaders },
     { maxRetries: 0, signal: params.signal },
   );
-  const secret = typeof data.secret === "string" ? data.secret : "";
-  const rawSetupJson = extractSetupJson(data);
-  const rawWebhookJson = extractWebhookJson(data, "webhook");
-  const rawWebhookLen = typeof rawWebhookJson === "string" ? rawWebhookJson.length : 0;
-  const rawUrl = asRawString(data.url) ?? "";
-  if (rawSetupJson.length + rawWebhookLen + rawUrl.length > MAX_SCRUBBED_RESPONSE_CHARS) {
-    if (secret.length > 0) return { url: "", secret };
-    throw makeSetupLimitsError(endpoint);
-  }
-  let rawSetup: unknown;
-  const trimmedSetup = rawSetupJson.trim();
-  if (trimmedSetup.length > 0 && trimmedSetup !== "null") {
-    try {
-      const parsedRaw = parseJsonString(rawSetupJson, "setup_instructions_json", endpoint);
-      if (parsedRaw !== null) rawSetup = parsedRaw;
-    } catch (err) {
-      if (secret.length === 0) throw err;
-      rawSetup = undefined;
-    }
-  }
-  const scrubber = collectKnownSecrets(secret, rawSetup);
-  if (scrubber === undefined) {
-    if (secret.length > 0) return { url: "", secret };
-    throw makeSetupLimitsError(endpoint);
-  }
-
-  let webhook: CosmosWebhook | undefined;
-  let rawWebhookUrl: string | undefined;
-  if (secret.length > 0) {
-    if (typeof rawWebhookJson === "string" && rawWebhookJson.length > 0) {
-      let rawWebhook: unknown;
-      let webhookParsed = false;
-      try {
-        rawWebhook = parseJsonString(rawWebhookJson, "webhook_json", endpoint);
-        webhookParsed = true;
-      } catch {
-        webhook = undefined;
-      }
-      if (webhookParsed) {
-        if (exceedsCapturedHeadersLimit(rawWebhook)) return { url: "", secret };
-        try {
-          const parsed = parseWebhook(rawWebhook, endpoint, scrubber);
-          if (isUsableCreatedWebhookId(parsed.webhookId, scrubber)) {
-            webhook = parsed;
-            rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook)
-              ? asRawString(rawWebhook.url)
-              : undefined;
-          }
-        } catch {
-          webhook = undefined;
-        }
-      }
-    }
-  } else {
-    if (rawWebhookJson === undefined || rawWebhookJson === null || rawWebhookJson === "") {
-      throw makeInvalidResponseError(`Cosmos create webhook response omitted webhook_json (${endpoint}).`, 502, endpoint);
-    }
-    const rawWebhook = parseJsonString(rawWebhookJson, "webhook_json", endpoint);
-    if (exceedsCapturedHeadersLimit(rawWebhook)) {
+  return parsePostWriteResponse(() => {
+    const secret = typeof data.secret === "string" ? data.secret : "";
+    const rawSetupJson = extractSetupJson(data);
+    const rawWebhookJson = extractWebhookJson(data, "webhook");
+    const rawWebhookLen = typeof rawWebhookJson === "string" ? rawWebhookJson.length : 0;
+    const rawUrl = asRawString(data.url) ?? "";
+    if (rawSetupJson.length + rawWebhookLen + rawUrl.length > MAX_SCRUBBED_RESPONSE_CHARS) {
+      if (secret.length > 0) return { url: "", secret };
       throw makeSetupLimitsError(endpoint);
     }
-    const parsed = parseWebhook(rawWebhook, endpoint, scrubber);
-    requireResponseId(parsed.webhookId, undefined, "webhook", endpoint);
-    if (!isUsableCreatedWebhookId(parsed.webhookId, scrubber)) {
-      throw makeInvalidResponseError(`Cosmos create webhook response returned an unusable webhook ID (${endpoint}).`, 502, endpoint);
+    let rawSetup: unknown;
+    const trimmedSetup = rawSetupJson.trim();
+    if (trimmedSetup.length > 0 && trimmedSetup !== "null") {
+      try {
+        const parsedRaw = parseJsonString(rawSetupJson, "setup_instructions_json", endpoint);
+        if (parsedRaw !== null) rawSetup = parsedRaw;
+      } catch (err) {
+        if (secret.length === 0) throw err;
+        rawSetup = undefined;
+      }
     }
-    webhook = parsed;
-    rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook)
-      ? asRawString(rawWebhook.url)
-      : undefined;
-  }
-  const rawEffectiveUrl = rawUrl || rawWebhookUrl || "";
-  const url = scrubPrepared(rawEffectiveUrl, scrubber);
-  let setupInstructions: CosmosWebhookSetupInstructions | undefined;
-  if (rawSetup !== undefined) {
-    try {
-      setupInstructions = parseSetupInstructions(rawSetup, endpoint, scrubber, rawEffectiveUrl || undefined);
-    } catch (err) {
-      if (secret.length === 0) throw err;
-      setupInstructions = undefined;
+    const scrubber = collectKnownSecrets(secret, rawSetup);
+    if (scrubber === undefined) {
+      if (secret.length > 0) return { url: "", secret };
+      throw makeSetupLimitsError(endpoint);
     }
-  }
-  return {
-    ...(webhook !== undefined ? { webhook } : {}),
-    url,
-    secret,
-    ...(setupInstructions !== undefined ? { setupInstructions } : {}),
-  };
+    const parsedResult = secret.length > 0
+      ? parseCreatedWebhookWithSecret(rawWebhookJson, endpoint, scrubber)
+      : parseCreatedWebhookStrict(rawWebhookJson, endpoint, scrubber);
+    if (parsedResult.limitExceeded) return { url: "", secret };
+    const rawEffectiveUrl = rawUrl || parsedResult.rawWebhookUrl || "";
+    const url = scrubPrepared(rawEffectiveUrl, scrubber);
+    let setupInstructions: CosmosWebhookSetupInstructions | undefined;
+    if (rawSetup !== undefined) {
+      try {
+        setupInstructions = parseSetupInstructions(rawSetup, endpoint, scrubber, rawEffectiveUrl || undefined);
+      } catch (err) {
+        if (secret.length === 0) throw err;
+        setupInstructions = undefined;
+      }
+    }
+    return {
+      ...(parsedResult.webhook !== undefined ? { webhook: parsedResult.webhook } : {}),
+      url,
+      secret,
+      ...(setupInstructions !== undefined ? { setupInstructions } : {}),
+    };
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -1273,7 +1260,12 @@ export async function updateWebhook(
     hasUpdate = true;
   }
   if (params.capturedHeaders !== undefined) {
-    body.captured_headers = validateCapturedHeaders(params.capturedHeaders, endpoint);
+    const capturedHeaders = validateCapturedHeaders(params.capturedHeaders, endpoint);
+    if (capturedHeaders.length > 0) {
+      const current = await getWebhook(transport, webhookId, params.signal);
+      assertCapturedHeadersAllowed(current.type, capturedHeaders, endpoint);
+    }
+    body.captured_headers = capturedHeaders;
     body.update_captured_headers = true;
     hasUpdate = true;
   }
@@ -1281,13 +1273,15 @@ export async function updateWebhook(
     throw makeValidationError("Invalid updateWebhook request: no fields to update.", endpoint);
   }
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  const rawJson = extractWebhookJson(data, "webhook");
-  if (rawJson === undefined || rawJson === null || rawJson === "") {
-    throw makeInvalidResponseError(`Cosmos update webhook response omitted webhook_json (${endpoint}).`, 502, endpoint);
-  }
-  const webhook = parseWebhook(parseJsonString(rawJson, "webhook_json", endpoint), endpoint);
-  requireResponseId(webhook.webhookId, webhookId, "webhook", endpoint);
-  return { webhook };
+  return parsePostWriteResponse(() => {
+    const rawJson = extractWebhookJson(data, "webhook");
+    if (rawJson === undefined || rawJson === null || rawJson === "") {
+      throw makeInvalidResponseError(`Cosmos update webhook response omitted webhook_json (${endpoint}).`, 502, endpoint);
+    }
+    const webhook = parseWebhook(parseJsonString(rawJson, "webhook_json", endpoint), endpoint);
+    requireResponseId(webhook.webhookId, webhookId, "webhook", endpoint);
+    return { webhook };
+  });
 }
 
 // Non-idempotent mutation: zero automatic retries.
@@ -1303,8 +1297,7 @@ export async function deleteWebhooks(
   const data = await transport.postJson(endpoint, { webhook_ids: deduped }, { maxRetries: 0, signal: params.signal });
   const failedWebhookIds = asStringArray(data.failedWebhookIds ?? data.failed_webhook_ids);
   const deletedWebhookIds = asStringArray(data.deletedWebhookIds ?? data.deleted_webhook_ids);
-  const success = typeof data.success === "boolean" ? data.success : failedWebhookIds.length === 0;
-  return { success, deletedWebhookIds, failedWebhookIds };
+  return { deletedWebhookIds, failedWebhookIds };
 }
 
 // TUI-only non-idempotent mutation: zero automatic retries; never echoes secret in errors.
@@ -1325,21 +1318,23 @@ export async function setWebhookSecret(
     { webhook_id: webhookId, secret: params.secret },
     { maxRetries: 0, signal: params.signal },
   );
-  const rawJson = extractWebhookJson(data, "webhook");
-  if (rawJson === undefined || rawJson === null || rawJson === "") {
-    throw makeInvalidResponseError(
-      `Cosmos set webhook secret response omitted webhook_json (${endpoint}).`,
-      502,
+  return parsePostWriteResponse(() => {
+    const rawJson = extractWebhookJson(data, "webhook");
+    if (rawJson === undefined || rawJson === null || rawJson === "") {
+      throw makeInvalidResponseError(
+        `Cosmos set webhook secret response omitted webhook_json (${endpoint}).`,
+        502,
+        endpoint,
+      );
+    }
+    const webhook = parseWebhook(
+      parseJsonString(rawJson, "webhook_json", endpoint),
       endpoint,
+      prepareSecretScrubber([params.secret]),
     );
-  }
-  const webhook = parseWebhook(
-    parseJsonString(rawJson, "webhook_json", endpoint),
-    endpoint,
-    prepareSecretScrubber([params.secret]),
-  );
-  requireResponseId(webhook.webhookId, webhookId, "webhook", endpoint);
-  return { webhook };
+    requireResponseId(webhook.webhookId, webhookId, "webhook", endpoint);
+    return { webhook };
+  });
 }
 
 export async function getWebhookSetupInstructions(
@@ -1354,7 +1349,7 @@ export async function getWebhookSetupInstructions(
     body.webhook_id = requireSingleLineText(params.webhookId, "webhookId", WEBHOOK_SETUP_ENDPOINT);
   }
   if (params.type !== undefined) {
-    body.type = requireWebhookProto(params.type, WEBHOOK_SETUP_ENDPOINT, false);
+    body.type = requireWebhookProto(params.type, WEBHOOK_SETUP_ENDPOINT, "any");
   }
   const rawSetupJson = await fetchRawSetupInstructionsJson(transport, body, params.signal);
   if (rawSetupJson.length + (params.creationContext?.webhookUrl.length ?? 0) > MAX_SCRUBBED_RESPONSE_CHARS) {
@@ -1373,17 +1368,6 @@ export async function getWebhookSetupInstructions(
   return parseSetupInstructions(parsedRaw, WEBHOOK_SETUP_ENDPOINT, scrubber, params.creationContext?.webhookUrl);
 }
 
-// --- Integrations ---
-
-function isSecretDetailKey(key: string, label: string): boolean {
-  return (
-    isRedactedOutputKey(key) ||
-    isRedactedOutputKey(label) ||
-    EXTRA_SECRET_DETAIL_RE.test(canonicalizeSecurityKey(key)) ||
-    EXTRA_SECRET_DETAIL_RE.test(canonicalizeSecurityKey(label))
-  );
-}
-
 function parseIntegration(raw: unknown, endpoint: string): CosmosIntegration {
   if (!isRecord(raw) || Array.isArray(raw)) {
     throw makeInvalidResponseError(`Cosmos integration entry was not an object (${endpoint}).`, 502, endpoint);
@@ -1398,7 +1382,7 @@ function parseIntegration(raw: unknown, endpoint: string): CosmosIntegration {
       details.push({
         key,
         label,
-        value: isSecretDetailKey(key, label) ? REDACTED_VALUE : sanitizeErrorSnippet(rawValue),
+        value: isSecretDetailKeyOrLabel(key) || isSecretDetailKeyOrLabel(label) ? REDACTED_VALUE : sanitizeErrorSnippet(rawValue),
       });
     }
   }
@@ -1483,22 +1467,34 @@ export async function invokeIntegrationAction(
   const integrationId = requireSingleLineText(params.integrationId, "integrationId", endpoint);
   const kind = requireSingleLineText(params.kind, "kind", endpoint);
   const listed = await listIntegrations(transport, params.signal);
+  if (listed.unavailable) {
+    throw new CosmosApiError({
+      message: "Cosmos integrations are disabled or unavailable on this tenant.",
+      status: 501,
+      code: "UNAVAILABLE",
+      retryable: false,
+      endpoint,
+      notDispatched: true,
+    });
+  }
   findAdvertisedIntegrationAction(listed.integrations, integrationId, kind);
   const data = await transport.postJson(
     endpoint,
     { integration_id: integrationId, kind },
     { maxRetries: 0, signal: params.signal },
   );
-  const urlToOpen = validateIntegrationHttpsUrl(data.url_to_open ?? data.urlToOpen, "url_to_open", endpoint);
-  const message = asRawString(data.message) ?? "";
-  const integration = data.integration !== undefined && data.integration !== null
-    ? parseIntegration(data.integration, endpoint)
-    : undefined;
-  return {
-    urlToOpen,
-    message,
-    ...(integration !== undefined ? { integration } : {}),
-  };
+  return parsePostWriteResponse(() => {
+    const urlToOpen = validateIntegrationHttpsUrl(data.url_to_open ?? data.urlToOpen, "url_to_open", endpoint);
+    const message = asRawString(data.message) ?? "";
+    const integration = data.integration !== undefined && data.integration !== null
+      ? parseIntegration(data.integration, endpoint)
+      : undefined;
+    return {
+      urlToOpen,
+      message,
+      ...(integration !== undefined ? { integration } : {}),
+    };
+  });
 }
 
 export async function listSlackChannels(

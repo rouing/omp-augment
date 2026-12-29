@@ -12,24 +12,26 @@ import {
 } from "../client-core.ts";
 import {
   appendVfsComment,
-  applyKbSnapshotToDir,
-  commitVfsChanges,
+  deleteVfsFile,
   fetchKbSyncSnapshot,
   fetchVfsChanges,
   fetchVfsContent,
   formatVfsScopeLabel,
   getKbManifest,
-  listLocalKbRemovals,
   listVfsComments,
   listVfsFileVersions,
   listVfsVersionedFiles,
   readVfsFileVersion,
   resolveVfsTarget,
   uploadVfsFile,
-  validateKbTargetDir,
   validateVfsPath,
   validateVfsScope,
 } from "../client/vfs-kb.ts";
+import {
+  applyKbSnapshotToDir,
+  planKbLocalChanges,
+  validateKbTargetDir,
+} from "../kb-sync.ts";
 import {
   UNTRUSTED_VFS_TEXT_FOOTER,
   UNTRUSTED_VFS_TEXT_HEADER,
@@ -445,10 +447,11 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
           },
         );
       },
-      execute: async (prepared) => commitVfsChanges(transport, {
+      execute: async (prepared) => deleteVfsFile(transport, {
         filesystemId: scope.filesystemId,
         spaceId: scope.spaceId,
-        fileChanges: [{ path: validPath, deleted: true, baseSeq: prepared.baseSeq }],
+        path: validPath,
+        baseSeq: prepared.baseSeq,
         modifiedBy: resolveModifiedBy(ctx),
         signal,
       }),
@@ -1001,7 +1004,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     let validatedDir: string;
     try {
       const baseCwd = await realpath(baseCwdRaw);
-      validatedDir = validateKbTargetDir(resolve(baseCwd, rawTargetDir));
+      validatedDir = await validateKbTargetDir(resolve(baseCwd, rawTargetDir), { signal });
     } catch (err) {
       ctx.ui?.notify?.(`Invalid KB target directory: ${sanitizeCosmosErrorMessage(err)}`, "error");
       return;
@@ -1015,7 +1018,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
       return;
     }
 
-    const approvedRemovals = listLocalKbRemovals(validatedDir, snapshot);
+    const plan = await planKbLocalChanges(validatedDir, snapshot, { signal });
     const outcome = await runGuardedTuiOnlyMutation({
       action: "sync_kb",
       ctx,
@@ -1023,24 +1026,45 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
       getSessionEpoch: runtime.getSessionEpoch,
       signal,
       buildPrompt: () => {
+        const recoveryFields = [
+          ...(plan.restoreBackupPath
+            ? [{ label: "Restore From Backup", value: plan.restoreBackupPath, exact: true }]
+            : []),
+          ...(plan.leftoverBackups.length > 0
+            ? [{ label: "Leftover Backups (Preserved)", value: plan.leftoverBackups.join(", "), exact: true }]
+            : []),
+          ...(plan.legacyUnscopedDirs.length > 0
+            ? [{ label: "Legacy Unscoped Dirs (Preserved)", value: plan.legacyUnscopedDirs.join(", "), exact: true }]
+            : []),
+        ];
         const compactFields = [
           { label: "Target Directory", value: validatedDir, exact: true },
           { label: "Snapshot Version", value: snapshot.version, exact: true },
           { label: "Remote Files", value: String(snapshot.nonDeletedCount) },
-          { label: "Local files to remove", value: String(approvedRemovals.length) },
+          { label: "Local files to remove", value: String(plan.removals.length) },
+          { label: "Local files to modify", value: String(plan.modified.length) },
+          ...recoveryFields,
+        ];
+        const fields = [
+          { label: "Target Directory", value: validatedDir, exact: true },
+          { label: "Snapshot Version", value: snapshot.version, exact: true },
+          { label: "Remote Files", value: `${snapshot.nonDeletedCount} (${formatBytes(snapshot.totalBytes)})` },
+          { label: "Local files to remove", value: String(plan.removals.length) },
+          { label: "Local files to modify", value: String(plan.modified.length) },
+          ...recoveryFields,
         ];
         return buildActionApprovalPrompt(
           "Sync Cosmos Knowledge Base to Local Directory",
-          [
-            { label: "Target Directory", value: validatedDir, exact: true },
-            { label: "Snapshot Version", value: snapshot.version, exact: true },
-            { label: "Remote Files", value: `${snapshot.nonDeletedCount} (${formatBytes(snapshot.totalBytes)})` },
-            { label: "Local files to remove", value: String(approvedRemovals.length) },
-          ],
+          fields,
           { compactFields },
         );
       },
-      execute: async () => applyKbSnapshotToDir({ targetDir: validatedDir, snapshot, approvedRemovals }),
+      execute: async () => applyKbSnapshotToDir({
+        targetDir: validatedDir,
+        snapshot,
+        approvedPlan: plan,
+        signal,
+      }),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1051,8 +1075,13 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
       ctx.ui?.notify?.(syncRes.reason, "warning");
       return;
     }
+    const extras = [
+      ...(syncRes.restoredFromBackupPath ? [`restored from ${cleanOneLine(syncRes.restoredFromBackupPath)}`] : []),
+      ...(syncRes.backupCleanupWarning ? [cleanOneLine(syncRes.backupCleanupWarning)] : []),
+    ];
+    const suffix = extras.length > 0 ? ` [${extras.join("; ")}]` : "";
     ctx.ui?.notify?.(
-      `Synced KB v${cleanOneLine(syncRes.version)} to ${cleanOneLine(syncRes.targetDir)} (${syncRes.filesWritten} written, ${syncRes.localFilesRemoved} removed).`,
+      `Synced KB v${cleanOneLine(syncRes.version)} to ${cleanOneLine(syncRes.targetDir)} (${syncRes.filesWritten} written, ${syncRes.localFilesRemoved} removed).${suffix}`,
       "info",
     );
   };

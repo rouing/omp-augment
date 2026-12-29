@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CosmosTransport } from "../client-core.ts";
+import { CosmosApiError, type CosmosTransport } from "../client-core.ts";
 import {
   batchGetMessageCounts,
   createAgentFromExpert,
@@ -669,11 +669,19 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       const extraByResidentId = new Map<string, SummarizeResidentExtra>();
       if (includeSessions) {
         for (const resident of listRes.residents) {
-          const sessionsRes = await listResidentSessions(transport, resident.residentId, signal);
-          extraByResidentId.set(
-            resident.residentId,
-            sessionsRes.unavailable ? { sessionsUnavailable: true } : { sessions: sessionsRes.sessions },
-          );
+          try {
+            const sessionsRes = await listResidentSessions(transport, resident.residentId, signal);
+            extraByResidentId.set(
+              resident.residentId,
+              sessionsRes.unavailable ? { sessionsUnavailable: true } : { sessions: sessionsRes.sessions },
+            );
+          } catch (err) {
+            if (!residentId && err instanceof CosmosApiError && err.status === 404) {
+              extraByResidentId.set(resident.residentId, { sessionsUnavailable: true });
+              continue;
+            }
+            throw err;
+          }
         }
       }
       return budgetedListPayload(
