@@ -8,8 +8,33 @@ import {
   sanitizeCosmosErrorMessage,
   sanitizeForDisplay,
   validateTagRecord,
+  type CosmosTransport,
 } from "../client-core.ts";
-import { mergeResidentOverridesForDisplay } from "../client/residents.ts";
+import { createAgentFromExpert } from "../client/agents.ts";
+import {
+  createExpert,
+  deleteExperts,
+  getExpert,
+  getExpertVersion,
+  listExpertVersions,
+  listExperts,
+  patchExpert,
+  restoreExpert,
+} from "../client/experts.ts";
+import {
+  createResident,
+  deleteResidents,
+  getResident,
+  getResidentVersion,
+  listResidentSessions,
+  listResidentVersions,
+  listResidents,
+  mergeResidentOverridesForDisplay,
+  restoreResident,
+  startResident,
+  stopResident,
+  updateResident,
+} from "../client/residents.ts";
 import {
   COSMOS_SOFT_DELETE_WARNING,
   buildActionApprovalPrompt,
@@ -33,7 +58,6 @@ import {
   trySaveAttachment,
   validateRequiredId,
   validateSingleLineInput,
-  type CosmosClientLike,
 } from "../tools-shared.ts";
 import {
   isRecord,
@@ -223,7 +247,7 @@ async function promptScopeChoice(
 }
 
 async function pickBoundExpertId(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   spaceId: string | undefined,
   opSignal: AbortSignal,
@@ -231,7 +255,7 @@ async function pickBoundExpertId(
 ): Promise<string | undefined> {
   let experts: CosmosExpert[] = [];
   try {
-    experts = (await loadAllExperts(client, spaceId, opSignal)).filter((e) => !e.deletedAt);
+    experts = (await loadAllExperts(transport, spaceId, opSignal)).filter((e) => !e.deletedAt);
   } catch {
     experts = [];
   }
@@ -760,7 +784,7 @@ async function editResidentSlackPresenceSubmenu(
 }
 
 export async function loadAllExperts(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   spaceId: string | undefined,
   signal: AbortSignal | undefined,
   includeDeleted?: boolean,
@@ -770,7 +794,7 @@ export async function loadAllExperts(
   let pageToken: string | undefined;
   for (;;) {
     if (signal?.aborted) break;
-    const res = await client.listExperts({
+    const res = await listExperts(transport, {
       spaceId,
       ...(includeDeleted ? { includeDeleted: true } : {}),
       pageToken,
@@ -880,7 +904,7 @@ export async function runLaunchExpertAsSubagent(
     }
   }
 
-  const client = await opts.deps.getClient(opts.ctx, initialSettings);
+  const transport = await opts.deps.getTransport(opts.ctx, initialSettings);
   if (opts.opSignal.aborted) return { cancelled: true };
 
   const freshSettings = opts.deps.loadSettings(opts.ctx);
@@ -893,7 +917,7 @@ export async function runLaunchExpertAsSubagent(
   const effectiveSpaceId = expert.spaceSummary?.spaceId || resolveUiSpaceId(freshSettings, opts.deps.runtime);
   let created: { agentId: string; agentName: string };
   try {
-    created = await client.createAgentFromExpert({
+    created = await createAgentFromExpert(transport, {
       expertId: expert.expertId,
       ...(agentName ? { agentName } : {}),
       ...(initialMessage ? { initialMessage } : {}),
@@ -931,7 +955,7 @@ export async function runLaunchExpertAsSubagent(
     mode: "launch",
     agent: createdAgent,
     expertName: expertDisplayName,
-    client,
+    transport,
     settings: freshSettings,
     hasInitialMessage: Boolean(initialMessage),
     getOwnerContext: opts.deps.runtime.getOwnerContext,
@@ -974,8 +998,8 @@ export async function inspectCosmosExpert(
   try {
     const expertId = validateRequiredId(rawExpertId, "expertId");
     const settings = deps.loadSettings(ctx);
-    const client = await deps.getClient(ctx, settings);
-    const expert = await client.getExpert(expertId, opSignal);
+    const transport = await deps.getTransport(ctx, settings);
+    const expert = await getExpert(transport, expertId, opSignal);
     if (opSignal.aborted) return;
     await showDetailCard(ctx, {
       title: `Expert: ${cleanOneLine(expert.config?.name || expert.slug || expert.expertId, expert.expertId, 50)}`,
@@ -1003,11 +1027,7 @@ export async function runCreateExpertFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.createExpert !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating Experts.", "error");
-    return undefined;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   const scope = await promptScopeChoice(ctx, "Create Expert — Scope", opSignal);
   if (!scope || opSignal.aborted) return undefined;
@@ -1091,12 +1111,7 @@ export async function runCreateExpertFlow(
             userInstructions,
           }),
         ),
-      execute: () => {
-        if (typeof client.createExpert !== "function") {
-          throw new Error("Cosmos client does not support creating Experts.");
-        }
-        return client.createExpert(params);
-      },
+      execute: () => createExpert(transport, params),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1117,15 +1132,11 @@ export async function runCreateExpertFlow(
 async function runManageExpertEnvVars(
   expert: CosmosExpert,
   expectedVersion: number,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<CosmosExpert | undefined> {
-  if (typeof client.patchExpert !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating Experts.", "error");
-    return undefined;
-  }
   const existingNames = expert.config?.vmConfig?.envVarNames ?? [];
   const action = await pickFromList<"upsert" | "delete" | "cancel">(
     ctx,
@@ -1204,10 +1215,7 @@ async function runManageExpertEnvVars(
           if (valueToSend === undefined) {
             throw new Error("Secret value was cleared before execution.");
           }
-          if (typeof client.patchExpert !== "function") {
-            throw new Error("Cosmos client does not support updating Experts.");
-          }
-          return client.patchExpert({
+          return patchExpert(transport, {
             expertId: expert.expertId,
             expectedResourceVersion: expectedVersion,
             envVarUpserts: [{ name: prepared.varName, value: valueToSend }],
@@ -1268,17 +1276,12 @@ async function runManageExpertEnvVars(
           { label: "Expected Resource Version", value: String(expectedVersion), exact: true },
           { label: "Env Var Name", value: varName, exact: true },
         ]),
-      execute: () => {
-        if (typeof client.patchExpert !== "function") {
-          throw new Error("Cosmos client does not support updating Experts.");
-        }
-        return client.patchExpert({
-          expertId: expert.expertId,
-          expectedResourceVersion: expectedVersion,
-          envVarDeletes: [varName],
-          signal: opSignal,
-        });
-      },
+      execute: () => patchExpert(transport, {
+        expertId: expert.expertId,
+        expectedResourceVersion: expectedVersion,
+        envVarDeletes: [varName],
+        signal: opSignal,
+      }),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1310,11 +1313,7 @@ export async function runEditExpert(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.patchExpert !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating Experts.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   let currentExpert = expert;
   let expectedVersion = expert.resourceVersion;
@@ -1448,7 +1447,7 @@ export async function runEditExpert(
     if (choice === "__apply__") break;
 
     if (choice === "envVars") {
-      const updated = await runManageExpertEnvVars(currentExpert, expectedVersion, client, ctx, deps, opSignal);
+      const updated = await runManageExpertEnvVars(currentExpert, expectedVersion, transport, ctx, deps, opSignal);
       if (updated) {
         currentExpert = updated;
         if (updated.resourceVersion !== undefined) expectedVersion = updated.resourceVersion;
@@ -1668,12 +1667,7 @@ export async function runEditExpert(
             userInstructions: stagedText.userInstructions,
           }),
         ),
-      execute: () => {
-        if (typeof client.patchExpert !== "function") {
-          throw new Error("Cosmos client does not support updating Experts.");
-        }
-        return client.patchExpert(patch);
-      },
+      execute: () => patchExpert(transport, patch),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1700,11 +1694,7 @@ export async function runDeleteExpertFlow(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.deleteExperts !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting Experts.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   try {
     const outcome = await runGuardedTuiOnlyMutation({
@@ -1724,12 +1714,7 @@ export async function runDeleteExpertFlow(
           header: COSMOS_SOFT_DELETE_WARNING,
         });
       },
-      execute: () => {
-        if (typeof client.deleteExperts !== "function") {
-          throw new Error("Cosmos client does not support deleting Experts.");
-        }
-        return client.deleteExperts({ expertIds: [expert.expertId], signal: opSignal });
-      },
+      execute: () => deleteExperts(transport, { expertIds: [expert.expertId], signal: opSignal }),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1765,11 +1750,7 @@ export async function runRestoreExpertFlow(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.restoreExpert !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support restoring Experts.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   try {
     const outcome = await runGuardedTuiOnlyMutation({
@@ -1787,12 +1768,7 @@ export async function runRestoreExpertFlow(
         ];
         return buildActionApprovalPrompt("Restore Cosmos Expert", fields);
       },
-      execute: () => {
-        if (typeof client.restoreExpert !== "function") {
-          throw new Error("Cosmos client does not support restoring Experts.");
-        }
-        return client.restoreExpert(expert.expertId, opSignal);
-      },
+      execute: () => restoreExpert(transport, expert.expertId, opSignal),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1818,11 +1794,7 @@ export async function runCreateResidentFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.createResident !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating Residents.", "error");
-    return undefined;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   const scope = await promptScopeChoice(ctx, "Create Resident — Scope", opSignal);
   if (!scope || opSignal.aborted) return undefined;
@@ -1844,7 +1816,7 @@ export async function runCreateResidentFlow(
   }
 
   const spaceId = resolveUiSpaceId(settings, deps.runtime);
-  const expertId = await pickBoundExpertId(client, ctx, spaceId, opSignal);
+  const expertId = await pickBoundExpertId(transport, ctx, spaceId, opSignal);
   if (!expertId || opSignal.aborted) return undefined;
 
   const rawDesc = await promptTextContent(ctx, "Resident description (optional — empty to skip)", "", opSignal);
@@ -1925,12 +1897,7 @@ export async function runCreateResidentFlow(
             initialMessage,
           }),
         ),
-      execute: () => {
-        if (typeof client.createResident !== "function") {
-          throw new Error("Cosmos client does not support creating Residents.");
-        }
-        return client.createResident(params);
-      },
+      execute: () => createResident(transport, params),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -1959,15 +1926,11 @@ export async function runEditResidentFlow(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.updateResident !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating Residents.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   let fresh: CosmosResident;
   try {
-    fresh = await client.getResident(residentId, opSignal);
+    fresh = await getResident(transport, residentId, opSignal);
   } catch (err) {
     if (!opSignal.aborted) {
       ctx.ui?.notify?.(`Could not load Resident: ${sanitizeCosmosErrorMessage(err)}`, "error");
@@ -2055,7 +2018,7 @@ export async function runEditResidentFlow(
       continue;
     }
     if (picked === "expertId") {
-      const next = await pickBoundExpertId(client, ctx, spaceId, opSignal, stagedExpertId ?? cfg?.expertId);
+      const next = await pickBoundExpertId(transport, ctx, spaceId, opSignal, stagedExpertId ?? cfg?.expertId);
       if (next) stagedExpertId = next === cfg?.expertId ? undefined : next;
       continue;
     }
@@ -2174,12 +2137,7 @@ export async function runEditResidentFlow(
             initialMessage: stagedInitialMessage,
           }),
         ),
-      execute: () => {
-        if (typeof client.updateResident !== "function") {
-          throw new Error("Cosmos client does not support updating Residents.");
-        }
-        return client.updateResident(params);
-      },
+      execute: () => updateResident(transport, params),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -2202,12 +2160,8 @@ export async function runViewResidentVersionsFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listResidentVersions !== "function" || typeof client.getResidentVersion !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Resident version history.", "error");
-    return;
-  }
-  const res = await client.listResidentVersions({ residentId: resident.residentId, signal: opSignal });
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listResidentVersions(transport, { residentId: resident.residentId, signal: opSignal });
   if (opSignal.aborted) return;
   if (res.versions.length === 0) {
     ctx.ui?.notify?.("No version history found for this Resident.", "info");
@@ -2226,7 +2180,7 @@ export async function runViewResidentVersionsFlow(
   );
   if (!picked || opSignal.aborted) return;
 
-  const version = await client.getResidentVersion({
+  const version = await getResidentVersion(transport, {
     residentId: resident.residentId,
     resourceVersion: picked.resourceVersion,
     signal: opSignal,
@@ -2266,11 +2220,7 @@ export async function runDeleteResidentFlow(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.deleteResidents !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting Residents.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   const mode = await pickFromList<"soft" | "hard">(
     ctx,
@@ -2314,16 +2264,11 @@ export async function runDeleteResidentFlow(
           },
         );
       },
-      execute: () => {
-        if (typeof client.deleteResidents !== "function") {
-          throw new Error("Cosmos client does not support deleting Residents.");
-        }
-        return client.deleteResidents({
-          residentIds: [resident.residentId],
-          ...(hardDelete ? { hardDelete: true } : {}),
-          signal: opSignal,
-        });
-      },
+      execute: () => deleteResidents(transport, {
+        residentIds: [resident.residentId],
+        ...(hardDelete ? { hardDelete: true } : {}),
+        signal: opSignal,
+      }),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -2365,11 +2310,7 @@ export async function runRestoreResidentFlow(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.restoreResident !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support restoring Residents.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   try {
     const outcome = await runGuardedTuiOnlyMutation({
@@ -2386,12 +2327,7 @@ export async function runRestoreResidentFlow(
         ];
         return buildActionApprovalPrompt("Restore Cosmos Resident", fields);
       },
-      execute: () => {
-        if (typeof client.restoreResident !== "function") {
-          throw new Error("Cosmos client does not support restoring Residents.");
-        }
-        return client.restoreResident(resident.residentId, opSignal);
-      },
+      execute: () => restoreResident(transport, resident.residentId, opSignal),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
@@ -2415,12 +2351,8 @@ export async function runExpertVersionHistory(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listExpertVersions !== "function" || typeof client.getExpertVersion !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Expert version history.", "error");
-    return;
-  }
-  const res = await client.listExpertVersions({ expertId: expert.expertId, signal: opSignal });
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listExpertVersions(transport, { expertId: expert.expertId, signal: opSignal });
   if (opSignal.aborted) return;
   if (res.versions.length === 0) {
     ctx.ui?.notify?.("No version history found for this Expert.", "info");
@@ -2439,7 +2371,7 @@ export async function runExpertVersionHistory(
   );
   if (!picked || opSignal.aborted) return;
 
-  const version = await client.getExpertVersion({
+  const version = await getExpertVersion(transport, {
     expertId: expert.expertId,
     resourceVersion: picked.resourceVersion,
     signal: opSignal,
@@ -2473,7 +2405,7 @@ export interface ExpertsResidentsFlowsDeps {
   pi: CosmosCommandApiLike;
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getClient: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   approveMutation: (
     ctx: CosmosCommandContextLike,
     toolName: string,
@@ -2502,7 +2434,7 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
     pi,
     runtime,
     loadSettings,
-    getClient,
+    getTransport,
     approveMutation,
     startBackgroundPoll,
     flowDeps,
@@ -2530,8 +2462,8 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
     const message = await promptMessage(ctx, `Prompt for ${promptLabel}`, opSignal);
     if (!message || opSignal.aborted) return;
 
-    const client = await getClient(ctx, initialSettings);
-    const expert = await client.getExpert(expertId, opSignal);
+    const transport = await getTransport(ctx, initialSettings);
+    const expert = await getExpert(transport, expertId, opSignal);
     if (opSignal.aborted) return;
 
     const freshSettings = loadSettings(ctx);
@@ -2546,7 +2478,7 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
 
     let created: { agentId: string; agentName: string };
     try {
-      created = await client.createAgentFromExpert({
+      created = await createAgentFromExpert(transport, {
         expertId: expert.expertId,
         initialMessage: message,
         idempotencyKey: randomUUID(),
@@ -2615,7 +2547,7 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
 
     startBackgroundPoll({
       ctx,
-      client,
+      transport,
       agentId: created.agentId,
       pollLabel: created.agentName || created.agentId,
       footerAdvisor: expertDisplayName,
@@ -2643,14 +2575,14 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
       return;
     }
 
-    const client = await getClient(ctx, initialSettings);
-    const resident = await client.getResident(residentId, opSignal);
+    const transport = await getTransport(ctx, initialSettings);
+    const resident = await getResident(transport, residentId, opSignal);
     const expertId = resident.config?.expertId?.trim();
     if (!expertId) {
       ctx.ui?.notify?.(`Blocked ${label}: Resident ${cleanOneLine(residentId)} has no bound expertId.`, "warning");
       return;
     }
-    const expert = await client.getExpert(expertId, opSignal);
+    const expert = await getExpert(transport, expertId, opSignal);
     if (opSignal.aborted) return;
 
     const prompt = formatApprovalPrompt({ action, resident, expert });
@@ -2659,12 +2591,12 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
 
     try {
       if (action === "start_resident") {
-        const started = await client.startResident({ residentId, signal: opSignal });
+        const started = await startResident(transport, { residentId, signal: opSignal });
         const agentSuffix = started.agent?.agentId ? ` (session: ${cleanOneLine(started.agent.agentId)})` : "";
         ctx.ui?.notify?.(`Started Resident ${cleanOneLine(started.resident.residentId)}${agentSuffix}.`, "info");
         return;
       }
-      const stopped = await client.stopResident(residentId, opSignal);
+      const stopped = await stopResident(transport, residentId, opSignal);
       ctx.ui?.notify?.(`Stopped Resident ${cleanOneLine(stopped.resident.residentId)}.`, "info");
     } catch (err) {
       const verb = action === "start_resident" ? "starting" : "stopping";
@@ -2683,11 +2615,11 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
   ): Promise<void> => {
     const settings = loadSettings(ctx);
     const spaceId = resolveUiSpaceId(settings, runtime);
-    const client = await getClient(ctx, settings);
+    const transport = await getTransport(ctx, settings);
     let includeDeleted = false;
     let picked: CosmosExpert | undefined;
     for (;;) {
-      const experts = await loadAllExperts(client, spaceId, opSignal, includeDeleted);
+      const experts = await loadAllExperts(transport, spaceId, opSignal, includeDeleted);
       if (opSignal.aborted) return;
       const canMutate = isInteractiveTuiMainSession(ctx);
       const listItems: Array<CosmosListItem<CosmosExpert | "__create__" | "__toggle_deleted__">> = [
@@ -2722,7 +2654,7 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
       break;
     }
 
-    const detail = picked.deletedAt ? picked : await client.getExpert(picked.expertId, opSignal);
+    const detail = picked.deletedAt ? picked : await getExpert(transport, picked.expertId, opSignal);
     if (opSignal.aborted) return;
     const expertLabel = detail.config?.name || detail.slug || detail.expertId;
     const cardTitle = `Expert: ${cleanOneLine(expertLabel, detail.expertId, 50)}`;
@@ -2825,11 +2757,11 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
   ): Promise<void> => {
     const settings = loadSettings(ctx);
     const spaceId = resolveUiSpaceId(settings, runtime);
-    const client = await getClient(ctx, settings);
+    const transport = await getTransport(ctx, settings);
     let includeDeleted = false;
     let picked: CosmosResident | undefined;
     for (;;) {
-      const res = await client.listResidents({
+      const res = await listResidents(transport, {
         spaceId,
         ...(includeDeleted ? { includeDeleted: true } : {}),
         signal: opSignal,
@@ -2905,13 +2837,13 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
     );
     if (!action || opSignal.aborted) return;
     if (action === "inspect") {
-      const detail = picked.deletedAt ? picked : await client.getResident(picked.residentId, opSignal);
+      const detail = picked.deletedAt ? picked : await getResident(transport, picked.residentId, opSignal);
       if (opSignal.aborted) return;
       let boundExpert: CosmosExpert | undefined;
       const boundExpertId = detail.config?.expertId?.trim();
       if (boundExpertId) {
         try {
-          boundExpert = await client.getExpert(boundExpertId, opSignal);
+          boundExpert = await getExpert(transport, boundExpertId, opSignal);
         } catch {
           boundExpert = undefined;
         }
@@ -2928,7 +2860,7 @@ export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
       return;
     }
     if (action === "sessions") {
-      const sessionsRes = await client.listResidentSessions(picked.residentId, opSignal);
+      const sessionsRes = await listResidentSessions(transport, picked.residentId, opSignal);
       if (opSignal.aborted) return;
       if (sessionsRes.unavailable) {
         ctx.ui?.notify?.("Resident session history is unavailable on this tenant.", "info");

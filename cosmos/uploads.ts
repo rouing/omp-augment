@@ -10,12 +10,18 @@ import { request as httpsRequest, type RequestOptions } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { basename, extname, relative, resolve, sep } from "node:path";
 
-import { CONTROL_CHAR_RE, SINGLE_LINE_DISALLOWED_RE, stripControlChars } from "./client-core.ts";
-import type {
-  CreateArtifactUploadParams,
-  FinalizeHostedArtifactParams,
+import {
+  CONTROL_CHAR_RE,
+  SINGLE_LINE_DISALLOWED_RE,
+  stripControlChars,
+  type CosmosTransport,
+} from "./client-core.ts";
+import {
+  createArtifactUpload,
+  deleteHostedArtifact,
+  finalizeHostedArtifact,
 } from "./client/agents.ts";
-import type { CosmosArtifactUploadInit, CosmosHostedArtifact } from "./types.ts";
+import type { CosmosHostedArtifact } from "./types.ts";
 
 export const ALLOWED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   "image/png",
@@ -799,25 +805,16 @@ export async function readLocalFileForLlmUpload(
   }
 }
 
-export interface CosmosArtifactClientLike {
-  createArtifactUpload(params: CreateArtifactUploadParams): Promise<CosmosArtifactUploadInit>;
-  finalizeHostedArtifact(params: FinalizeHostedArtifactParams): Promise<CosmosHostedArtifact>;
-  deleteHostedArtifact?(idOrCanonicalUrl: string, signal?: AbortSignal): Promise<void>;
-}
-
 export async function cleanupUploadedArtifacts(
-  client: Pick<CosmosArtifactClientLike, "deleteHostedArtifact">,
+  transport: CosmosTransport,
   artifactIds: readonly string[],
 ): Promise<string[]> {
   const ids = artifactIds.filter((id) => id.length > 0);
   if (ids.length === 0) return [];
-  if (typeof client.deleteHostedArtifact !== "function") {
-    return ids;
-  }
   const failedIds: string[] = [];
   for (const id of ids) {
     try {
-      await client.deleteHostedArtifact(id, AbortSignal.timeout(CLEANUP_DELETE_TIMEOUT_MS));
+      await deleteHostedArtifact(transport, id, AbortSignal.timeout(CLEANUP_DELETE_TIMEOUT_MS));
     } catch {
       failedIds.push(id);
     }
@@ -834,7 +831,7 @@ function appendCleanupFailure(err: unknown, failedIds: readonly string[]): Error
 }
 
 export interface UploadHostedBytesParams {
-  client: CosmosArtifactClientLike;
+  transport: CosmosTransport;
   bytes: Buffer;
   mediaType: string;
   filename: string;
@@ -852,7 +849,7 @@ async function uploadSingleArtifact(
 ): Promise<CosmosHostedArtifact> {
   const sha256Hex =
     params.sha256Hex ?? createHash("sha256").update(params.bytes).digest("hex");
-  const init = await params.client.createArtifactUpload({
+  const init = await createArtifactUpload(params.transport, {
     mediaType: params.mediaType,
     sizeBytes: params.bytes.length,
     sha256Hex,
@@ -870,7 +867,7 @@ async function uploadSingleArtifact(
     lookupImpl: params.lookupImpl,
     requestImpl: params.requestImpl,
   });
-  return params.client.finalizeHostedArtifact({
+  return finalizeHostedArtifact(params.transport, {
     hostedArtifactId: init.hostedArtifactId,
     filename: params.filename,
     signal: params.signal,
@@ -886,7 +883,7 @@ export async function uploadHostedBytes(
       createdIds.push(id);
     });
   } catch (err) {
-    const failedIds = await cleanupUploadedArtifacts(params.client, createdIds);
+    const failedIds = await cleanupUploadedArtifacts(params.transport, createdIds);
     throw appendCleanupFailure(err, failedIds);
   }
 }
@@ -897,7 +894,7 @@ export interface UploadedArtifactResult {
 }
 
 export interface UploadAttachedImagesParams {
-  client: CosmosArtifactClientLike;
+  transport: CosmosTransport;
   images?: readonly AttachedImageInput[];
   prepared?: readonly PreparedUploadPayload[];
   beforeItem?: () => void | Promise<void>;
@@ -925,7 +922,7 @@ export async function uploadAttachedImages(
       if (params.beforeItem) await params.beforeItem();
       const artifact = await uploadSingleArtifact(
         {
-          client: params.client,
+          transport: params.transport,
           bytes: item.bytes,
           mediaType: item.mediaType,
           filename: item.filename,
@@ -943,7 +940,7 @@ export async function uploadAttachedImages(
     }
     return results;
   } catch (err) {
-    const failedIds = await cleanupUploadedArtifacts(params.client, createdIds);
+    const failedIds = await cleanupUploadedArtifacts(params.transport, createdIds);
     throw appendCleanupFailure(err, failedIds);
   }
 }

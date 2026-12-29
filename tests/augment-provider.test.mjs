@@ -47,6 +47,7 @@ import {
   unpackThinkingSignature,
   validateImageBlock,
 } from "../provider/history.ts";
+import { MAX_RETRY_AFTER_MS, parseRetryAfterMs } from "../shared/utils.ts";
 import {
   classifyHttpFailure,
   mapStopReason,
@@ -1827,6 +1828,9 @@ test("classifyHttpFailure parses error_details, error_reason, string error, mess
     assert.equal(c.errorId, createErrorId());
     assert.equal(c.retryable, false);
   }
+
+  assert.equal(classifyHttpFailure(429, "", "-5").retryAfterMs, undefined);
+  assert.ok((classifyHttpFailure(429, "", "9".repeat(309)).retryAfterMs ?? 0) > MAX_RETRY_AFTER_MS);
 });
 
 test("streamAugmentChat does zero retries for HTTP 401, 402, and 403", async () => {
@@ -2484,4 +2488,18 @@ test("image validation uses a bounded 64-entry LRU cache without retaining raw b
     Buffer.from = origBufferFrom;
     clearImageValidationCache();
   }
+});
+
+test("parseRetryAfterMs accepts RFC 9110 HTTP-dates in UTC and rejects malformed dates", () => {
+  const now = Date.UTC(1994, 10, 6, 8, 49, 32);
+  assert.equal(parseRetryAfterMs("Sun, 06 Nov 1994 08:49:37 GMT", now), 5000);
+  assert.equal(parseRetryAfterMs("Sunday, 06-Nov-94 08:49:37 GMT", now), 5000);
+  assert.equal(parseRetryAfterMs("Sun Nov  6 08:49:37 1994", now), 5000);
+
+  const nowTwoDigit = Date.UTC(1994, 10, 16, 8, 49, 32);
+  assert.equal(parseRetryAfterMs("Sun Nov 16 08:49:37 1994", nowTwoDigit), 5000);
+
+  assert.equal(parseRetryAfterMs("Sundayish, 06 Nov 1994 08:49:37 GMT", now), undefined);
+  assert.equal(parseRetryAfterMs("Sun, 06 Nov 1994 08:49:37 GMT (bogus)", now), undefined);
+  assert.equal(parseRetryAfterMs("Sun, 06 Nov 1994 08:49:37", now), undefined);
 });

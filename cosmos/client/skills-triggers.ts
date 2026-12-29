@@ -32,7 +32,9 @@ import {
   type CosmosEventSource,
   type CosmosEventSourcePatch,
   type CosmosEventSourceType,
+  type CosmosListEventSourcesResult,
   type CosmosListEventsResult,
+  type CosmosListSkillsResult,
   type CosmosSkill,
   type CosmosSkillCheck,
   type CosmosSkillDetail,
@@ -280,7 +282,7 @@ function validateSkillSpaceScope(
 export async function listSkills(
   transport: CosmosTransport,
   params?: ListSkillsParams,
-): Promise<{ skills: CosmosSkill[]; unavailable?: boolean }> {
+): Promise<CosmosListSkillsResult> {
   try {
     const data = await transport.postJson(
       "/cloud-agents/skills/list",
@@ -575,7 +577,7 @@ function parseEventSource(raw: JsonRecord): CosmosEventSource {
 export async function listEventSources(
   transport: CosmosTransport,
   signal?: AbortSignal,
-): Promise<{ eventSources: CosmosEventSource[]; unavailable?: boolean }> {
+): Promise<CosmosListEventSourcesResult> {
   const endpoint = "/cloud-triggers/event-sources/list";
   try {
     const data = await transport.postJson(endpoint, {}, { maxRetries: MAX_READ_RETRIES, signal });

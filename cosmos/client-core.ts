@@ -72,6 +72,10 @@ export const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([429, 502, 5
 export const OPTIONAL_UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([403, 404, 501]);
 
 export const SUPPRESS_ERROR_BODY_PREFIXES = [
+  "/cloud-spaces/",
+  "/cloud-projects/",
+  "/cloud-groups/",
+  "/cloud-residents/",
   "/cloud-agents/artifacts/",
   "/cloud-experts/experts/",
   "/cloud-triggers/event-sources/",
@@ -80,12 +84,17 @@ export const SUPPRESS_ERROR_BODY_PREFIXES = [
   "/cloud-networks/",
   "/cloud-environments/base-images/",
   "/cloud-environments/environments/",
+  "/cloud-environments/pools/",
+  "/cloud-environments/operations/",
+  "/cloud-tunnels/",
   "/cloud-integrations/",
   "/cloud-triggers/workflows/",
   "/cloud-agents/vfs/",
   "/cloud-agents/kb/",
   "/cloud-agents/skills/",
   "/cloud-agents/agents/refresh-git-credentials",
+  "/cloud-agents/agents/request-mcp-server",
+  "/settings/",
 ] as const;
 
 export function shouldSuppressErrorBody(endpoint: string): boolean {
@@ -131,11 +140,12 @@ export interface CosmosRawResponse {
 }
 
 export interface CosmosTransport {
+  readonly tenantOrigin: string;
   postJson: (endpoint: string, body: JsonRecord, opts: CosmosPostOptions) => Promise<JsonRecord>;
   postUnknown: (endpoint: string, body: JsonRecord, options?: CosmosPostOptions) => Promise<unknown>;
-  postRaw?: (
+  postRaw: (
     endpoint: string,
-    body: string | Uint8Array | ReadableStream<Uint8Array>,
+    body: string | ReadableStream<Uint8Array>,
     opts: CosmosPostRawOptions,
   ) => Promise<CosmosRawResponse>;
 }
@@ -1135,29 +1145,13 @@ export function parseVersionField(raw: unknown, endpoint: string): number {
   return parsed;
 }
 
-export function requirePostRaw(
-  transport: CosmosTransport,
-  endpoint = "",
-): NonNullable<CosmosTransport["postRaw"]> {
-  if (!transport.postRaw) {
-    throw new CosmosApiError({
-      message: "Transport does not support raw binary requests.",
-      status: 0,
-      code: "UNSUPPORTED_TRANSPORT",
-      retryable: false,
-      endpoint,
-      notDispatched: true,
-    });
-  }
-  return transport.postRaw;
-}
-
-// Reads a response body chunk-by-chunk, canceling the stream before buffering if total exceeds maxBytes.
+// Reads a response body chunk-by-chunk, canceling the stream if total exceeds maxBytes.
 export async function readResponseBytesCapped(
   response: Response,
   maxBytes: number,
   endpoint: string,
   signal?: AbortSignal,
+  onOverflow: "throw" | "truncate" = "throw",
 ): Promise<Uint8Array> {
   if (signal?.aborted) throw makeAbortedError(endpoint);
   const makeTooLarge = () =>
@@ -1181,11 +1175,16 @@ export async function readResponseBytesCapped(
       const { done, value } = await reader.read();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
+      if (total + value.byteLength > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw makeTooLarge();
+        if (onOverflow === "throw") throw makeTooLarge();
+        if (maxBytes > total) {
+          chunks.push(value.subarray(0, maxBytes - total));
+          total = maxBytes;
+        }
+        break;
       }
+      total += value.byteLength;
       chunks.push(value);
     }
   } finally {

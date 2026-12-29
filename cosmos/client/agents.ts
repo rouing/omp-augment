@@ -11,21 +11,32 @@ import {
   isOptionalUnavailable,
   makeInputError,
   makeInvalidResponseError,
+  normalizeAgentStatus,
   parseAgent,
-  requirePostRaw,
+  parseMessage,
+  parseModelInfo,
+  requireEntityRecord,
   sanitizeErrorSnippet,
+  serializeRoutingTarget,
   validateSingleLineName,
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
+import { parseModelRegistry } from "../../provider/models.ts";
 import { nonEmptyString } from "../../shared/utils.ts";
 import {
   isRecord,
   type CosmosAgent,
+  type CosmosAgentsListResult,
   type CosmosArtifactUploadInit,
+  type CosmosGetMessagesResult,
   type CosmosHostedArtifact,
   type CosmosHostedArtifactVisibility,
+  type CosmosListModelsResult,
+  type CosmosModelInfo,
   type CosmosPinnedSession,
+  type CosmosPinnedSessionsResult,
+  type CosmosRoutingTarget,
   type CosmosStandaloneAgentParams,
 } from "../types.ts";
 
@@ -35,6 +46,49 @@ const HOSTED_ARTIFACT_VISIBILITY_SECRET_URL = 1;
 const REFRESH_GIT_CREDENTIALS_TIMEOUT_MS = 15_000;
 const MAX_REFRESH_GIT_CREDENTIALS_BYTES = 256;
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+
+export interface CreateAgentFromExpertParams {
+  expertId: string;
+  agentName?: string;
+  initialMessage?: string;
+  idempotencyKey?: string;
+  spaceId?: string;
+  routingTarget?: CosmosRoutingTarget;
+  signal?: AbortSignal;
+}
+
+export interface ListAgentsParams {
+  limit?: number;
+  parentAgentId?: string;
+  includeOlacShared?: boolean;
+  spaceId?: string;
+  searchQuery?: string;
+  includeArchived?: boolean;
+  expertId?: string;
+  createdAfter?: string;
+  createdBefore?: string;
+  includeShared?: boolean;
+  pageToken?: string;
+  signal?: AbortSignal;
+}
+
+export interface GetMessagesParams {
+  agentId: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+export interface SendMessageParams {
+  agentId: string;
+  message: string;
+  signal?: AbortSignal;
+}
+
+export interface UpdateSessionConfigParams {
+  agentId: string;
+  model: string;
+  signal?: AbortSignal;
+}
 
 export interface ListWorkerSessionsOptions {
   limit?: number;
@@ -268,7 +322,7 @@ export async function unpinSession(
 export async function getPinnedSessions(
   transport: CosmosTransport,
   signal?: AbortSignal,
-): Promise<{ pinned: CosmosPinnedSession[]; unavailable?: boolean }> {
+): Promise<CosmosPinnedSessionsResult> {
   try {
     const data = await transport.postJson(
       "/settings/get-poseidon-user-settings",
@@ -623,8 +677,7 @@ export async function refreshGitCredentials(
       );
     }
   }
-  const postRaw = requirePostRaw(transport, endpoint);
-  await postRaw(endpoint, JSON.stringify(body), {
+  await transport.postRaw(endpoint, JSON.stringify(body), {
     contentType: "application/json",
     maxRetries: 0,
     timeoutMs: REFRESH_GIT_CREDENTIALS_TIMEOUT_MS,
@@ -632,4 +685,212 @@ export async function refreshGitCredentials(
     signal: params.signal,
   });
   return { ok: true, requestId };
+}
+
+// Always sends send_initial_messages: false and reuses the same idempotency_key across retries.
+export async function createAgentFromExpert(
+  transport: CosmosTransport,
+  params: CreateAgentFromExpertParams,
+): Promise<{ agentId: string; agentName: string }> {
+  const body: JsonRecord = {
+    expert_id: params.expertId,
+    idempotency_key: params.idempotencyKey ?? randomUUID(),
+    send_initial_messages: false,
+  };
+  if (params.agentName) body.agent_name = params.agentName;
+  if (params.initialMessage) body.initial_message = params.initialMessage;
+  if (params.spaceId) body.space_id = params.spaceId;
+  if (params.routingTarget) body.routing_target = serializeRoutingTarget(params.routingTarget);
+  const data = await transport.postJson("/cloud-experts/experts/create-agent", body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
+  const agent = isRecord(data.agent) ? data.agent : undefined;
+  const agentId = agent ? asString(agent.agent_id) : undefined;
+  if (!agentId) {
+    throw makeInvalidResponseError(
+      "Cosmos create-agent response omitted agent_id.",
+      502,
+      "/cloud-experts/experts/create-agent",
+    );
+  }
+  return {
+    agentId,
+    agentName: asString(agent?.agent_name) ?? "",
+  };
+}
+
+export async function listAgents(
+  transport: CosmosTransport,
+  params: ListAgentsParams = {},
+): Promise<CosmosAgentsListResult> {
+  const body: JsonRecord = {};
+  if (params.limit !== undefined) body.limit = params.limit;
+  if (params.parentAgentId) body.parent_agent_id = params.parentAgentId;
+  if (params.includeOlacShared !== undefined) body.include_olac_shared = params.includeOlacShared;
+  if (params.spaceId) body.space_id = params.spaceId;
+  if (params.searchQuery) body.search_query = params.searchQuery;
+  if (params.includeArchived !== undefined) body.include_archived = params.includeArchived;
+  if (params.expertId) body.expert_id = params.expertId;
+  if (params.createdAfter) body.created_after = params.createdAfter;
+  if (params.createdBefore) body.created_before = params.createdBefore;
+  if (params.includeShared !== undefined) body.include_shared = params.includeShared;
+  if (params.pageToken) body.page_token = params.pageToken;
+  const data = await transport.postJson("/cloud-agents/agents/list", body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
+  return {
+    agents: Array.isArray(data.agents) ? data.agents.map(parseAgent) : [],
+    hasMore: data.has_more === true,
+    nextPageToken: asString(data.next_page_token),
+  };
+}
+
+export async function getAgent(
+  transport: CosmosTransport,
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<CosmosAgent> {
+  const endpoint = "/cloud-agents/agents/get";
+  const data = await transport.postJson(
+    endpoint,
+    { agent_id: agentId },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
+  return parseAgent(requireEntityRecord(data.agent, "agent_id", agentId, "agent", endpoint));
+}
+
+export async function getMessages(
+  transport: CosmosTransport,
+  params: GetMessagesParams,
+): Promise<CosmosGetMessagesResult> {
+  const body: JsonRecord = {
+    agent_id: params.agentId,
+    include_replay_fidelity: true,
+  };
+  if (params.limit !== undefined) body.limit = params.limit;
+  const data = await transport.postJson("/cloud-agents/agents/get-messages", body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
+  return {
+    messages: Array.isArray(data.messages) ? data.messages.map(parseMessage) : [],
+    hasNext: data.has_next === true,
+    hasNewer: data.has_newer === true,
+    firstMessageId: asString(data.first_message_id),
+    lastMessageId: asString(data.last_message_id),
+    agentStatus: data.agent_status === undefined ? undefined : normalizeAgentStatus(data.agent_status),
+    queuePaused: typeof data.queue_paused === "boolean" ? data.queue_paused : undefined,
+    oldestTimestamp: asString(data.oldest_timestamp),
+    newestTimestamp: asString(data.newest_timestamp),
+  };
+}
+
+export async function batchGetMessageCounts(
+  transport: CosmosTransport,
+  agentIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<Record<string, number>> {
+  if (agentIds.length === 0) return {};
+  const data = await transport.postJson(
+    "/cloud-agents/agents/batch-get-message-counts",
+    { agent_ids: [...agentIds] },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
+  const out: Record<string, number> = {};
+  if (!isRecord(data.counts_by_agent_id)) return out;
+  for (const [key, value] of Object.entries(data.counts_by_agent_id)) {
+    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+  }
+  return out;
+}
+
+// Non-idempotent mutation: zero automatic retries.
+export async function sendMessage(
+  transport: CosmosTransport,
+  params: SendMessageParams,
+): Promise<void> {
+  await transport.postJson(
+    "/cloud-agents/agents/send-message",
+    { agent_id: params.agentId, message: params.message },
+    { maxRetries: 0, signal: params.signal, allowEmptyBody: true },
+  );
+}
+
+export async function getModels(
+  transport: CosmosTransport,
+  signal?: AbortSignal,
+): Promise<CosmosListModelsResult> {
+  const data = await transport.postJson("/get-models", {}, { maxRetries: MAX_READ_RETRIES, signal });
+  const defaultModel = asString(data.default_model) ?? "";
+  const byId = new Map<string, CosmosModelInfo>();
+
+  const featureFlags = isRecord(data.feature_flags) ? data.feature_flags : undefined;
+  const rawRegistry = featureFlags?.model_info_registry ?? featureFlags?.modelInfoRegistry;
+  let parsedRegistry: Record<string, unknown> | undefined;
+  if (typeof rawRegistry === "string" && rawRegistry.trim().length > 0) {
+    try {
+      const candidate: unknown = JSON.parse(rawRegistry);
+      if (isRecord(candidate)) parsedRegistry = candidate;
+    } catch {
+      parsedRegistry = undefined;
+    }
+  }
+  if (isRecord(rawRegistry)) {
+    parsedRegistry = rawRegistry;
+  }
+  if (parsedRegistry) {
+    try {
+      const parsed = parseModelRegistry(parsedRegistry, transport.tenantOrigin);
+      for (const model of parsed.models) {
+        const rawEntry = parsedRegistry[model.id];
+        const shortName = isRecord(rawEntry) ? asString(rawEntry.shortName) : undefined;
+        const effortLevels = model.thinking ? [...model.thinking.efforts] : undefined;
+        const defaultEffortLevel = model.thinking?.defaultLevel;
+        byId.set(model.id, {
+          id: model.id,
+          displayName: model.name,
+          ...(shortName ? { shortName } : {}),
+          ...(effortLevels && effortLevels.length > 0 ? { effortLevels } : {}),
+          ...(defaultEffortLevel ? { defaultEffortLevel } : {}),
+        });
+      }
+    } catch {
+      // Fall through to data.models[] when registry metadata cannot be parsed.
+    }
+  }
+
+  if (Array.isArray(data.models)) {
+    for (const item of data.models) {
+      const info = parseModelInfo(item);
+      if (!info || byId.has(info.id)) continue;
+      byId.set(info.id, info);
+    }
+  }
+
+  return { defaultModel, models: [...byId.values()] };
+}
+
+// Non-idempotent mutation: zero automatic retries.
+export async function updateSessionConfig(
+  transport: CosmosTransport,
+  params: UpdateSessionConfigParams,
+): Promise<void> {
+  const endpoint = "/cloud-agents/agents/update-session-config";
+  const rawAgentId = typeof params.agentId === "string" ? params.agentId : "";
+  const agentId = rawAgentId.trim();
+  if (agentId.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(rawAgentId)) {
+    throw makeInputError("Invalid agentId: must be non-empty single-line text.", endpoint);
+  }
+  const rawModel = typeof params.model === "string" ? params.model : "";
+  const model = rawModel.trim();
+  if (model.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(rawModel)) {
+    throw makeInputError("Invalid model: must be non-empty single-line text.", endpoint);
+  }
+  await transport.postJson(
+    endpoint,
+    { agent_id: agentId, session_config: { model } },
+    { maxRetries: 0, signal: params.signal, allowEmptyBody: true },
+  );
 }

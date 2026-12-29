@@ -38,23 +38,24 @@ import {
   MAX_ENVIRONMENT_TAGS,
   MAX_ENVIRONMENT_VERSIONS_LIMIT,
   isRecord,
+  type BaseImageMutationFields,
   type CloseTunnelParams,
   type CosmosBaseImage,
   type CosmosBaseImageBuild,
   type CosmosBaseImageConfig,
-  type CosmosBaseImageEnvVarUpsert,
   type CosmosBaseImageRepo,
   type CosmosBaseImageVersion,
-  type CosmosBaseImageVisibility,
   type CosmosCloudEnvironment,
   type CosmosCloudEnvironmentKind,
   type CosmosDaemonPool,
+  type CosmosEnvVarUpsert,
   type CosmosEnvironmentOperation,
   type CosmosEnvironmentOperationError,
   type CosmosEnvironmentOperationPhase,
   type CosmosEnvironmentOperationResult,
   type CosmosEnvironmentOperationState,
   type CosmosEnvironmentOperationType,
+  type CosmosListCloudEnvironmentsResult,
   type CosmosPoolDaemon,
   type CosmosPoolWorkspaceIsolation,
   type CosmosSandboxProvider,
@@ -106,20 +107,6 @@ export interface GetEnvironmentResult {
   baseImage?: CosmosBaseImage;
   pool?: CosmosDaemonPool;
   daemon?: CosmosPoolDaemon;
-}
-
-interface BaseImageMutationFields {
-  sandboxProviderId?: string;
-  displayName?: string;
-  description?: string;
-  visibility?: CosmosBaseImageVisibility | number;
-  baseImage?: string;
-  refreshEnabled?: boolean;
-  repos?: CosmosBaseImageRepo[];
-  envVarUpserts?: CosmosBaseImageEnvVarUpsert[];
-  envVarDeletes?: string[];
-  tags?: Record<string, string>;
-  spaceId?: string;
 }
 
 function resolveIdempotencyKey(raw: unknown, endpoint: string): string {
@@ -369,7 +356,7 @@ async function mergeBaseImageEnvVars(
   transport: CosmosTransport,
   imageId: string,
   expectedResourceVersion: string | number | undefined,
-  upserts: readonly CosmosBaseImageEnvVarUpsert[] | undefined,
+  upserts: readonly CosmosEnvVarUpsert[] | undefined,
   deletes: readonly string[] | undefined,
   endpoint: string,
   signal?: AbortSignal,
@@ -950,7 +937,7 @@ function requireOperationRecord(data: JsonRecord, endpoint: string): CosmosEnvir
 export async function listCloudEnvironments(
   transport: CosmosTransport,
   params?: ListCloudEnvironmentsParams,
-): Promise<{ environments: CosmosCloudEnvironment[]; unavailable?: boolean }> {
+): Promise<CosmosListCloudEnvironmentsResult> {
   const body: JsonRecord = {
     kinds: params?.kinds ?? [1, 2, 3],
   };

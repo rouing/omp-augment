@@ -1,7 +1,24 @@
 // Acyclic Cosmos tool registrations: environments, session lifecycle, expert versions, skills, triggers, and events.
 // Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
 
-import { requireNonNegativeSafeInt } from "../client-core.ts";
+import { requireNonNegativeSafeInt, type CosmosTransport } from "../client-core.ts";
+import {
+  archiveAgent,
+  createStandaloneAgent,
+  deleteAgent,
+  getAgent,
+  pinSession,
+  refreshGitCredentials,
+  renameAgent,
+  requestSessionMcpServer,
+  unarchiveAgent,
+  unpinSession,
+  updateSessionConfig,
+  updateSessionTag,
+} from "../client/agents.ts";
+import { listCloudEnvironments, listPoolDaemons } from "../client/env.ts";
+import { getExpertVersion, listExpertVersions } from "../client/experts.ts";
+import { getEventSource, getSkill, listEventSources, listEvents, listSkills } from "../client/skills-triggers.ts";
 import {
   UNTRUSTED_ENVIRONMENT_LABEL,
   UNTRUSTED_EVENT_HEADER,
@@ -59,7 +76,6 @@ import {
   validateRequiredId,
   validateSingleLineInput,
   validateTags,
-  type CosmosClientLike,
   type CosmosToolResult,
   type CosmosToolUpdatePayload,
   type CosmosToolsApiLike,
@@ -88,7 +104,7 @@ export interface CosmosMutatingPreflightResult {
 }
 
 export interface FinishCreatedSessionInput {
-  client: CosmosClientLike;
+  transport: CosmosTransport;
   agentId: string;
   agentName: string;
   initialStatus?: CosmosAgentStatus;
@@ -116,7 +132,7 @@ export interface CosmosOpsToolsDeps<TSchema = unknown, TObject extends TSchema =
       signal: AbortSignal | undefined,
       ctx: CosmosExtensionContextLike,
       settings: CosmosSettings,
-      client: CosmosClientLike,
+      transport: CosmosTransport,
     ) => Promise<unknown>,
   ) => void;
   registerMutatingTool: (
@@ -130,7 +146,7 @@ export interface CosmosOpsToolsDeps<TSchema = unknown, TObject extends TSchema =
       onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined,
       ctx: CosmosExtensionContextLike,
       settings: CosmosSettings,
-      client: CosmosClientLike,
+      transport: CosmosTransport,
     ) => Promise<CosmosMutatingPreflightResult>,
   ) => void;
   finishCreatedSession: (input: FinishCreatedSessionInput) => Promise<CosmosToolResult>;
@@ -267,17 +283,14 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
-      if (!client.listCloudEnvironments) {
-        throw new Error("Cosmos client does not support listCloudEnvironments.");
-      }
+    async (params, signal, _ctx, settings, transport) => {
       const kinds = resolveEnvironmentKinds(params.kind);
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const searchQuery = readOptionalString(params, "searchQuery");
       const includeDeleted = readOptionalBoolean(params, "includeDeleted");
       const ownedOnly = readOptionalBoolean(params, "ownedOnly");
       const includePoolDaemons = readOptionalBoolean(params, "includePoolDaemons") === true;
-      const res = await client.listCloudEnvironments({
+      const res = await listCloudEnvironments(transport, {
         kinds,
         spaceId,
         searchQuery,
@@ -285,7 +298,6 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         ownedOnly,
         signal,
       });
-      const listPoolDaemons = includePoolDaemons ? client.listPoolDaemons?.bind(client) : undefined;
       const rawEntries: Array<{
         env: typeof res.environments[number];
         daemons?: CosmosPoolDaemon[];
@@ -294,9 +306,9 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       for (const env of res.environments) {
         let daemons: CosmosPoolDaemon[] | undefined;
         let daemonsError: string | undefined;
-        if (listPoolDaemons && env.kind === "daemon_pool" && env.id) {
+        if (includePoolDaemons && env.kind === "daemon_pool" && env.id) {
           try {
-            const daemonRes = await listPoolDaemons(env.id, signal);
+            const daemonRes = await listPoolDaemons(transport, env.id, signal);
             daemons = daemonRes.daemons.map(summarizePoolDaemon);
           } catch (err) {
             if (signal?.aborted) throw err;
@@ -355,11 +367,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, _signal, onUpdate, ctx, settings, client) => {
-      if (!client.createStandaloneAgent) {
-        throw new Error("Cosmos client does not support createStandaloneAgent.");
-      }
-      const createStandaloneAgent = client.createStandaloneAgent.bind(client);
+    async (params, _signal, onUpdate, ctx, settings, transport) => {
       const agentName = validateSingleLineInput(params.agentName, "agentName", {
         required: true,
         maxLength: MAX_AGENT_NAME_CHARS,
@@ -389,7 +397,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         commit: async (freshSettings, pollSignal) => {
           let created: CosmosAgent;
           try {
-            created = await createStandaloneAgent({
+            created = await createStandaloneAgent(transport, {
               agentName,
               model,
               initialMessage,
@@ -402,7 +410,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
             );
           }
           return deps.finishCreatedSession({
-            client,
+            transport,
             agentId: created.agentId,
             agentName: created.agentName || agentName,
             initialStatus: created.status === "UNKNOWN" ? "STARTING" : created.status,
@@ -432,18 +440,14 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
-      if (!client.renameAgent) {
-        throw new Error("Cosmos client does not support renameAgent.");
-      }
-      const renameAgent = client.renameAgent.bind(client);
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
       const newName = validateSingleLineInput(params.newName, "newName", {
         required: true,
         maxLength: MAX_AGENT_NAME_CHARS,
         displayName: true,
       }) as string;
-      const agent = await client.getAgent(agentId, signal);
+      const agent = await getAgent(transport, agentId, signal);
       const prompt = formatApprovalPrompt({
         action: "rename_session",
         agent,
@@ -455,7 +459,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         commit: async (_freshSettings, pollSignal) => {
           let renamed: CosmosAgent;
           try {
-            renamed = await renameAgent(agentId, newName, pollSignal);
+            renamed = await renameAgent(transport, agentId, newName, pollSignal);
           } catch (err) {
             return makeErrorResult(
               `Cosmos rename-session did not return a confirmed response (the remote rename may already have taken effect). Details: ${formatErrorMessage(err)}`,
@@ -500,21 +504,18 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
       const archive = readOptionalBoolean(params, "archive") ?? true;
-      const mutate = archive ? client.archiveAgent?.bind(client) : client.unarchiveAgent?.bind(client);
-      if (!mutate) {
-        throw new Error(`Cosmos client does not support ${archive ? "archiveAgent" : "unarchiveAgent"}.`);
-      }
-      const agent = await client.getAgent(agentId, signal);
+      const mutate = archive ? archiveAgent : unarchiveAgent;
+      const agent = await getAgent(transport, agentId, signal);
       const action = archive ? "archive_session" : "unarchive_session";
       const prompt = formatApprovalPrompt({ action, agent, agentId });
       return {
         prompt,
         commit: async (_freshSettings, pollSignal) => {
           try {
-            await mutate(agentId, pollSignal);
+            await mutate(transport, agentId, pollSignal);
           } catch (err) {
             return makeErrorResult(
               `Cosmos ${action} did not return a confirmed response (the remote action may already have taken effect). Details: ${formatErrorMessage(err)}`,
@@ -536,13 +537,9 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
-      if (!client.deleteAgent) {
-        throw new Error("Cosmos client does not support deleteAgent.");
-      }
-      const deleteAgent = client.deleteAgent.bind(client);
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
-      const agent = await client.getAgent(agentId, signal);
+      const agent = await getAgent(transport, agentId, signal);
       const prompt = formatApprovalPrompt({
         action: "delete_session",
         agent,
@@ -552,7 +549,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         prompt,
         commit: async (_freshSettings, pollSignal) => {
           try {
-            await deleteAgent(agentId, pollSignal);
+            await deleteAgent(transport, agentId, pollSignal);
           } catch (err) {
             return makeErrorResult(
               `Cosmos delete-session did not return a confirmed response (the remote session may already have been deleted). Details: ${formatErrorMessage(err)}`,
@@ -599,7 +596,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const expertId = validateRequiredId(params.expertId, "expertId");
       const includeInstructions = readOptionalBoolean(params, "includeInstructions") === true;
       const envelope = {
@@ -607,15 +604,12 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         expertId: neutralizeText(expertId),
       };
       if (params.resourceVersion !== undefined) {
-        if (!client.getExpertVersion) {
-          throw new Error("Cosmos client does not support getExpertVersion.");
-        }
         const resourceVersion = requireNonNegativeSafeInt(
           params.resourceVersion,
           "resourceVersion",
           "cosmos_list_expert_versions",
         );
-        const version = await client.getExpertVersion({ expertId, resourceVersion, signal });
+        const version = await getExpertVersion(transport, { expertId, resourceVersion, signal });
         const stub = {
           untrusted: true as const,
           untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
@@ -633,11 +627,8 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           ),
         );
       }
-      if (!client.listExpertVersions) {
-        throw new Error("Cosmos client does not support listExpertVersions.");
-      }
       const limit = params.limit === undefined ? undefined : clampInteger(params.limit, 20, 1, MAX_LIST_LIMIT, "limit");
-      const res = await client.listExpertVersions({ expertId, limit, signal });
+      const res = await listExpertVersions(transport, { expertId, limit, signal });
       return budgetedListPayload(envelope, "versions", res.versions, (v, remaining) =>
         renderWithinBudget(
           includeInstructions
@@ -661,13 +652,10 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
-      if (!client.listSkills) {
-        throw new Error("Cosmos client does not support listSkills.");
-      }
+    async (params, signal, _ctx, settings, transport) => {
       const query = readOptionalString(params, "query");
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
-      const res = await client.listSkills({ query, spaceId, signal });
+      const res = await listSkills(transport, { query, spaceId, signal });
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
@@ -691,13 +679,10 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
-      if (!client.getSkill) {
-        throw new Error("Cosmos client does not support getSkill.");
-      }
+    async (params, signal, _ctx, settings, transport) => {
       const skillId = validateRequiredId(params.skillId, "skillId");
       const includeFiles = readOptionalBoolean(params, "includeFiles") ?? true;
-      const detail = await client.getSkill(skillId, signal);
+      const detail = await getSkill(transport, skillId, signal);
       const activeVersion = pickSkillVersion(detail.current, detail.versions);
       return budgetedFramedPayload((totalBudget) => {
         const skillSummary = summarizeSkillForAutomation(detail.skill, Math.max(0, Math.floor(totalBudget / 2)));
@@ -805,13 +790,10 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       if (params.eventSourceId !== undefined) {
-        if (!client.getEventSource) {
-          throw new Error("Cosmos client does not support getEventSource.");
-        }
         const eventSourceId = validateRequiredId(params.eventSourceId, "eventSourceId");
-        const src = await client.getEventSource(eventSourceId, signal);
+        const src = await getEventSource(transport, eventSourceId, signal);
         return budgetedItemPayload(
           { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
           "eventSource",
@@ -824,10 +806,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
             ),
         );
       }
-      if (!client.listEventSources) {
-        throw new Error("Cosmos client does not support listEventSources.");
-      }
-      const res = await client.listEventSources(signal);
+      const res = await listEventSources(transport, signal);
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER,
@@ -857,10 +836,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
-      if (!client.listEvents) {
-        throw new Error("Cosmos client does not support listEvents.");
-      }
+    async (params, signal, _ctx, settings, transport) => {
       const limit = params.limit === undefined ? undefined : clampInteger(params.limit, 20, 1, MAX_LIST_LIMIT, "limit");
       const pageToken = readOptionalString(params, "pageToken");
       const source = readOptionalString(params, "source");
@@ -868,7 +844,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       const since = readOptionalString(params, "since");
       const until = readOptionalString(params, "until");
       const filterPayload = readOptionalString(params, "filterPayload");
-      const res = await client.listEvents({
+      const res = await listEvents(transport, {
         limit,
         pageToken,
         source,
@@ -924,17 +900,14 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const action = params.action;
       if (action === "pin" || action === "unpin") {
-        const fn = action === "pin" ? client.pinSession?.bind(client) : client.unpinSession?.bind(client);
-        if (!fn) {
-          throw new Error(`Cosmos client does not support ${action === "pin" ? "pinSession" : "unpinSession"}.`);
-        }
+        const fn = action === "pin" ? pinSession : unpinSession;
         const agentId = validateRequiredId(params.agentId, "agentId");
         let targetName: string | undefined;
         try {
-          const agent = await client.getAgent(agentId, signal);
+          const agent = await getAgent(transport, agentId, signal);
           targetName = agent.agentName || undefined;
         } catch (err) {
           if (signal?.aborted) throw err;
@@ -945,7 +918,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           prompt: buildActionApprovalPrompt(action === "pin" ? "Pin Cosmos Session" : "Unpin Cosmos Session", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              await fn(agentId, pollSignal);
+              await fn(transport, agentId, pollSignal);
               return makeJsonResult({ action, agentId, pinned: action === "pin" });
             } catch (err) {
               return makeErrorResult(
@@ -957,10 +930,6 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       }
 
       if (action === "set_model") {
-        if (!client.updateSessionConfig) {
-          throw new Error("Cosmos client does not support updateSessionConfig.");
-        }
-        const updateSessionConfig = client.updateSessionConfig.bind(client);
         const agentId = validateRequiredId(params.agentId, "agentId");
         const model = validateRequiredId(params.model, "model");
         return {
@@ -970,7 +939,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           ]),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              await updateSessionConfig({ agentId, model, signal: pollSignal });
+              await updateSessionConfig(transport, { agentId, model, signal: pollSignal });
             } catch (err) {
               return makeErrorResult(
                 `Cosmos set_model did not return a confirmed response (the remote model change may already have taken effect). Details: ${formatErrorMessage(err)}`,
@@ -1005,10 +974,6 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       }
 
       if (action === "set_tag" || action === "delete_tag") {
-        if (!client.updateSessionTag) {
-          throw new Error("Cosmos client does not support updateSessionTag.");
-        }
-        const updateSessionTag = client.updateSessionTag.bind(client);
         const agentId = validateRequiredId(params.agentId, "agentId");
         const key = validateRequiredId(params.key, "key");
         const isDelete = action === "delete_tag";
@@ -1032,7 +997,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           ),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const updated = await updateSessionTag({
+              const updated = await updateSessionTag(transport, {
                 agentId,
                 key,
                 value,
@@ -1055,10 +1020,6 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       }
 
       if (action === "request_mcp_server") {
-        if (!client.requestSessionMcpServer) {
-          throw new Error("Cosmos client does not support requestSessionMcpServer.");
-        }
-        const requestSessionMcpServer = client.requestSessionMcpServer.bind(client);
         const agentId = validateRequiredId(params.agentId, "agentId");
         const mcpConfigId = validateRequiredId(params.mcpConfigId, "mcpConfigId");
         const requestId = validateOptionalId(params.requestId, "requestId");
@@ -1071,7 +1032,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           prompt: buildActionApprovalPrompt("Request Cosmos Session MCP Server", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await requestSessionMcpServer({
+              const res = await requestSessionMcpServer(transport, {
                 agentId,
                 mcpConfigId,
                 requestId,
@@ -1088,10 +1049,6 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       }
 
       if (action === "refresh_git_credentials") {
-        if (!client.refreshGitCredentials) {
-          throw new Error("Cosmos client does not support refreshGitCredentials.");
-        }
-        const refreshGitCredentials = client.refreshGitCredentials.bind(client);
         const hasAgent = params.agentId !== undefined;
         const hasDaemon = params.daemonVmId !== undefined;
         if (hasAgent === hasDaemon) {
@@ -1115,7 +1072,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           prompt: buildActionApprovalPrompt("Refresh Cosmos Git Credentials", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await refreshGitCredentials({
+              const res = await refreshGitCredentials(transport, {
                 ...(agentId !== undefined ? { agentId } : { daemonVmId }),
                 owner,
                 skipCache,

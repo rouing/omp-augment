@@ -1,11 +1,12 @@
 // Transport-backed Organization operations (/cloud-spaces/*, /cloud-projects/*, /cloud-groups/*) for Augment Cosmos.
-// Acyclic leaf over client-core/types; org routes are not in SUPPRESS_ERROR_BODY_PREFIXES (transport sanitizes error bodies; local errors never echo raw remote values).
+// Acyclic leaf over client-core/types; org routes are in SUPPRESS_ERROR_BODY_PREFIXES (bounded classifier handles /cloud-groups/ 400).
 
 import {
   MAX_READ_RETRIES,
   REDACTED_VALUE,
   asRawString,
   asStringArray,
+  isOptionalUnavailable,
   makeInvalidResponseError,
   makeValidationError,
   parseSpace,
@@ -26,6 +27,7 @@ import {
   type CosmosGroup,
   type CosmosGroupMember,
   type CosmosGroupMemberPrincipalKind,
+  type CosmosListSpacesResult,
   type CosmosProject,
   type CosmosProjectAgent,
   type CosmosSpace,
@@ -259,11 +261,11 @@ async function collectOrgPages<T>(
   return truncated ? { items, truncated: true } : { items };
 }
 
-export type GroupMemberMutationPayload = {
+export interface GroupMemberMutationPayload {
   group_id: string;
   members?: string[];
   selectors?: Array<{ member: string } | { service_account: string }>;
-};
+}
 
 export function encodeGroupMemberMutationPayload(
   groupId: string,
@@ -289,7 +291,7 @@ async function mutateGroupMembers(
 ): Promise<JsonRecord> {
   const { groupId, members, serviceAccounts } = validateGroupMemberMutation(params, endpoint);
   const payload = encodeGroupMemberMutationPayload(groupId, members, serviceAccounts);
-  return transport.postJson(endpoint, payload, {
+  return transport.postJson(endpoint, { ...payload }, {
     maxRetries: 0,
     signal: params.signal,
     ...(payload.selectors
@@ -305,6 +307,23 @@ async function mutateGroupMembers(
 }
 
 // --- Spaces ---
+
+export async function listSpaces(
+  transport: CosmosTransport,
+  signal?: AbortSignal,
+): Promise<CosmosListSpacesResult> {
+  try {
+    const data = await transport.postJson(
+      "/cloud-spaces/spaces/list",
+      {},
+      { maxRetries: MAX_READ_RETRIES, signal },
+    );
+    return { spaces: Array.isArray(data.spaces) ? data.spaces.map(parseSpace) : [] };
+  } catch (err) {
+    if (isOptionalUnavailable(err)) return { spaces: [], unavailable: true };
+    throw err;
+  }
+}
 
 export async function createSpace(
   transport: CosmosTransport,

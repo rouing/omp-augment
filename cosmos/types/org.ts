@@ -1,4 +1,4 @@
-// Wave 6 domain types for Organization: Spaces, Projects & Groups.
+// Domain types for Organization: Spaces, Projects & Groups.
 // Strictly acyclic leaf module; never imports client, tools, or UI modules.
 
 export const MAX_ORG_LIST_PAGES = 50;

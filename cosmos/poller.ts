@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { CosmosApiError } from "./client-core.ts";
-import type { GetMessagesParams } from "./client.ts";
+import { CosmosApiError, type CosmosTransport } from "./client-core.ts";
+import { getAgent, getMessages } from "./client/agents.ts";
+import { getEnvironmentOperation } from "./client/env.ts";
 import type {
   CosmosAgent,
   CosmosAgentStatus,
@@ -46,11 +47,6 @@ function isRetryablePollError(err: unknown): boolean {
   return hasRetryableNetworkCode(err);
 }
 
-export interface CosmosPollerClient {
-  getAgent: (agentId: string, signal?: AbortSignal) => Promise<CosmosAgent>;
-  getMessages: (params: GetMessagesParams) => Promise<CosmosGetMessagesResult>;
-}
-
 export interface PollProgressEvent {
   agentId: string;
   status: CosmosAgentStatus;
@@ -60,7 +56,7 @@ export interface PollProgressEvent {
 }
 
 export interface PollAgentOptions {
-  client: CosmosPollerClient;
+  transport: CosmosTransport;
   agentId: string;
   previousMessageIds: ReadonlySet<string>;
   pollIntervalMs: number;
@@ -152,7 +148,7 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
       let agent: CosmosAgent;
       let msgResult: CosmosGetMessagesResult;
       try {
-        agent = await opts.client.getAgent(opts.agentId, pollController.signal);
+        agent = await getAgent(opts.transport, opts.agentId, pollController.signal);
         lastStatus = agent.status;
 
         // One short best-effort fetch on TERMINATED preserves the final reply without blocking exit.
@@ -162,7 +158,7 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
               pollController.signal,
               AbortSignal.timeout(TERMINATED_FINAL_FETCH_TIMEOUT_MS),
             ]);
-            const finalRes = await opts.client.getMessages({
+            const finalRes = await getMessages(opts.transport, {
               agentId: opts.agentId,
               limit: opts.messageLimit,
               signal: finalSignal,
@@ -182,7 +178,7 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
           return makeResult("settled");
         }
 
-        msgResult = await opts.client.getMessages({
+        msgResult = await getMessages(opts.transport, {
           agentId: opts.agentId,
           limit: opts.messageLimit,
           signal: pollController.signal,
@@ -263,10 +259,6 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
   }
 }
 
-export interface CosmosEnvironmentOpPollerClient {
-  getEnvironmentOperation: (operationId: string, signal?: AbortSignal) => Promise<CosmosEnvironmentOperation>;
-}
-
 export type PollEnvironmentOperationOutcome =
   | "succeeded"
   | "failed"
@@ -276,7 +268,7 @@ export type PollEnvironmentOperationOutcome =
   | "unknownStateLimit";
 
 export interface PollEnvironmentOperationOptions {
-  client: CosmosEnvironmentOpPollerClient;
+  transport: CosmosTransport;
   operationId: string;
   pollIntervalMs: number;
   timeoutMs: number;
@@ -340,7 +332,7 @@ export async function pollEnvironmentOperation(
 
       let operation: CosmosEnvironmentOperation;
       try {
-        operation = await opts.client.getEnvironmentOperation(opts.operationId, pollController.signal);
+        operation = await getEnvironmentOperation(opts.transport, opts.operationId, pollController.signal);
       } catch (err) {
         if (opts.signal?.aborted) return makeResult("aborted");
         if (deadlineHit || Date.now() >= deadline) return makeResult("timedOut");

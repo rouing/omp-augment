@@ -12,13 +12,43 @@ import {
   isRedactedOutputKey,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
+  type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
 import {
   MAX_WEBHOOK_CAPTURED_HEADERS,
   MAX_WEBHOOK_HEADER_NAME_CHARS,
+  createWebhook,
+  createWorkflow,
+  deleteWebhooks,
+  deleteWorkflows,
+  getWebhook,
+  getWebhookSetupInstructions,
+  getWorkflow,
+  invokeIntegrationAction,
+  listIntegrations,
+  listSlackChannels,
+  listWebhooks,
+  listWorkflows,
+  setWebhookSecret,
+  updateWebhook,
+  updateWorkflow,
   validateIntegrationHttpsUrl,
 } from "../client/automation.ts";
+import {
+  createEventSource,
+  createSkill,
+  deleteEventSources,
+  getEventSource,
+  getSkill,
+  importSkills,
+  listEventSources,
+  listEvents,
+  listSkills,
+  patchEventSource,
+  previewSkillImport,
+  proposeSkillVersion,
+} from "../client/skills-triggers.ts";
 import {
   MAX_TRANSCRIPT_TOTAL_CHARS,
   UNTRUSTED_WEBHOOK_LABEL,
@@ -43,7 +73,6 @@ import {
   reconcileDeletion,
   validateRequiredId,
   validateSingleLineInput,
-  type CosmosClientLike,
 } from "../tools-shared.ts";
 import {
   COSMOS_EVENT_SOURCE_TYPE_CODE,
@@ -292,12 +321,8 @@ export async function inspectCosmosSkill(
   try {
     const validSkillId = validateRequiredId(skillId, "skillId");
     const settings = deps.loadSettings(ctx);
-    const client = await deps.getClient(ctx, settings);
-    if (typeof client.getSkill !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting skills.", "warning");
-      return;
-    }
-    const detail = await client.getSkill(validSkillId, opSignal);
+    const transport = await deps.getTransport(ctx, settings);
+    const detail = await getSkill(transport, validSkillId, opSignal);
     if (opSignal?.aborted) return;
     await showDetailCard(ctx, {
       title: `Skill: ${cleanOneLine(detail.skill.slug || detail.skill.skillId, detail.skill.skillId, 50)}`,
@@ -324,12 +349,8 @@ export async function inspectCosmosEventSource(
   try {
     const validId = validateRequiredId(eventSourceId, "eventSourceId");
     const settings = deps.loadSettings(ctx);
-    const client = await deps.getClient(ctx, settings);
-    if (typeof client.getEventSource !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting event sources.", "warning");
-      return;
-    }
-    const source = await client.getEventSource(validId, opSignal);
+    const transport = await deps.getTransport(ctx, settings);
+    const source = await getEventSource(transport, validId, opSignal);
     if (opSignal?.aborted) return;
     await showDetailCard(ctx, {
       title: `Trigger: ${cleanOneLine(source.name || source.eventSourceId, source.eventSourceId, 50)}`,
@@ -470,13 +491,9 @@ export function inspectCosmosWorkflow(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos workflow", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos workflow", async (transport) => {
     const validId = validateRequiredId(workflowId, "workflowId");
-    if (typeof client.getWorkflow !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting workflows.", "warning");
-      return undefined;
-    }
-    const rawWorkflow = await client.getWorkflow(validId, opSignal);
+    const rawWorkflow = await getWorkflow(transport, validId, opSignal);
     if (opSignal.aborted) return undefined;
     const redactedWorkflow = redactSecretLeaves(rawWorkflow);
     const workflow = isPlainObject(redactedWorkflow) ? redactedWorkflow : {};
@@ -496,13 +513,9 @@ export function inspectCosmosWebhook(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos webhook", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos webhook", async (transport) => {
     const validId = validateRequiredId(webhookId, "webhookId");
-    if (typeof client.getWebhook !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting webhooks.", "warning");
-      return undefined;
-    }
-    const rawWebhook = await client.getWebhook(validId, opSignal);
+    const rawWebhook = await getWebhook(transport, validId, opSignal);
     if (opSignal.aborted) return undefined;
     const redactedWebhook = redactSecretLeaves(rawWebhook);
     const webhook = isPlainObject(redactedWebhook) ? redactedWebhook : {};
@@ -517,16 +530,12 @@ export function inspectCosmosWebhook(
 // Edits selected Expert fields with optimistic concurrency and one-shot approval (no confirm fallback).
 
 async function runCreateSkillFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
     ctx.ui?.notify?.("Creating a Cloud Skill requires an interactive TUI main session.", "warning");
-    return;
-  }
-  if (typeof client.createSkill !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating skills.", "error");
     return;
   }
   const rawFilename = typeof ctx.ui?.input === "function"
@@ -567,7 +576,7 @@ async function runCreateSkillFlow(
   }
   if (opSignal.aborted) return;
 
-  const result = await client.createSkill({
+  const result = await createSkill(transport, {
     files: [{ path: filename, content }],
     ...(changeNote ? { changeNote } : {}),
     ...(scope.allSpaces ? { allSpaces: true } : { spaceIds: scope.spaceIds }),
@@ -581,16 +590,12 @@ async function runCreateSkillFlow(
 }
 
 async function runImportSkillsFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
     ctx.ui?.notify?.("Importing Cloud Skills requires an interactive TUI main session.", "warning");
-    return;
-  }
-  if (typeof client.previewSkillImport !== "function" || typeof client.importSkills !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support importing skills.", "error");
     return;
   }
   if (typeof ctx.ui?.input !== "function") {
@@ -602,7 +607,7 @@ async function runImportSkillsFlow(
   const source = validateSingleLineInput(rawSource, "source", { required: true });
   if (!source) return;
 
-  const preview = await client.previewSkillImport(source, opSignal);
+  const preview = await previewSkillImport(transport, source, opSignal);
   if (opSignal.aborted) return;
   if (preview.candidates.length === 0) {
     ctx.ui?.notify?.(`No importable skills found in ${cleanOneLine(source, "", 80)}.`, "info");
@@ -650,7 +655,7 @@ async function runImportSkillsFlow(
   }
   if (opSignal.aborted) return;
 
-  const result = await client.importSkills({
+  const result = await importSkills(transport, {
     source,
     paths,
     ...(scope.allSpaces ? { allSpaces: true } : { spaceIds: scope.spaceIds }),
@@ -667,17 +672,13 @@ async function runImportSkillsFlow(
 }
 
 async function runProposeSkillVersionFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   detail: CosmosSkillDetail,
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
     ctx.ui?.notify?.("Proposing a skill version requires an interactive TUI main session.", "warning");
-    return;
-  }
-  if (typeof client.proposeSkillVersion !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support proposing skill versions.", "error");
     return;
   }
   const baseVersion = detail.current ?? latestVersionFrom(detail);
@@ -735,7 +736,7 @@ async function runProposeSkillVersionFlow(
   }
   if (opSignal.aborted) return;
 
-  const result = await client.proposeSkillVersion({
+  const result = await proposeSkillVersion(transport, {
     skillId: detail.skill.skillId,
     files: mergedFiles,
     ...(changeNote ? { changeNote } : {}),
@@ -759,12 +760,8 @@ export async function browseSkills(
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
   const spaceId = resolveUiSpaceId(settings, deps.runtime);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listSkills !== "function" || typeof client.getSkill !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Cloud Skills.", "error");
-    return;
-  }
-  const res = await client.listSkills({
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listSkills(transport, {
     ...(query ? { query } : {}),
     ...(spaceId ? { spaceId } : {}),
     signal: opSignal,
@@ -794,15 +791,15 @@ export async function browseSkills(
   });
   if (!picked || opSignal.aborted) return;
   if (picked.kind === "create") {
-    await runCreateSkillFlow(client, ctx, opSignal);
+    await runCreateSkillFlow(transport, ctx, opSignal);
     return;
   }
   if (picked.kind === "import") {
-    await runImportSkillsFlow(client, ctx, opSignal);
+    await runImportSkillsFlow(transport, ctx, opSignal);
     return;
   }
 
-  const detail = await client.getSkill(picked.skill.skillId, opSignal);
+  const detail = await getSkill(transport, picked.skill.skillId, opSignal);
   if (opSignal.aborted) return;
   const action = await showDetailCard(ctx, {
     title: `Skill: ${cleanOneLine(detail.skill.slug || detail.skill.skillId, detail.skill.skillId, 50)}`,
@@ -812,20 +809,16 @@ export async function browseSkills(
     signal: opSignal,
   });
   if (opSignal.aborted || !canMutate || action !== "accept") return;
-  await runProposeSkillVersionFlow(client, detail, ctx, opSignal);
+  await runProposeSkillVersionFlow(transport, detail, ctx, opSignal);
 }
 
 async function runCreateEventSourceFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
     ctx.ui?.notify?.("Creating a Cloud Trigger requires an interactive TUI main session.", "warning");
-    return;
-  }
-  if (typeof client.createEventSource !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating event sources.", "error");
     return;
   }
   if (typeof ctx.ui?.input !== "function") {
@@ -876,7 +869,7 @@ async function runCreateEventSourceFlow(
   }
   if (opSignal.aborted) return;
 
-  const created = await client.createEventSource({
+  const created = await createEventSource(transport, {
     name,
     eventSourceType,
     ...(desiredSlug ? { desiredSlug } : {}),
@@ -891,7 +884,7 @@ async function runCreateEventSourceFlow(
 }
 
 async function runPatchEventSourceFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   detail: CosmosEventSource,
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
@@ -903,10 +896,6 @@ async function runPatchEventSourceFlow(
   }
   if (detail.resourceVersion === undefined) {
     ctx.ui?.notify?.("Cannot update this event source because resourceVersion is missing.", "warning");
-    return;
-  }
-  if (typeof client.patchEventSource !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating event sources.", "error");
     return;
   }
 
@@ -1000,7 +989,7 @@ async function runPatchEventSourceFlow(
   }
   if (opSignal.aborted) return;
 
-  const updated = await client.patchEventSource(patch);
+  const updated = await patchEventSource(transport, patch);
   if (opSignal.aborted) return;
   ctx.ui?.notify?.(
     `Updated event source ${cleanOneLine(updated.name, updated.eventSourceId, 50)} [${updated.active ? "active" : "inactive"}] (v${updated.resourceVersion !== undefined ? String(updated.resourceVersion) : "unknown"}).`,
@@ -1009,7 +998,7 @@ async function runPatchEventSourceFlow(
 }
 
 async function runDeleteEventSourceFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   detail: CosmosEventSource,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1017,11 +1006,6 @@ async function runDeleteEventSourceFlow(
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
     ctx.ui?.notify?.("Deleting a Cloud Trigger requires an interactive TUI main session.", "warning");
-    return;
-  }
-  const deleteEventSources = client.deleteEventSources;
-  if (typeof deleteEventSources !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting event sources.", "error");
     return;
   }
   const outcome = await runGuardedTuiOnlyMutation({
@@ -1035,7 +1019,7 @@ async function runDeleteEventSourceFlow(
       eventSourceIds: [detail.eventSourceId],
       eventSourceName: detail.name,
     }),
-    execute: () => deleteEventSources.call(client, [detail.eventSourceId], opSignal),
+    execute: () => deleteEventSources(transport, [detail.eventSourceId], opSignal),
   });
   if (!outcome.ok) {
     if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -1066,12 +1050,8 @@ export async function browseTriggers(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listEventSources !== "function" || typeof client.getEventSource !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Cloud Triggers.", "error");
-    return;
-  }
-  const res = await client.listEventSources(opSignal);
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listEventSources(transport, opSignal);
   if (opSignal.aborted) return;
   if (res.unavailable) {
     ctx.ui?.notify?.("Cosmos Cloud Triggers are disabled or unavailable on this tenant.", "info");
@@ -1096,11 +1076,11 @@ export async function browseTriggers(
   });
   if (!picked || opSignal.aborted) return;
   if (picked.kind === "create") {
-    await runCreateEventSourceFlow(client, ctx, opSignal);
+    await runCreateEventSourceFlow(transport, ctx, opSignal);
     return;
   }
 
-  const detail = await client.getEventSource(picked.source.eventSourceId, opSignal);
+  const detail = await getEventSource(transport, picked.source.eventSourceId, opSignal);
   if (opSignal.aborted) return;
   const action = await showDetailCard(ctx, {
     title: `Trigger: ${cleanOneLine(detail.name || detail.eventSourceId, detail.eventSourceId, 50)}`,
@@ -1117,15 +1097,15 @@ export async function browseTriggers(
   });
   if (opSignal.aborted || !canMutate || action === "back") return;
   if (action === "accept") {
-    await runPatchEventSourceFlow(client, detail, ctx, opSignal, true);
+    await runPatchEventSourceFlow(transport, detail, ctx, opSignal, true);
     return;
   }
   if (action === "edit") {
-    await runPatchEventSourceFlow(client, detail, ctx, opSignal, false);
+    await runPatchEventSourceFlow(transport, detail, ctx, opSignal, false);
     return;
   }
   if (action === "delete") {
-    await runDeleteEventSourceFlow(client, detail, ctx, deps, opSignal);
+    await runDeleteEventSourceFlow(transport, detail, ctx, deps, opSignal);
   }
 }
 
@@ -1137,12 +1117,8 @@ export async function browseEvents(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listEvents !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Cloud Events.", "error");
-    return;
-  }
-  const res = await client.listEvents({
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listEvents(transport, {
     ...(source ? { source } : {}),
     limit: settings.defaultListLimit,
     signal: opSignal,
@@ -1346,12 +1322,8 @@ export async function runCreateWorkflowFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.createWorkflow !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating workflows.", "error");
-    return undefined;
-  }
 
   let eventSourceId: string;
   let name: string;
@@ -1444,7 +1416,6 @@ export async function runCreateWorkflowFlow(
     perMinuteCreateAgentLimit = parsedLimit;
   }
 
-  const createWorkflowFn = client.createWorkflow;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "create_workflow",
     ctx,
@@ -1475,7 +1446,7 @@ export async function runCreateWorkflowFlow(
       }
       return buildActionApprovalPrompt("Create Cosmos Workflow", fields);
     },
-    execute: () => createWorkflowFn.call(client, {
+    execute: () => createWorkflow(transport, {
       eventSourceId,
       name,
       expertId,
@@ -1518,13 +1489,9 @@ export async function runEditWorkflowFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.getWorkflow !== "function" || typeof client.updateWorkflow !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support editing workflows.", "error");
-    return undefined;
-  }
-  const workflow = await client.getWorkflow(validId, opSignal);
+  const workflow = await getWorkflow(transport, validId, opSignal);
   if (opSignal.aborted) return undefined;
   if (workflow.resourceVersion === undefined) {
     ctx.ui?.notify?.("Cannot edit workflow because resourceVersion is missing.", "warning");
@@ -1713,7 +1680,6 @@ export async function runEditWorkflowFlow(
     return undefined;
   }
 
-  const updateWorkflowFn = client.updateWorkflow;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "update_workflow",
     ctx,
@@ -1762,7 +1728,7 @@ export async function runEditWorkflowFlow(
       }
       return buildActionApprovalPrompt("Update Cosmos Workflow", fields);
     },
-    execute: () => updateWorkflowFn.call(client, {
+    execute: () => updateWorkflow(transport, {
       workflowId: validId,
       expectedResourceVersion: expectedVersion,
       ...(nextName !== undefined ? { name: nextName } : {}),
@@ -1805,20 +1771,15 @@ export async function runDeleteWorkflowFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.getWorkflow !== "function" || typeof client.deleteWorkflows !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting workflows.", "error");
-    return undefined;
-  }
-  const workflow = await client.getWorkflow(validId, opSignal);
+  const workflow = await getWorkflow(transport, validId, opSignal);
   if (opSignal.aborted) return undefined;
   if (workflow.resourceVersion === undefined) {
     ctx.ui?.notify?.("Cannot delete workflow because resourceVersion is missing.", "warning");
     return undefined;
   }
   const expectedVersion = workflow.resourceVersion;
-  const deleteWorkflowsFn = client.deleteWorkflows;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "delete_workflow",
     ctx,
@@ -1835,7 +1796,7 @@ export async function runDeleteWorkflowFlow(
       ],
       { header: DESTRUCTIVE_HEADER },
     ),
-    execute: () => deleteWorkflowsFn.call(client, {
+    execute: () => deleteWorkflows(transport, {
       workflows: [{ workflowId: validId, expectedResourceVersion: expectedVersion }],
       signal: opSignal,
     }),
@@ -1865,13 +1826,9 @@ export async function browseWorkflows(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listWorkflows !== "function" || typeof client.getWorkflow !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Cloud Workflows.", "error");
-    return;
-  }
-  const res = await client.listWorkflows({
+  const res = await listWorkflows(transport, {
     ...(filter?.eventSourceId ? { eventSourceId: filter.eventSourceId } : {}),
     ...(filter?.expertId ? { expertId: filter.expertId } : {}),
     signal: opSignal,
@@ -1904,7 +1861,7 @@ export async function browseWorkflows(
     return;
   }
 
-  const detail = await client.getWorkflow(picked.workflow.workflowId, opSignal);
+  const detail = await getWorkflow(transport, picked.workflow.workflowId, opSignal);
   if (opSignal.aborted) return;
   const action = await showDetailCard(ctx, {
     title: `Workflow: ${cleanOneLine(detail.name || detail.workflowId, detail.workflowId, 50)}`,
@@ -1996,13 +1953,9 @@ export async function runViewWebhookSetupInstructionsFlow(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.getWebhookSetupInstructions !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support webhook setup instructions.", "error");
-    return;
-  }
-  const setup = await client.getWebhookSetupInstructions({ webhookId: validId, signal: opSignal });
+  const setup = await getWebhookSetupInstructions(transport, { webhookId: validId, signal: opSignal });
   if (opSignal.aborted) return;
   await showDetailCard(ctx, {
     title: `Webhook Setup: ${cleanOneLine(validId, validId, 50)}`,
@@ -2030,12 +1983,8 @@ export async function runCreateWebhookFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.createWebhook !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating webhooks.", "error");
-    return undefined;
-  }
 
   const webhookType = await pickFromList<CreatableCosmosWebhookType>(
     ctx,
@@ -2069,7 +2018,6 @@ export async function runCreateWebhookFlow(
     }
   }
 
-  const createWebhookFn = client.createWebhook;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "create_webhook",
     ctx,
@@ -2092,7 +2040,7 @@ export async function runCreateWebhookFlow(
       if (!hasEphemeralSecretDisplay(ctx)) {
         return { displayLost: true as const };
       }
-      const result = await createWebhookFn.call(client, {
+      const result = await createWebhook(transport, {
         type: webhookType,
         ...(description !== undefined ? { description } : {}),
         ...(capturedHeaders.length > 0 ? { capturedHeaders } : {}),
@@ -2156,9 +2104,9 @@ export async function runCreateWebhookFlow(
   }
 
   let setup = res.setupInstructions;
-  if (!setup && typeof client.getWebhookSetupInstructions === "function" && !opSignal.aborted) {
+  if (!setup && !opSignal.aborted) {
     try {
-      setup = await client.getWebhookSetupInstructions({
+      setup = await getWebhookSetupInstructions(transport, {
         webhookId: createdWebhook.webhookId,
         creationContext: { secret: res.secret, webhookUrl: res.url },
         signal: opSignal,
@@ -2210,13 +2158,9 @@ export async function runUpdateWebhookFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.getWebhook !== "function" || typeof client.updateWebhook !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating webhooks.", "error");
-    return undefined;
-  }
-  const webhook = await client.getWebhook(validId, opSignal);
+  const webhook = await getWebhook(transport, validId, opSignal);
   if (opSignal.aborted) return undefined;
 
   let nextDescription: string | undefined;
@@ -2306,7 +2250,6 @@ export async function runUpdateWebhookFlow(
     return undefined;
   }
 
-  const updateWebhookFn = client.updateWebhook;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "update_webhook",
     ctx,
@@ -2328,7 +2271,7 @@ export async function runUpdateWebhookFlow(
       }
       return buildActionApprovalPrompt("Update Cosmos Webhook", fields);
     },
-    execute: () => updateWebhookFn.call(client, {
+    execute: () => updateWebhook(transport, {
       webhookId: validId,
       ...(nextDescription !== undefined ? { description: nextDescription } : {}),
       ...(nextCapturedHeaders !== undefined ? { capturedHeaders: nextCapturedHeaders } : {}),
@@ -2362,15 +2305,10 @@ export async function runDeleteWebhookFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.getWebhook !== "function" || typeof client.deleteWebhooks !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting webhooks.", "error");
-    return undefined;
-  }
-  const webhook = await client.getWebhook(validId, opSignal);
+  const webhook = await getWebhook(transport, validId, opSignal);
   if (opSignal.aborted) return undefined;
-  const deleteWebhooksFn = client.deleteWebhooks;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "delete_webhook",
     ctx,
@@ -2388,7 +2326,7 @@ export async function runDeleteWebhookFlow(
       ],
       { header: DESTRUCTIVE_HEADER },
     ),
-    execute: () => deleteWebhooksFn.call(client, { webhookIds: [validId], signal: opSignal }),
+    execute: () => deleteWebhooks(transport, { webhookIds: [validId], signal: opSignal }),
   });
   if (!outcome.ok) {
     if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -2426,13 +2364,8 @@ export async function runSetWebhookSecretFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.setWebhookSecret !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support setting webhook secrets.", "error");
-    return undefined;
-  }
-  const setWebhookSecretFn = client.setWebhookSecret;
   const preparedRef: { secret: string | undefined; sourceLabel: string } = {
     secret: undefined,
     sourceLabel: "",
@@ -2488,7 +2421,7 @@ export async function runSetWebhookSecretFlow(
         if (secretToSend === undefined) {
           throw new Error("Secret value was cleared before execution.");
         }
-        return setWebhookSecretFn.call(client, {
+        return setWebhookSecret(transport, {
           webhookId: validId,
           secret: secretToSend,
           signal: opSignal,
@@ -2526,13 +2459,9 @@ export async function browseWebhooks(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listWebhooks !== "function" || typeof client.getWebhook !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Cloud Webhooks.", "error");
-    return;
-  }
-  const res = await client.listWebhooks(opSignal);
+  const res = await listWebhooks(transport, opSignal);
   if (opSignal.aborted) return;
   if (res.unavailable) {
     ctx.ui?.notify?.("Cosmos Cloud Webhooks are disabled or unavailable on this tenant.", "info");
@@ -2561,7 +2490,7 @@ export async function browseWebhooks(
     return;
   }
 
-  const detail = await client.getWebhook(picked.webhook.webhookId, opSignal);
+  const detail = await getWebhook(transport, picked.webhook.webhookId, opSignal);
   if (opSignal.aborted) return;
   const action = await showDetailCard(ctx, {
     title: `Webhook: ${cleanOneLine(detail.webhookId, detail.webhookId, 50)}`,
@@ -2653,13 +2582,8 @@ export async function runInvokeIntegrationActionFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.invokeIntegrationAction !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support invoking integration actions.", "error");
-    return undefined;
-  }
-  const invokeFn = client.invokeIntegrationAction;
   const isDisconnect = validKind.toLowerCase() === "disconnect";
   const outcome = await runGuardedTuiOnlyMutation({
     action: "invoke_integration_action",
@@ -2683,7 +2607,7 @@ export async function runInvokeIntegrationActionFlow(
         isDisconnect ? { header: DESTRUCTIVE_HEADER } : undefined,
       );
     },
-    execute: () => invokeFn.call(client, {
+    execute: () => invokeIntegrationAction(transport, {
       integrationId: validIntegrationId,
       kind: validKind,
       signal: opSignal,
@@ -2728,12 +2652,8 @@ export async function browseSlackChannels(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listSlackChannels !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing Slack channels.", "error");
-    return;
-  }
 
   const channels: CosmosSlackChannel[] = [];
   const seenCursors = new Set<string>();
@@ -2743,7 +2663,7 @@ export async function browseSlackChannels(
 
   for (;;) {
     if (pagesLoaded < MAX_SLACK_CHANNEL_PAGES && (pagesLoaded === 0 || cursor !== undefined)) {
-      const res = await client.listSlackChannels({
+      const res = await listSlackChannels(transport, {
         ...(cursor !== undefined ? { cursor } : {}),
         limit: settings.defaultListLimit,
         signal: opSignal,
@@ -2810,13 +2730,9 @@ export async function browseIntegrations(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listIntegrations !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support Cloud Integrations.", "error");
-    return;
-  }
-  const res = await client.listIntegrations(opSignal);
+  const res = await listIntegrations(transport, opSignal);
   if (opSignal.aborted) return;
   if (res.unavailable) {
     ctx.ui?.notify?.("Cosmos Cloud Integrations are disabled or unavailable on this tenant.", "info");

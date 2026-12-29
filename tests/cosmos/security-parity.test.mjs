@@ -51,7 +51,7 @@ import {
   requestMaskedSecretInput,
   showEphemeralSecretOnce,
 } from "../../cosmos/ui-core.ts";
-import { CosmosClient } from "../../cosmos/client.ts";
+import { createCosmosTransport } from "../../cosmos/client.ts";
 import {
   CosmosApiError,
   REDACTED_SECRET_KEYS,
@@ -65,10 +65,12 @@ import {
   shouldSuppressErrorBody,
   validateEnvVarUpserts,
 } from "../../cosmos/client-core.ts";
+import { getWebhook, getWorkflow } from "../../cosmos/client/automation.ts";
 import { patchExpert } from "../../cosmos/client/experts.ts";
 import { updateResident } from "../../cosmos/client/residents.ts";
 import {
   importSkills,
+  listEvents,
   patchEventSource,
   previewSkillImport,
 } from "../../cosmos/client/skills-triggers.ts";
@@ -98,6 +100,7 @@ import {
   STANDARD_MUTATING_COSMOS_TOOLS,
   SYNTHETIC_CREDS,
   SYNTHETIC_IDS,
+  makeFakeTransport,
   makeMockPi,
   makeRpcCtx,
   makeSettings,
@@ -278,16 +281,16 @@ test("cosmos/settings: ALL 5 GLOBAL_ONLY_ENABLE_SETTINGS resist project=true and
   });
 });
 
-test("cosmos/tools/destructive: cosmos_delete_resource rejects opt-out, RPC, invalid types, and missing client support in preflight with zero approvals", async () => {
+test("cosmos/tools/destructive: cosmos_delete_resource rejects opt-out, RPC, and invalid types in preflight with zero approvals", async () => {
   let destructiveEnabled = false;
   let clientCreated = 0;
   let approveCalls = 0;
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: destructiveEnabled }) }),
-    clientFactory: async () => {
+    transportFactory: async () => {
       clientCreated += 1;
-      return {};
+      return makeFakeTransport({}).transport;
     },
   });
 
@@ -330,7 +333,7 @@ test("cosmos/tools/destructive: cosmos_delete_resource rejects opt-out, RPC, inv
   assert.equal(clientCreated, 0);
   assert.equal(approveCalls, 0);
 
-  // When enabled in TUI, unknown resource types and missing client methods fail in preflight with ZERO approval prompts.
+  // When enabled in TUI, unknown resource types fail in preflight with ZERO approval prompts.
   const invalidTypeRes = await deleteTool.execute(
     "tc-invalid-type",
     { resourceType: "nonexistent_resource", id: SYNTHETIC_IDS.space },
@@ -340,17 +343,6 @@ test("cosmos/tools/destructive: cosmos_delete_resource rejects opt-out, RPC, inv
   );
   assert.equal(invalidTypeRes.isError, true);
   assert.match(invalidTypeRes.content[0].text, /Invalid resourceType/i);
-  assert.equal(approveCalls, 0);
-
-  const unsupportedClientRes = await deleteTool.execute(
-    "tc-unsupported-client",
-    { resourceType: "space", id: SYNTHETIC_IDS.space },
-    undefined,
-    undefined,
-    tuiCtx,
-  );
-  assert.equal(unsupportedClientRes.isError, true);
-  assert.match(unsupportedClientRes.content[0].text, /does not support deleteSpace/i);
   assert.equal(approveCalls, 0);
 });
 
@@ -471,10 +463,15 @@ test("cosmos/guards: runGuardedTuiOnlyMutation and /cosmos delete enforce live o
   const mock = makeMockPi();
   createCosmosExtensionRuntime(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => ({
-      getAgent: async () => ({ agentId: SYNTHETIC_IDS.agent, agentName: "Synth Session", status: "IDLE" }),
-      deleteAgent: async () => { deleteCalls += 1; },
-    }),
+    transportFactory: makeFakeTransport({
+      "/cloud-agents/agents/get": {
+        agent: { agent_id: SYNTHETIC_IDS.agent, agent_name: "Synth Session", status: "IDLE" },
+      },
+      "/cloud-agents/agents/delete": () => {
+        deleteCalls += 1;
+        return { deleted: true };
+      },
+    }).transportFactory,
   });
   const sessionSwitchHook = mock.state.hooks.get("session_switch")?.[0];
   assert.ok(sessionSwitchHook);
@@ -680,16 +677,25 @@ test("cosmos/ui-core: requestMaskedSecretInput and showEphemeralSecretOnce harde
   }
 });
 
-test("cosmos/security-parity: error-body suppression blocks unlabeled bare secrets across all 8 suppressed prefixes in postJson and postRaw", async () => {
+test("cosmos/security-parity: error-body suppression blocks unlabeled bare secrets across suppressed prefixes in postJson and postRaw", async () => {
   const suppressedEndpoints = [
+    "/cloud-spaces/spaces/list",
+    "/cloud-projects/projects/list",
+    "/cloud-groups/list",
+    "/cloud-residents/residents/list",
     "/cloud-webhooks/webhooks/set-secret",
     "/cloud-networks/install-tokens/create",
     "/cloud-environments/base-images/update",
+    "/cloud-environments/pools/list",
+    "/cloud-environments/operations/get",
+    "/cloud-tunnels/tunnels/list",
     "/cloud-integrations/invoke-action",
     "/cloud-triggers/workflows/update",
     "/cloud-agents/vfs/fetch-content",
     "/cloud-agents/kb/sync",
     "/cloud-agents/agents/refresh-git-credentials",
+    "/cloud-agents/agents/request-mcp-server",
+    "/settings/get-poseidon-user-settings",
   ];
   const bareCanary = "UNLABELED_SYNTH_CANARY_987654321";
 
@@ -697,7 +703,7 @@ test("cosmos/security-parity: error-body suppression blocks unlabeled bare secre
     assert.equal(shouldSuppressErrorBody(endpoint), true, `${endpoint} must suppress error bodies`);
 
     let canceledCount = 0;
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: SYNTHETIC_CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () => {
@@ -713,7 +719,6 @@ test("cosmos/security-parity: error-body suppression blocks unlabeled bare secre
         return new Response(stream, { status: 400, headers: { "Content-Type": "text/plain" } });
       },
     });
-    const transport = client.getTransport();
     await assert.rejects(
       () => transport.postJson(endpoint, {}, { maxRetries: 0 }),
       (err) => {
@@ -735,8 +740,15 @@ test("cosmos/security-parity: error-body suppression blocks unlabeled bare secre
     assert.equal(canceledCount, 2, `suppressed error body stream should be canceled on ${endpoint}`);
   }
 
-  // Non-secret pool list errors stay readable (narrowed prefix is /cloud-environments/base-images/, not /cloud-environments/).
-  assert.equal(shouldSuppressErrorBody("/cloud-environments/pools/list"), false);
+  // Non-secret agent/model read endpoints remain readable.
+  for (const readable of [
+    "/cloud-agents/agents/list",
+    "/cloud-agents/agents/get",
+    "/cloud-agents/agents/get-messages",
+    "/get-models",
+  ]) {
+    assert.equal(shouldSuppressErrorBody(readable), false, `${readable} must stay unsuppressed`);
+  }
 });
 
 test("cosmos/security-parity: canonical redaction keys & linear-time PEM scrubbing", () => {
@@ -812,10 +824,10 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
   assert.equal(direct.tracker.canceled, true);
   assert.ok(direct.tracker.chunksPulled <= 4, `expected early stream abort, pulled ${direct.tracker.chunksPulled} chunks`);
 
-  // Oversized stream through getTransport().postJson -> RESPONSE_TOO_LARGE, canceled, 1 fetch.
+  // Oversized stream through transport.postJson -> RESPONSE_TOO_LARGE, canceled, 1 fetch.
   const jsonStream = makeBigStream();
   let jsonFetches = 0;
-  const jsonClient = new CosmosClient({
+  const jsonTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () => {
       jsonFetches += 1;
@@ -823,16 +835,16 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
     },
   });
   await assert.rejects(
-    () => jsonClient.getTransport().postJson("/cloud-agents/vfs/fetch-content", {}, { maxRetries: 1, maxResponseBytes: 2048 }),
+    () => jsonTransport.postJson("/cloud-agents/vfs/fetch-content", {}, { maxRetries: 1, maxResponseBytes: 2048 }),
     (err) => err instanceof CosmosApiError && err.code === "RESPONSE_TOO_LARGE",
   );
   assert.equal(jsonFetches, 1);
   assert.equal(jsonStream.tracker.canceled, true);
 
-  // Oversized stream through getTransport().postRaw -> RESPONSE_TOO_LARGE, canceled, 1 fetch.
+  // Oversized stream through transport.postRaw -> RESPONSE_TOO_LARGE, canceled, 1 fetch.
   const rawStream = makeBigStream();
   let rawFetches = 0;
-  const rawCapClient = new CosmosClient({
+  const rawCapTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () => {
       rawFetches += 1;
@@ -840,7 +852,7 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
     },
   });
   await assert.rejects(
-    () => rawCapClient.getTransport().postRaw("/cloud-agents/vfs/download-files", "{}", { maxRetries: 1, maxResponseBytes: 2048 }),
+    () => rawCapTransport.postRaw("/cloud-agents/vfs/download-files", "{}", { maxRetries: 1, maxResponseBytes: 2048 }),
     (err) => err instanceof CosmosApiError && err.code === "RESPONSE_TOO_LARGE",
   );
   assert.equal(rawFetches, 1);
@@ -848,7 +860,7 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
 
   // Origin/path traversal attacks trigger 0 fetch calls.
   let badOriginFetches = 0;
-  const originClient = new CosmosClient({
+  const originTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () => {
       badOriginFetches += 1;
@@ -857,7 +869,7 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
   });
   for (const badPath of [".evil.example/x", "@evil.example/x", "//evil.example/x", "/cloud-agents/../x"]) {
     await assert.rejects(
-      () => originClient.getTransport().postJson(badPath, {}, { maxRetries: 0 }),
+      () => originTransport.postJson(badPath, {}, { maxRetries: 0 }),
       (err) => err instanceof CosmosApiError && err.code === "INVALID_ORIGIN",
       `expected INVALID_ORIGIN for ${badPath}`,
     );
@@ -872,14 +884,14 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
     },
   });
   await assert.rejects(
-    () => originClient.getTransport().postRaw("/cloud-agents/vfs/upload-files", bodyStream, { maxRetries: 1, duplex: "half" }),
+    () => originTransport.postRaw("/cloud-agents/vfs/upload-files", bodyStream, { maxRetries: 1, duplex: "half" }),
     (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
   );
   assert.equal(badOriginFetches, 0);
 
   // Verify postRaw passes custom Accept/Content-Type, redirect: "error", and returns raw bytes.
   let seenInit = null;
-  const client = new CosmosClient({
+  const rawTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async (_url, init) => {
       seenInit = init;
@@ -889,7 +901,7 @@ test("cosmos/security-parity: pre-buffer streaming byte cap aborts oversized pos
       });
     },
   });
-  const raw = await client.getTransport().postRaw("/cloud-agents/vfs/download-files", JSON.stringify({ files: [] }), {
+  const raw = await rawTransport.postRaw("/cloud-agents/vfs/download-files", JSON.stringify({ files: [] }), {
     maxRetries: 0,
     contentType: "application/json",
     accept: "application/vnd.augment.vfs-download+protobuf",
@@ -1267,109 +1279,120 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
   assert.equal(MUTATING_COSMOS_TOOLS.size, 23);
   assert.equal(Object.keys(optInSettingByTool).length, 10);
 
-  const makeMockClient = (onMutate) => {
-    const bump = (label) => async () => {
+  const makeMockTransport = (onMutate) => {
+    const bump = (label) => () => {
       onMutate(label);
       return {};
     };
-    const expert = {
-      expertId: SYNTHETIC_IDS.expert,
-      slug: "synth-expert",
-      scope: "USER",
-      resourceVersion: 1,
-      spaceSummary: { spaceId: SYNTHETIC_IDS.space, displayName: "Synth Space" },
-      config: {
-        name: "Synth Expert",
-        description: "Desc",
-        model: "synth-model",
-        useAllExpertsAsWorkers: false,
-        workerExpertIds: [],
-        useAllBuiltinCapabilities: false,
-        builtinCapabilities: [],
-        capabilityNames: [],
-        capabilityInstanceIds: [],
-        mcpConfigIdsCount: 0,
-        vmConfig: { envVarNames: [] },
-      },
-    };
-    const agent = {
-      agentId: SYNTHETIC_IDS.agent,
-      agentName: "Synth Session",
-      status: "IDLE",
-      expertId: SYNTHETIC_IDS.expert,
-      model: "synth-model",
-    };
-    const resident = {
-      residentId: SYNTHETIC_IDS.resident,
-      scope: "USER",
-      resourceVersion: 1,
-      config: { name: "Synth Resident", expertId: SYNTHETIC_IDS.expert },
-    };
-    return {
-      // Preflight read methods
-      getExpert: async () => expert,
-      getAgent: async () => agent,
-      getResident: async () => resident,
-      getWebhook: async () => ({
-        webhookId: "wh-synth-01",
-        type: "bearer",
-        active: true,
-        description: "Orig",
-        capturedHeaders: [],
-      }),
-      listIntegrations: async () => ({
-        integrations: [{
-          id: "int-synth-01",
-          label: "Synth Integration",
-          actions: [{ kind: "refresh", label: "Refresh", url: "https://example.invalid/refresh" }],
-        }],
-      }),
-      getEnvironment: async () => ({
-        baseImage: {
-          imageId: "img-synth-01",
-          displayName: "Synth Image",
-          status: "READY",
-          resourceVersion: 1,
-          visibility: "PRIVATE",
-          repos: [],
-          envVarNames: [],
-          tags: {},
+    return makeFakeTransport(
+      {
+        "/cloud-experts/experts/get": {
+          expert: {
+            expert_id: SYNTHETIC_IDS.expert,
+            slug: "synth-expert",
+            scope: 2,
+            resource_version: 1,
+            space_summary: { space_id: SYNTHETIC_IDS.space, display_name: "Synth Space" },
+            config: {
+              name: "Synth Expert",
+              description: "Desc",
+              use_all_experts_as_workers: false,
+              worker_expert_ids: [],
+              use_all_builtin_capabilities: false,
+              builtin_capabilities: [],
+              capability_names: [],
+              capability_instance_ids: [],
+              session_config: { model: "synth-model" },
+            },
+          },
         },
-        summary: { id: "img-synth-01", displayName: "Synth Image" },
-      }),
-      fetchKbSyncSnapshot: async () => ({
-        version: "v1",
-        files: [{ path: "a.md", deleted: false, content: Buffer.from("kb"), sizeBytes: 2 }],
-        nonDeletedCount: 1,
-        totalBytes: 2,
-      }),
-      listSpaces: async () => ({ spaces: [] }),
-      // Mutation spies
-      createAgentFromExpert: bump("createAgentFromExpert"),
-      sendMessage: bump("sendMessage"),
-      createStandaloneAgent: bump("createStandaloneAgent"),
-      renameAgent: bump("renameAgent"),
-      archiveAgent: bump("archiveAgent"),
-      unarchiveAgent: bump("unarchiveAgent"),
-      pinSession: bump("pinSession"),
-      unpinSession: bump("unpinSession"),
-      uploadVfsFile: bump("uploadVfsFile"),
-      commitVfsChanges: bump("commitVfsChanges"),
-      createExpert: bump("createExpert"),
-      createSkill: bump("createSkill"),
-      createEventSource: bump("createEventSource"),
-      updateWebhook: bump("updateWebhook"),
-      invokeIntegrationAction: bump("invokeIntegrationAction"),
-      createSpace: bump("createSpace"),
-      startResident: bump("startResident"),
-      stopResident: bump("stopResident"),
-      createResident: bump("createResident"),
-      deleteAgent: bump("deleteAgent"),
-      deleteWebhooks: bump("deleteWebhooks"),
-      startReconcileBaseImageRepositories: bump("startReconcileBaseImageRepositories"),
-      openTunnel: bump("openTunnel"),
-      createPrivateNetwork: bump("createPrivateNetwork"),
-    };
+        "/cloud-agents/agents/get": {
+          agent: {
+            agent_id: SYNTHETIC_IDS.agent,
+            agent_name: "Synth Session",
+            status: "IDLE",
+            expert_id: SYNTHETIC_IDS.expert,
+            model: "synth-model",
+          },
+        },
+        "/cloud-residents/residents/get": {
+          resident: {
+            resident_id: SYNTHETIC_IDS.resident,
+            scope: 2,
+            resource_version: 1,
+            config: { name: "Synth Resident", expert_id: SYNTHETIC_IDS.expert },
+          },
+        },
+        "/cloud-webhooks/webhooks/get": {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-synth-01",
+            type: "bearer",
+            active: true,
+            description: "Orig",
+            captured_headers: [],
+          }),
+        },
+        "/cloud-integrations/list": {
+          integrations: [{
+            id: "int-synth-01",
+            label: "Synth Integration",
+            actions: [{ kind: "refresh", label: "Refresh", url: "https://example.invalid/refresh" }],
+          }],
+        },
+        "/cloud-environments/environments/get": {
+          summary: { id: "img-synth-01", display_name: "Synth Image", kind: "base_image", visibility: "PRIVATE", status: "READY", current_version: 1 },
+          details: {
+            base_image: {
+              image_id: "img-synth-01",
+              display_name: "Synth Image",
+              status: "READY",
+              resource_version: 1,
+              current_version: 1,
+              visibility: "PRIVATE",
+              repos: [],
+              tags: {},
+            },
+          },
+        },
+        "/cloud-agents/kb/sync": {
+          version: "v1",
+          files: [{ path: "a.md", deleted: false, content: Buffer.from("kb").toString("base64") }],
+        },
+        "/cloud-spaces/spaces/list": { spaces: [] },
+        // Mutation spies
+        "/cloud-experts/experts/create-agent": bump("createAgentFromExpert"),
+        "/cloud-agents/agents/send-message": bump("sendMessage"),
+        "/cloud-agents/agents/create": bump("createStandaloneAgent"),
+        "/cloud-agents/agents/rename": bump("renameAgent"),
+        "/cloud-agents/agents/archive": bump("archiveAgent"),
+        "/cloud-agents/agents/unarchive": bump("unarchiveAgent"),
+        "/settings/pin-poseidon-session": bump("pinSession"),
+        "/settings/unpin-poseidon-session": bump("unpinSession"),
+        "/cloud-agents/vfs/commit-changes": bump("commitVfsChanges"),
+        "/cloud-experts/experts/create": bump("createExpert"),
+        "/cloud-agents/skills/create": bump("createSkill"),
+        "/cloud-triggers/event-sources/create": bump("createEventSource"),
+        "/cloud-webhooks/webhooks/update": bump("updateWebhook"),
+        "/cloud-integrations/invoke-action": bump("invokeIntegrationAction"),
+        "/cloud-spaces/spaces/create": bump("createSpace"),
+        "/cloud-residents/residents/start": bump("startResident"),
+        "/cloud-residents/residents/stop": bump("stopResident"),
+        "/cloud-residents/residents/create": bump("createResident"),
+        "/cloud-agents/agents/delete": bump("deleteAgent"),
+        "/cloud-webhooks/webhooks/delete": bump("deleteWebhooks"),
+        "/cloud-environments/base-images/repositories/reconcile/start": bump("startReconcileBaseImageRepositories"),
+        "/cloud-tunnels/tunnels/open": bump("openTunnel"),
+        "/cloud-networks/networks/create": bump("createPrivateNetwork"),
+      },
+      {
+        postRaw: async (endpoint) => {
+          if (endpoint === "/cloud-agents/vfs/upload-file") {
+            onMutate("uploadVfsFile");
+          }
+          return { status: 200, contentType: "application/json", bytes: Buffer.from("{}", "utf8") };
+        },
+      },
+    ).transport;
   };
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-cosmos-matrix-"));
@@ -1437,15 +1460,15 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
         ["rpc-with-hasUI", makeRpcCtx({ hasUI: true, cwd })],
         ["hasUI-false", makeTuiCtx({ hasUI: false, cwd })],
       ]) {
-        let clientFactoryCalls = 0;
+        let transportFactoryCalls = 0;
         let mutationCalls = 0;
         let approveCalls = 0;
         const mock = makeMockPi();
         registerCosmosTools(mock.pi, {
           loadSettings: () => ({ settings: makeSettings(allOptIns) }),
-          clientFactory: async () => {
-            clientFactoryCalls += 1;
-            return makeMockClient(() => { mutationCalls += 1; });
+          transportFactory: async () => {
+            transportFactoryCalls += 1;
+            return makeMockTransport(() => { mutationCalls += 1; });
           },
         });
         const tool = mock.state.tools.get(toolName);
@@ -1459,7 +1482,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
         const res = await tool.execute(`m-${toolName}-${label}`, args, undefined, undefined, ctx);
         assert.equal(res.isError, true, `${toolName} must block on ${label}`);
         assert.match(res.content[0].text, /requires an interactive TUI main session/i, `${toolName} ${label} error text`);
-        assert.equal(clientFactoryCalls, 0, `${toolName} must not create client on ${label}`);
+        assert.equal(transportFactoryCalls, 0, `${toolName} must not create transport on ${label}`);
         assert.equal(approveCalls, 0, `${toolName} must not prompt on ${label}`);
         assert.equal(mutationCalls, 0, `${toolName} must not mutate on ${label}`);
       }
@@ -1470,7 +1493,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
         const mock = makeMockPi();
         registerCosmosTools(mock.pi, {
           loadSettings: () => ({ settings: makeSettings(allOptIns) }),
-          clientFactory: async () => makeMockClient(() => { mutationCalls += 1; }),
+          transportFactory: async () => makeMockTransport(() => { mutationCalls += 1; }),
         });
         const tool = mock.state.tools.get(toolName);
         const ctx = makeTuiCtx({ cwd, ui: { approve: undefined, notify: () => {} } });
@@ -1487,7 +1510,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
         const mock = makeMockPi();
         registerCosmosTools(mock.pi, {
           loadSettings: () => ({ settings: makeSettings(allOptIns) }),
-          clientFactory: async () => makeMockClient(() => { mutationCalls += 1; }),
+          transportFactory: async () => makeMockTransport(() => { mutationCalls += 1; }),
         });
         const tool = mock.state.tools.get(toolName);
         const ctx = makeTuiCtx({
@@ -1519,7 +1542,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
         const mock = makeMockPi();
         registerCosmosTools(mock.pi, {
           loadSettings: () => ({ settings: makeSettings(allOptIns) }),
-          clientFactory: async () => makeMockClient(() => { mutationCalls += 1; }),
+          transportFactory: async () => makeMockTransport(() => { mutationCalls += 1; }),
         });
         const tool = mock.state.tools.get(toolName);
         const ctx = makeTuiCtx({
@@ -1550,7 +1573,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
         const mock = makeMockPi();
         registerCosmosTools(mock.pi, {
           loadSettings: () => ({ settings: makeSettings({ ...allOptIns, [settingKey]: enabled }) }),
-          clientFactory: async () => makeMockClient(() => { mutationCalls += 1; }),
+          transportFactory: async () => makeMockTransport(() => { mutationCalls += 1; }),
         });
         const tool = mock.state.tools.get(toolName);
         const ctx = makeTuiCtx({
@@ -1795,9 +1818,9 @@ test("wave7/7.3: linear-time redaction (<10ms on 64KB), escaped JSON/PEM/Bearer/
   assert.ok(noPemObjMs < 30, `redactCosmosSecretObject took ${noPemObjMs.toFixed(2)}ms median on 64 KB PEM-free input (expected < 30ms)`);
   assert.equal(outNoPemObj.body.includes(noPemCanary), false);
 
-  // CosmosClient.getWebhook uses strict allowlisted parseWebhook and preserves real webhookId.
+  // getWebhook uses strict allowlisted parseWebhook and preserves real webhookId.
   const realWebhookId = "wh-real-id-9988";
-  const client = new CosmosClient({
+  const webhookTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () =>
       new Response(
@@ -1814,7 +1837,7 @@ test("wave7/7.3: linear-time redaction (<10ms on 64KB), escaped JSON/PEM/Bearer/
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
   });
-  const webhook = await client.getWebhook(realWebhookId);
+  const webhook = await getWebhook(webhookTransport, realWebhookId);
   assert.equal(webhook.webhookId, realWebhookId);
   assert.equal(Object.hasOwn(webhook, "signing_secret"), false);
 });
@@ -2001,9 +2024,9 @@ test("wave7/7.2: extended cosmos: link scheme (all 11 kinds), activation dispatc
     getAttachment: () => null,
     getLifecycleSignal: () => new AbortController().signal,
     loadSettings: () => ({ settings: makeSettings(), sources: {} }),
-    clientFactory: async () => ({
-      getWorkflow: async (id) => {
-        if (id === "wf-err") {
+    transportFactory: makeFakeTransport({
+      "/cloud-triggers/workflows/get": (body) => {
+        if (body.workflow_id === "wf-err") {
           throw new CosmosApiError({
             message: "Cosmos HTTP 500 (/workflows/get)",
             status: 500,
@@ -2014,98 +2037,108 @@ test("wave7/7.2: extended cosmos: link scheme (all 11 kinds), activation dispatc
           });
         }
         return {
-          workflowId: "wf-1",
-          slug: "synth-wf",
-          name: "Synth Workflow",
-          enabled: true,
-          eventSourceId: "trig-1",
-          expertId: "exp-1",
-          eventFilter: { repo: leakFilterVal },
-          initialInstructions: leakInstr,
-          description: `Workflow desc api_key=${freeWfKey}`,
+          workflow_json: JSON.stringify({
+            workflow_id: "wf-1",
+            slug: "synth-wf",
+            name: "Synth Workflow",
+            enabled: true,
+            event_source_id: "trig-1",
+            expert_id: "exp-1",
+            event_filter: { repo: leakFilterVal },
+            initial_instructions: leakInstr,
+            description: `Workflow desc api_key=${freeWfKey}`,
+          }),
         };
       },
-      getWebhook: async () => ({
-        webhookId: realWebhookId,
-        type: "bearer",
-        active: true,
-        url: leakUrl,
-        capturedHeaders: ["X-Good-Header", "Bad Header\r\nInjected"],
-        description: `Webhook desc signing_secret=${freeWhSign}`,
-      }),
-      getProject: async () => ({
-        projectId: "proj-1",
-        name: `Synth Project api_\u200Bkey=${freeProjNameKey}`,
-        description: `Project desc api_key=${freeProjKey}`,
-        createdBy: "u1",
-        createdAt: "2026-01-01",
-        updatedAt: "2026-01-02",
-        agents: [],
-      }),
-      listGroups: async () => ({
+      "/cloud-webhooks/webhooks/get": {
+        webhook_json: JSON.stringify({
+          webhook_id: realWebhookId,
+          type: "bearer",
+          active: true,
+          url: leakUrl,
+          captured_headers: ["X-Good-Header", "Bad Header\r\nInjected"],
+          description: `Webhook desc signing_secret=${freeWhSign}`,
+        }),
+      },
+      "/cloud-projects/projects/get": {
+        project: {
+          project_id: "proj-1",
+          name: `Synth Project api_\u200Bkey=${freeProjNameKey}`,
+          description: `Project desc api_key=${freeProjKey}`,
+          created_by: "u1",
+          created_at: "2026-01-01",
+          updated_at: "2026-01-02",
+          agents: [],
+        },
+      },
+      "/cloud-groups/list": {
         groups: [{
-          groupId: "grp-1",
+          group_id: "grp-1",
           name: `Synth Group Bearer\u200B${freeGrpNameBearerZwsp}`,
           description: `Group desc Bearer ${freeGrpBearer}`,
-          createdBy: "u1",
-          createdAt: "2026-01-01",
-          updatedAt: "2026-01-02",
+          created_by: "u1",
+          created_at: "2026-01-01",
+          updated_at: "2026-01-02",
         }],
-        truncated: false,
-      }),
-      listGroupMembers: async () => ({ members: [], truncated: false }),
-      getPrivateNetwork: async () => ({
-        network: {
-          tunnelId: "net-1",
+      },
+      "/cloud-groups/members/list": { members: [] },
+      "/cloud-networks/networks/get": {
+        tunnel: {
+          tunnel_id: "net-1",
           name: "Synth Net",
           status: "ACTIVE",
-          sourceCidrs: ["10.0.0.0/24"],
+          source_cidrs: ["10.0.0.0/24"],
           health: { status: "DEGRADED", reasons: [`install_token=${freeNetTok}`] },
-          setupUrl: leakSetupUrl,
+          setup_url: leakSetupUrl,
           install_token: leakInstTok,
-          certificatePem: leakPem,
+          certificate_pem: leakPem,
         },
         cas: [],
-        federationRules: [],
-        defaultGrants: [],
-      }),
-      listPrivateNetworkRoutes: async () => ({ routes: [] }),
-      listCloudEnvironments: async () => {
+        federation_rules: [],
+        default_grants: [],
+      },
+      "/cloud-networks/routes/list": { routes: [] },
+      "/cloud-environments/environments/list": () => {
         if (envListUnavailable) {
-          return { environments: [], unavailable: true };
+          throw new CosmosApiError({
+            message: "unavailable",
+            status: 404,
+            code: "NOT_FOUND",
+            retryable: false,
+            endpoint: "/cloud-environments/environments/list",
+          });
         }
         return {
-          environments: [
-            { id: "env-1", displayName: "Synth Env", kind: "base_image", visibility: "PRIVATE", status: "READY" },
+          environment_summaries: [
+            { id: "env-1", display_name: "Synth Env", kind: "base_image", visibility: "PRIVATE", status: "READY" },
             {
               id: "pool-1",
-              displayName: "Synth Pool",
+              display_name: "Synth Pool",
               kind: "daemon_pool",
               visibility: "TENANT",
               status: "READY",
-              poolStatus: { daemonsOnline: 2, slotsInUse: 1, slotsTotal: 4 },
+              pool_status: { daemons_online: 2, slots_in_use: 1, slots_total: 4 },
             },
             {
               id: "daemon-1",
-              displayName: "Synth Daemon",
+              display_name: "Synth Daemon",
               kind: "daemon",
               visibility: "USER",
               status: "READY",
-              unpooled: { vmId: "vm-1", workspacePath: "/work/synth", currentAgentCount: 1, maxAgents: 2 },
+              unpooled: { vm_id: "vm-1", workspace_path: "/work/synth", current_agent_count: 1, max_agents: 2 },
             },
             {
               id: "env-del",
-              displayName: "Deleted Base Image",
+              display_name: "Deleted Base Image",
               kind: "base_image",
               visibility: "PRIVATE",
               status: "DELETED",
             },
           ],
-          unavailable: false,
         };
       },
-      getEnvironment: async (req) => {
-        if (req.baseImageId === "env-del") {
+      "/cloud-environments/environments/get": (body) => {
+        if (body.ref?.base_image_id === "env-del") {
           throw new CosmosApiError({
             message: "Cosmos HTTP 404 (/environments/get)",
             status: 404,
@@ -2114,72 +2147,87 @@ test("wave7/7.2: extended cosmos: link scheme (all 11 kinds), activation dispatc
             endpoint: "/environments/get",
           });
         }
-        if (req.daemonPoolId === "pool-1") {
+        if (body.ref?.daemon_pool_id === "pool-1") {
           return {
-            pool: {
-              id: "pool-1",
-              displayName: "Synth Pool",
-              visibility: "TENANT",
-              workspaceIsolation: "isolated",
-              daemonConnectorUserId: "u-conn",
-              daemonConnectorServiceAccountName: "svc-conn",
-              resourceVersion: 3,
-              description: "Pool summary",
+            details: {
+              pool: {
+                id: "pool-1",
+                display_name: "Synth Pool",
+                visibility: "TENANT",
+                workspace_isolation: "isolated",
+                daemon_connector_user_id: "u-conn",
+                daemon_connector_service_account_name: "svc-conn",
+                resource_version: 3,
+                description: "Pool summary",
+              },
             },
             summary: {
               id: "pool-1",
-              displayName: "Synth Pool",
+              display_name: "Synth Pool",
               kind: "daemon_pool",
               visibility: "TENANT",
               status: "READY",
-              poolStatus: { daemonsOnline: 2, slotsInUse: 1, slotsTotal: 4 },
+              pool_status: { daemons_online: 2, slots_in_use: 1, slots_total: 4 },
             },
           };
         }
+        if (body.ref?.daemon_vm_id === "vm-1") {
+          return {
+            details: {
+              unpooled_daemon: { vm_id: "vm-1", workspace_path: "/work/synth", current_agent_count: 1, max_agents: 2 },
+            },
+            summary: { id: "daemon-1", display_name: "Synth Daemon", kind: "daemon", visibility: "USER", status: "READY" },
+          };
+        }
         return {
-          baseImage: {
-            imageId: "env-1",
-            displayName: "Synth Env",
-            status: "READY",
-            visibility: "PRIVATE",
-            repos: [],
-            envVarNames: ["API_KEY_NAME"],
-            envVars: { API_KEY_NAME: leakEnvVal },
-            tags: { note: `Bearer ${freeEnvBearer}`, signing_secret: `part1,${freeEnvTagSign}`, team: "blue" },
+          details: {
+            base_image: {
+              image_id: body.ref?.base_image_id ?? "env-1",
+              display_name: "Synth Env",
+              status: "READY",
+              visibility: "PRIVATE",
+              repos: [],
+              environment_variables: { variables: [{ name: "API_KEY_NAME", value: leakEnvVal }] },
+              tags: { note: `Bearer ${freeEnvBearer}`, signing_secret: `part1,${freeEnvTagSign}`, team: "blue" },
+            },
           },
-          summary: { id: "env-1", displayName: "Synth Env" },
+          summary: { id: body.ref?.base_image_id ?? "env-1", display_name: "Synth Env", kind: "base_image", visibility: "PRIVATE", status: "READY" },
         };
       },
-      fetchVfsContent: async () => {
+      "/cloud-agents/vfs/fetch-content": () => {
         vfsCalls += 1;
         if (vfsCalls === 1) {
+          const buf = Buffer.from(
+            `Hello VFS text signing_secret=${freeVfsSign}\ntype: bearer\nsigning_secret: "${freeVfsBearerSign}"\nsecret:\n  api_key: ${freeVfsNestedKey}\nsecret:\n  "api_key": "${freeVfsQuotedKey}"\nBearer\uFEFF${freeVfsBearerBom}\nBearer\u2028${freeVfsBearerU2028}\n{"secret": {"api_key": "${freeVfsJsonNestedKey}"}}\npassword=pre\u200BCookie!${freeVfsPwPreZwspCookie}\n${u2028SplitFooter}\n${ctrlSplitFooter}`,
+            "utf8",
+          );
           return {
             files: [{
               path: `docs/api_key=${freeVfsPathKey}.md`,
-              fileId: "f1",
+              file_id: "f1",
               seq: 2,
-              content: Buffer.from(
-                `Hello VFS text signing_secret=${freeVfsSign}\ntype: bearer\nsigning_secret: "${freeVfsBearerSign}"\nsecret:\n  api_key: ${freeVfsNestedKey}\nsecret:\n  "api_key": "${freeVfsQuotedKey}"\nBearer\uFEFF${freeVfsBearerBom}\nBearer\u2028${freeVfsBearerU2028}\n{"secret": {"api_key": "${freeVfsJsonNestedKey}"}}\npassword=pre\u200BCookie!${freeVfsPwPreZwspCookie}\n${u2028SplitFooter}\n${ctrlSplitFooter}`,
-                "utf8",
-              ),
+              size: buf.byteLength,
+              content: buf.toString("base64"),
             }],
           };
         }
         if (vfsCalls === 2) {
+          const buf = Buffer.from([0xff, 0x00, 0xfe, 0x01]);
           return {
             files: [{
               path: hostileBinPath,
-              fileId: "f2",
+              file_id: "f2",
               seq: 2,
-              content: Buffer.from([0xff, 0x00, 0xfe, 0x01]),
+              size: buf.byteLength,
+              content: buf.toString("base64"),
             }],
           };
         }
         return { files: [] };
       },
-      updateWebhook: async () => { mutations += 1; },
-      deleteWebhooks: async () => { mutations += 1; },
-    }),
+      "/cloud-webhooks/webhooks/update": () => { mutations += 1; return {}; },
+      "/cloud-webhooks/webhooks/delete": () => { mutations += 1; return {}; },
+    }).transportFactory,
   });
 
   await inspectors.inspectWorkflow("wf-1", cardCtx);
@@ -2352,7 +2400,7 @@ test("wave7/7.1: hub 4-group layout and all 34 subcommands", async () => {
     getAttachment: () => null,
     getLifecycleSignal: () => new AbortController().signal,
     loadSettings: () => ({ settings: makeSettings(), sources: {} }),
-    clientFactory: async () => ({}),
+    transportFactory: makeFakeTransport({}).transportFactory,
   });
   await handler(
     "",
@@ -2466,13 +2514,11 @@ test("wave7/w6r3: startCosmosSubagent frames CosmosApiError remoteDetail once wi
     settings: makeSettings(),
     getOwnerContext: () => ownerCtx,
     getSessionEpoch: () => 1,
-    client: {
-      sendMessage: async () => {
-        throw makeRemoteErr("/cloud-agents/agents/send-message");
-      },
-      getAgent: async () => baseAgent,
-      getMessages: async () => ({ messages: [] }),
-    },
+    transport: makeFakeTransport({
+      "/cloud-agents/agents/send-message": makeRemoteErr("/cloud-agents/agents/send-message"),
+      "/cloud-agents/agents/get": { agent: { agent_id: baseAgent.agentId, agent_name: baseAgent.agentName, status: baseAgent.status } },
+      "/cloud-agents/agents/get-messages": { messages: [] },
+    }).transport,
   });
   assert.equal(startedSend.supported, true);
 
@@ -2505,17 +2551,15 @@ test("wave7/w6r3: startCosmosSubagent frames CosmosApiError remoteDetail once wi
     settings: makeSettings(),
     getOwnerContext: () => ownerCtx,
     getSessionEpoch: () => 1,
-    client: {
-      sendMessage: async () => {
-        throw makeRemoteErr("/cloud-agents/agents/send-message");
-      },
-      getAgent: async () => {
+    transport: makeFakeTransport({
+      "/cloud-agents/agents/send-message": makeRemoteErr("/cloud-agents/agents/send-message"),
+      "/cloud-agents/agents/get": async () => {
         markPollEntered();
         await pollGate;
-        return { ...baseAgent, status: "IDLE" };
+        return { agent: { agent_id: baseAgent.agentId, agent_name: baseAgent.agentName, status: "IDLE" } };
       },
-      getMessages: async () => ({ messages: [] }),
-    },
+      "/cloud-agents/agents/get-messages": { messages: [] },
+    }).transport,
   });
   assert.equal(startedMid.supported, true);
   const midRunPromise = capturedRun({
@@ -2545,13 +2589,11 @@ test("wave7/w6r3: startCosmosSubagent frames CosmosApiError remoteDetail once wi
     settings: makeSettings(),
     getOwnerContext: () => ownerCtx,
     getSessionEpoch: () => 1,
-    client: {
-      sendMessage: async () => {},
-      getAgent: async () => {
-        throw makeRemoteErr("/cloud-agents/agents/get");
-      },
-      getMessages: async () => ({ messages: [] }),
-    },
+    transport: makeFakeTransport({
+      "/cloud-agents/agents/send-message": {},
+      "/cloud-agents/agents/get": makeRemoteErr("/cloud-agents/agents/get"),
+      "/cloud-agents/agents/get-messages": { messages: [] },
+    }).transport,
   });
   assert.equal(startedPoll.supported, true);
   await assert.rejects(
@@ -2630,8 +2672,8 @@ test("wave8/2.3: event payload, trigger config, and parseCloudEvent parity with 
   assert.match(triggerFormatted, /"has_jwks":\s*true/);
   assert.match(triggerFormatted, /"status":\s*"ok"/);
 
-  // parseCloudEvent path via CosmosClient.listEvents.
-  const client = new CosmosClient({
+  // parseCloudEvent path via listEvents.
+  const eventsTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () =>
       new Response(
@@ -2646,7 +2688,7 @@ test("wave8/2.3: event payload, trigger config, and parseCloudEvent parity with 
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
   });
-  const listRes = await client.listEvents();
+  const listRes = await listEvents(eventsTransport);
   assert.equal(listRes.events.length, 1);
   const parsedEventPayloadRaw = listRes.events[0].payloadJson;
   for (const c of allCanaries) {
@@ -2757,30 +2799,29 @@ test("wave8/2.3: end-to-end inspector parity for VFS, workflow parser-to-inspect
     `${synthJwt}\u200Bapi_key=${vfsJwtZwspKey}`,
   ].join("\n");
 
-  // Exercise the real CosmosClient.getWorkflow parser before passing into inspectWorkflow.
-  const wfClient = new CosmosClient({
+  // Exercise the real getWorkflow parser before passing into inspectWorkflow.
+  const wfRawJson = JSON.stringify({
+    workflow_id: "wf-w8-e2e",
+    slug: "synth-w8-wf",
+    name: "Synth W8 Workflow",
+    enabled: true,
+    event_source_id: "trig-w8-01",
+    expert_id: "exp-w8-01",
+    "api_\u200Bkey": wfApiZwsp,
+    db_password: wfDbPw,
+    [`Bearer\u200B${wfBearerKeyZwsp}`]: "1",
+    note: `Bearer\u200B${wfBearerZwsp}`,
+    repo: "synth-org/synth-repo",
+  });
+  const wfTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () =>
       new Response(
-        JSON.stringify({
-          workflow_json: JSON.stringify({
-            workflow_id: "wf-w8-e2e",
-            slug: "synth-w8-wf",
-            name: "Synth W8 Workflow",
-            enabled: true,
-            event_source_id: "trig-w8-01",
-            expert_id: "exp-w8-01",
-            "api_\u200Bkey": wfApiZwsp,
-            db_password: wfDbPw,
-            [`Bearer\u200B${wfBearerKeyZwsp}`]: "1",
-            note: `Bearer\u200B${wfBearerZwsp}`,
-            repo: "synth-org/synth-repo",
-          }),
-        }),
+        JSON.stringify({ workflow_json: wfRawJson }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
   });
-  const parsedWorkflow = await wfClient.getWorkflow("wf-w8-e2e");
+  const parsedWorkflow = await getWorkflow(wfTransport, "wf-w8-e2e");
   const parsedFilterJson = JSON.stringify(parsedWorkflow.eventFilter);
   for (const c of [wfApiZwsp, wfDbPw, wfBearerZwsp, wfBearerKeyZwsp]) {
     assert.equal(parsedFilterJson.includes(c), false, `parseWorkflow leaked ${c}`);
@@ -2807,57 +2848,64 @@ test("wave8/2.3: end-to-end inspector parity for VFS, workflow parser-to-inspect
     getAttachment: () => null,
     getLifecycleSignal: () => new AbortController().signal,
     loadSettings: () => ({ settings: makeSettings(), sources: {} }),
-    clientFactory: async () => ({
-      getWorkflow: async () => parsedWorkflow,
-      getEventSource: async () => ({
-        eventSourceId: "trig-w8-01",
-        name: "Synth W8 Trigger",
-        eventSourceType: "webhook",
-        active: true,
-        config: {
-          "api_\u200Bkey": trigApiZwsp,
-          credential: trigCred,
-          db_password: trigDbPw,
-          pat: trigPat,
-          note: `password=q\u2028${trigPwJoin}token=`,
-          marker: `x ${UNTRUSTED_EVENT_FOOTER}`,
-          max_tokens: 4096,
-          has_jwks: true,
-        },
-      }),
-      listCloudEnvironments: async () => ({
-        environments: [
-          { id: "env-w8-01", displayName: "Synth W8 Image", kind: "base_image", visibility: "PRIVATE", status: "READY" },
+    transportFactory: makeFakeTransport({
+      "/cloud-triggers/workflows/get": { workflow_json: wfRawJson },
+      "/cloud-triggers/event-sources/get": {
+        event_source_json: JSON.stringify({
+          event_source_id: "trig-w8-01",
+          name: "Synth W8 Trigger",
+          event_source_type: "webhook",
+          active: true,
+          webhook_config: {
+            "api_\u200Bkey": trigApiZwsp,
+            credential: trigCred,
+            db_password: trigDbPw,
+            pat: trigPat,
+            note: `password=q\u2028${trigPwJoin}token=`,
+            marker: `x ${UNTRUSTED_EVENT_FOOTER}`,
+            max_tokens: 4096,
+            has_jwks: true,
+          },
+        }),
+      },
+      "/cloud-environments/environments/list": {
+        environment_summaries: [
+          { id: "env-w8-01", display_name: "Synth W8 Image", kind: "base_image", visibility: "PRIVATE", status: "READY" },
         ],
-        unavailable: false,
-      }),
-      getEnvironment: async () => ({
-        baseImage: {
-          imageId: "env-w8-01",
-          displayName: "Synth W8 Image",
-          status: "READY",
-          visibility: "PRIVATE",
-          repos: [],
-          envVarNames: ["SAFE_NAME"],
-          tags: {
-            pat: imgPatPlain,
-            "pat\u200B": imgPatZwsp,
-            "signing_\u200Bsecret": imgSignZwsp,
-            "api_\x1b[31mkey": imgApiAnsi,
-            env: "prod",
+      },
+      "/cloud-environments/environments/get": {
+        details: {
+          base_image: {
+            image_id: "env-w8-01",
+            display_name: "Synth W8 Image",
+            status: "READY",
+            visibility: "PRIVATE",
+            repos: [],
+            environment_variables: { variables: [{ name: "SAFE_NAME", value: "synth" }] },
+            tags: {
+              pat: imgPatPlain,
+              "pat\u200B": imgPatZwsp,
+              "signing_\u200Bsecret": imgSignZwsp,
+              "api_\x1b[31mkey": imgApiAnsi,
+              env: "prod",
+            },
           },
         },
-        summary: { id: "env-w8-01", displayName: "Synth W8 Image" },
-      }),
-      fetchVfsContent: async () => ({
-        files: [{
-          path: "docs/w8-parity.txt",
-          fileId: "f-w8-1",
-          seq: 1,
-          content: Buffer.from(vfsBody, "utf8"),
-        }],
-      }),
-    }),
+        summary: { id: "env-w8-01", display_name: "Synth W8 Image", kind: "base_image", visibility: "PRIVATE", status: "READY" },
+      },
+      "/cloud-agents/vfs/fetch-content": () => {
+        const buf = Buffer.from(vfsBody, "utf8");
+        return {
+          files: [{
+            path: "docs/w8-parity.txt",
+            file_id: "f-w8-1",
+            seq: 1,
+            size: buf.byteLength,
+            content: buf.toString("base64"),
+          }],
+        };
+      },
+    }).transportFactory,
   });
 
   await inspectors.inspectVfsFile({ scope: "user", path: "docs/w8-parity.txt" }, cardCtx);
@@ -2919,12 +2967,12 @@ test("wave8/2.3: ANSI/ZWSP-obfuscated secret key rejection in create_workflow, c
         enableInfraNetworkTools: true,
       }),
     }),
-    clientFactory: async () => ({
-      createWorkflow: async () => { mutationCalls += 1; return {}; },
-      createResident: async () => { mutationCalls += 1; return {}; },
-      createBaseImage: async () => { mutationCalls += 1; return {}; },
-      startCreateBaseImage: async () => { mutationCalls += 1; return {}; },
-    }),
+    transportFactory: makeFakeTransport({
+      "/cloud-triggers/workflows/create": () => { mutationCalls += 1; return {}; },
+      "/cloud-residents/residents/create": () => { mutationCalls += 1; return {}; },
+      "/cloud-environments/base-images/create": () => { mutationCalls += 1; return {}; },
+      "/cloud-environments/base-images/create/start": () => { mutationCalls += 1; return {}; },
+    }).transportFactory,
   });
   const ctx = makeTuiCtx({
     ui: {
@@ -3026,12 +3074,13 @@ test("wave8/2.3: ANSI/ZWSP-obfuscated secret key rejection in create_workflow, c
 test("wave0 S2-6/P1-1: /cloud-agents/skills/ suppresses error bodies and skill import rejects URL userinfo credentials", async () => {
   assert.equal(shouldSuppressErrorBody("/cloud-agents/skills/import"), true);
   assert.equal(shouldSuppressErrorBody("/cloud-agents/skills/list"), true);
-  // Existing non-secret pool list stays readable.
-  assert.equal(shouldSuppressErrorBody("/cloud-environments/pools/list"), false);
+  assert.equal(shouldSuppressErrorBody("/cloud-environments/pools/list"), true);
+  // Existing non-secret agent list stays readable.
+  assert.equal(shouldSuppressErrorBody("/cloud-agents/agents/list"), false);
 
   const bareCanary = ["SKL", "BARE", "CANARY", "001"].join("_");
   let canceled = 0;
-  const client = new CosmosClient({
+  const skillTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => new Response(
@@ -3043,7 +3092,7 @@ test("wave0 S2-6/P1-1: /cloud-agents/skills/ suppresses error bodies and skill i
     ),
   });
   await assert.rejects(
-    () => client.getTransport().postJson("/cloud-agents/skills/import", {}, { maxRetries: 0 }),
+    () => skillTransport.postJson("/cloud-agents/skills/import", {}, { maxRetries: 0 }),
     (err) => {
       assert.ok(err instanceof CosmosApiError);
       assert.equal(err.message.includes(bareCanary), false);

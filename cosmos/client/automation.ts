@@ -144,13 +144,13 @@ function assertNoPrototypeKeys(value: unknown, field: string, endpoint: string):
 }
 
 function requireWebhookProto(type: unknown, endpoint: string, requireCreatable: boolean): string {
-  if (typeof type !== "string" || !Object.hasOwn(COSMOS_WEBHOOK_TYPE_TO_PROTO, type)) {
+  if (typeof type !== "string" || type === "unknown" || !Object.hasOwn(COSMOS_WEBHOOK_TYPE_TO_PROTO, type)) {
     throw makeValidationError("Invalid webhook type.", endpoint);
   }
   if (requireCreatable && !CREATABLE_WEBHOOK_TYPE_SET.has(type)) {
     throw makeValidationError(`Webhook type "${type}" cannot be created via the API.`, endpoint);
   }
-  return COSMOS_WEBHOOK_TYPE_TO_PROTO[type as CosmosWebhookType];
+  return COSMOS_WEBHOOK_TYPE_TO_PROTO[type as Exclude<CosmosWebhookType, "unknown">];
 }
 
 function validateCapturedHeaders(headers: unknown, endpoint: string): string[] {

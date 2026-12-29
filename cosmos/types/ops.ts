@@ -1,16 +1,19 @@
-// Normalized domain types for Augment Cosmos ops (Node 26 erasableSyntaxOnly).
+// Normalized domain types for Augment Cosmos ops.
 
 import type {
   CosmosAgentStatus,
   CosmosCloneRepo,
+  CosmosEnvVarUpsert,
   CosmosExpertConfig,
   CosmosResidentConfig,
   CosmosResidentEnvironmentOverride,
   CosmosResidentOverrides,
   CosmosResidentPresence,
+  CosmosResourceVersion,
   CosmosRoutingTarget,
   CosmosScope,
   CosmosSkillPins,
+  MaybeUnavailable,
 } from "./core.ts";
 
 export interface CosmosPinnedSession {
@@ -88,11 +91,6 @@ export interface CosmosStandaloneAgentParams {
 
 export type CosmosCapabilitySource = "unspecified" | "builtin_capabilities" | "names";
 
-export interface CosmosExpertEnvVarUpsert {
-  name: string;
-  value: string;
-}
-
 export interface CosmosExpertVmConfigPatch {
   baseImage?: string;
   baseImageId?: string;
@@ -120,7 +118,7 @@ export interface CosmosExpertPatch {
   skillPins?: CosmosSkillPins;
   tags?: Readonly<Record<string, string>>;
   vmConfig?: CosmosExpertVmConfigPatch;
-  envVarUpserts?: readonly CosmosExpertEnvVarUpsert[];
+  envVarUpserts?: readonly CosmosEnvVarUpsert[];
   envVarDeletes?: readonly string[];
   spaceId?: string;
   capabilitySource?: CosmosCapabilitySource;
@@ -144,7 +142,7 @@ export interface CosmosCreateExpertParams {
   skillPins?: CosmosSkillPins;
   tags?: Readonly<Record<string, string>>;
   vmConfig?: CosmosExpertVmConfigPatch;
-  envVarUpserts?: readonly CosmosExpertEnvVarUpsert[];
+  envVarUpserts?: readonly CosmosEnvVarUpsert[];
   routingTarget?: CosmosRoutingTarget;
   hidden?: boolean;
   signal?: AbortSignal;
@@ -155,13 +153,8 @@ export interface CosmosDeleteExpertsResult {
   failedExpertIds: string[];
 }
 
-export interface CosmosExpertVersion {
-  resourceVersion: number;
-  config?: CosmosExpertConfig;
+export interface CosmosExpertVersion extends CosmosResourceVersion<CosmosExpertConfig> {
   scope: CosmosScope;
-  modifiedBy?: string;
-  modifiedAt?: string;
-  changeType?: string;
 }
 
 export interface CosmosResidentConfigInput {
@@ -226,13 +219,8 @@ export interface CosmosDeleteResidentsResult {
   failedResidentIds: string[];
 }
 
-export interface CosmosResidentVersion {
-  resourceVersion: number;
-  config?: CosmosResidentConfig;
+export interface CosmosResidentVersion extends CosmosResourceVersion<CosmosResidentConfig> {
   scope: CosmosScope;
-  modifiedBy?: string;
-  modifiedAt?: string;
-  changeType?: string;
 }
 
 // Matches vendor uEs visibility values.
@@ -317,36 +305,31 @@ export interface CosmosSkillImportResult {
   errors: string[];
 }
 
-// Matches vendor event source type numeric codes 1..11.
-export type CosmosEventSourceType =
-  | "slack"
-  | "github"
-  | "linear"
-  | "webhook"
-  | "scheduled"
-  | "pagerduty"
-  | "jira"
-  | "confluence"
-  | "gitlab"
-  | "teams"
-  | "azure_devops"
-  | "unknown";
+// Order matches vendor event source type numeric codes (index + 1 => 1..11).
+export const COSMOS_EVENT_SOURCE_TYPES = [
+  "slack",
+  "github",
+  "linear",
+  "webhook",
+  "scheduled",
+  "pagerduty",
+  "jira",
+  "confluence",
+  "gitlab",
+  "teams",
+  "azure_devops",
+] as const;
+
+export type CosmosEventSourceType = (typeof COSMOS_EVENT_SOURCE_TYPES)[number] | "unknown";
 
 export const COSMOS_EVENT_SOURCE_TYPE_CODE: Readonly<
   Record<Exclude<CosmosEventSourceType, "unknown">, number>
-> = {
-  slack: 1,
-  github: 2,
-  linear: 3,
-  webhook: 4,
-  scheduled: 5,
-  pagerduty: 6,
-  jira: 7,
-  confluence: 8,
-  gitlab: 9,
-  teams: 10,
-  azure_devops: 11,
-};
+> = Object.freeze(
+  Object.fromEntries(COSMOS_EVENT_SOURCE_TYPES.map((name, index) => [name, index + 1])) as Record<
+    Exclude<CosmosEventSourceType, "unknown">,
+    number
+  >,
+);
 
 export interface CosmosEventSource {
   eventSourceId: string;
@@ -377,12 +360,27 @@ export interface CosmosCloudEvent {
   userId?: string;
 }
 
-export interface CosmosListEventsResult {
+export type CosmosPinnedSessionsResult = MaybeUnavailable<{
+  pinned: CosmosPinnedSession[];
+}>;
+
+export type CosmosListCloudEnvironmentsResult = MaybeUnavailable<{
+  environments: CosmosCloudEnvironment[];
+}>;
+
+export type CosmosListSkillsResult = MaybeUnavailable<{
+  skills: CosmosSkill[];
+}>;
+
+export type CosmosListEventSourcesResult = MaybeUnavailable<{
+  eventSources: CosmosEventSource[];
+}>;
+
+export type CosmosListEventsResult = MaybeUnavailable<{
   events: CosmosCloudEvent[];
   nextPageToken?: string;
   totalCount?: number;
-  unavailable?: true;
-}
+}>;
 
 export interface CosmosSubagentHandleInfo {
   id: string;

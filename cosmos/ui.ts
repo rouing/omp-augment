@@ -1,6 +1,6 @@
-// Facade for Cosmos interactive UI: wires defaultCosmosClientFactory and re-exports all v1/v2/v3 symbols.
+// Facade for Cosmos interactive UI: wires defaultCosmosTransportFactory and re-exports all v1/v2/v3 symbols.
 
-import { defaultCosmosClientFactory } from "./client.ts";
+import { defaultCosmosTransportFactory } from "./client.ts";
 import { sanitizeCosmosErrorMessage } from "./client-core.ts";
 import {
   disambiguateLabels,
@@ -178,18 +178,18 @@ export function createCosmosInputHandler(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
 ): (event: CosmosInputEventLike, ctx: CosmosCommandContextLike) => CosmosInputResultLike {
-  return createCosmosInputHandlerCore(pi, runtime, defaultCosmosClientFactory);
+  return createCosmosInputHandlerCore(pi, runtime, defaultCosmosTransportFactory);
 }
 
 export function createCosmosLinkInspectors(
   runtime: CosmosUiRuntime,
 ): CosmosLinkInspectors {
-  return createCosmosLinkInspectorsCore(runtime, defaultCosmosClientFactory);
+  return createCosmosLinkInspectorsCore(runtime, defaultCosmosTransportFactory);
 }
 
 export function createCosmosCommandHandler(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
 ): (rawArgs: string, ctx: CosmosCommandContextLike) => Promise<void> {
-  return createCosmosCommandHandlerCore(pi, runtime, defaultCosmosClientFactory);
+  return createCosmosCommandHandlerCore(pi, runtime, defaultCosmosTransportFactory);
 }

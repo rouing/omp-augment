@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { AUGMENT_USER_AGENT, validateTenantUrl, type AugmentCredentials } from "../shared/auth.ts";
-import { emptyUsage, isPlainObject, nonEmptyString, type TokenUsage } from "../shared/utils.ts";
+import {
+  MAX_RETRY_AFTER_MS,
+  emptyUsage,
+  isPlainObject,
+  nonEmptyString,
+  parseRetryAfterMs,
+  type TokenUsage,
+} from "../shared/utils.ts";
 import {
   OMP_ERROR_FLAG,
   SKIP_THOUGHT_SIGNATURE,
@@ -12,12 +19,10 @@ import {
 export const IDLE_TIMEOUT_MS = 120_000;
 export const TOTAL_TIMEOUT_MS = 1_200_000;
 export const EMPTY_RETRY_DELAY_MS = 500;
-export const MAX_RETRY_AFTER_MS = 10_000;
 
 const MAX_ERROR_BODY_CHARS = 500;
 const AUGMENT_CONTEXT_TOO_LARGE_CODE = 7;
 const NON_RETRIABLE_AUGMENT_CODES = new Set([12, 13, 14]);
-const INTEGER_SECONDS_RE = /^\d+$/;
 const REQUEST_TOO_LARGE_RE = /request_too_large/i;
 const CONTEXT_WINDOW_OVERFLOW_RE = /\b(?:context window|context length|context too large|too many tokens|token limit)\b/i;
 const REAUTH_HINT = "Run `omp login augment` to re-authenticate.";
@@ -193,22 +198,6 @@ class StreamError extends Error {
     this.retryable = opts?.retryable ?? false;
     this.kind = opts?.kind ?? "stream";
   }
-}
-
-function parseRetryAfterMs(header: string | null | undefined, nowMs: number): number | undefined {
-  const trimmed = nonEmptyString(header);
-  if (!trimmed) {
-    return undefined;
-  }
-  if (INTEGER_SECONDS_RE.test(trimmed)) {
-    const seconds = Number(trimmed);
-    return Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : undefined;
-  }
-  const dateMs = Date.parse(trimmed);
-  if (Number.isFinite(dateMs)) {
-    return Math.max(0, dateMs - nowMs);
-  }
-  return undefined;
 }
 
 function formatErrorDetailsMessage(details: Record<string, unknown> | undefined): string | undefined {

@@ -18,11 +18,59 @@ import {
   isRedactedOutputKey,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
+  type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
-import { validateLoopbackTunnelHost } from "../client/env.ts";
 import {
+  cancelEnvironmentOperation,
+  closeTunnel,
+  createPool,
+  deleteBaseImage,
+  deletePool,
+  duplicateBaseImage,
+  getActiveEnvironmentOperation,
+  getBaseImageVersion,
+  getEnvironment,
+  getEnvironmentOperation,
+  listBaseImageBuilds,
+  listBaseImageVersions,
+  listCloudEnvironments,
+  listPoolDaemons,
+  listTunnels,
+  openTunnel,
+  restoreBaseImage,
+  startCreateBaseImage,
+  startRebuildBaseImage,
+  startReconcileBaseImageRepositories,
+  startRefreshBaseImage,
+  startUpdateEnvironmentSnapshot,
+  updateBaseImage,
+  updatePool,
+  validateLoopbackTunnelHost,
+} from "../client/env.ts";
+import {
+  approvePrivateNetworkCa,
+  archivePrivateNetwork,
+  createPrivateNetwork,
+  createPrivateNetworkFederationRule,
+  createPrivateNetworkInstallToken,
+  deletePrivateNetworkFederationRule,
+  getPrivateNetwork,
+  getPrivateNetworkPolicy,
+  grantPrivateNetworkRoute,
   isNetworkRedactedKey,
+  listPrivateNetworkActivity,
+  listPrivateNetworkInstallTokens,
+  listPrivateNetworkReplicas,
+  listPrivateNetworkRoutes,
+  listPrivateNetworks,
+  registerPrivateNetworkCa,
+  revokePrivateNetworkCa,
+  revokePrivateNetworkInstallToken,
+  revokePrivateNetworkServerCert,
+  setPrivateNetworkDefaultGrants,
+  setPrivateNetworkSourceCidrs,
+  updatePrivateNetwork,
   validateCertificatePem,
   validateJwksJson,
   validateNetworkPrincipal,
@@ -44,7 +92,7 @@ import {
 import { isInteractiveTuiMainSession, runGuardedTuiOnlyMutation } from "../guards.ts";
 import { pollEnvironmentOperation, type PollEnvironmentOperationResult } from "../poller.ts";
 import type { CosmosSettings } from "../settings.ts";
-import { validateRequiredId, validateSingleLineInput, type CosmosClientLike } from "../tools-shared.ts";
+import { validateRequiredId, validateSingleLineInput } from "../tools-shared.ts";
 import {
   COSMOS_NETWORK_PRINCIPAL_TYPES,
   MAX_NETWORK_JWKS_BYTES,
@@ -54,7 +102,7 @@ import {
   type CosmosAttachmentEntry,
   type CosmosBaseImage,
   type CosmosBaseImageBuild,
-  type CosmosBaseImageEnvVarUpsert,
+  type CosmosEnvVarUpsert,
   type CosmosBaseImageRepo,
   type CosmosBaseImageVersion,
   type CosmosBaseImageVisibility,
@@ -100,7 +148,7 @@ import {
 
 export interface CosmosBackgroundPollOptions {
   ctx: CosmosCommandContextLike;
-  client: CosmosClientLike;
+  transport: CosmosTransport;
   agentId: string;
   pollLabel: string;
   footerAdvisor?: string;
@@ -116,7 +164,7 @@ export interface CosmosUiFlowDeps {
   pi: CosmosCommandApiLike;
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getClient: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   setFooter: (
     ctx: CosmosCommandContextLike,
     settings: CosmosSettings,
@@ -249,18 +297,11 @@ export async function pickExecutionTarget(
   spaceId?: string,
 ): Promise<CosmosRoutingTarget | undefined> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listCloudEnvironments !== "function") {
-    return promptManualExecutionTarget(
-      ctx,
-      "Cloud environment discovery is unavailable on this client. Enter a target ID manually or cancel.",
-      opSignal,
-    );
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   let environments: CosmosCloudEnvironment[];
   try {
-    const res = await client.listCloudEnvironments({ spaceId, signal: opSignal });
+    const res = await listCloudEnvironments(transport, { spaceId, signal: opSignal });
     if (opSignal.aborted) return undefined;
     if (res.unavailable || res.environments.length === 0) {
       const reason = res.unavailable
@@ -312,13 +353,9 @@ export async function pickExecutionTarget(
       if (poolAction === "use_pool") {
         return { poolId: picked.id };
       }
-      if (typeof client.listPoolDaemons !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support inspecting pool daemons.", "warning");
-        continue;
-      }
       let daemonsRes: { daemons: CosmosPoolDaemon[] };
       try {
-        daemonsRes = await client.listPoolDaemons(picked.id, opSignal);
+        daemonsRes = await listPoolDaemons(transport, picked.id, opSignal);
       } catch (err) {
         if (opSignal.aborted) return undefined;
         ctx.ui?.notify?.(
@@ -933,24 +970,19 @@ function formatDaemonPoolDetailLines(
 // --- Live Environment Operation Poller ---
 
 async function watchEnvironmentOperation(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
   operationId: string,
   label: string,
 ): Promise<PollEnvironmentOperationResult | undefined> {
-  if (typeof client.getEnvironmentOperation !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support polling environment operations.", "warning");
-    return undefined;
-  }
-  const getOpFn = client.getEnvironmentOperation;
   const settings = deps.loadSettings(ctx);
   let res: PollEnvironmentOperationResult;
   try {
     setWorkingMessage(ctx, `Cosmos env op ${cleanOneLine(label, "", 40)}: starting…`);
     res = await pollEnvironmentOperation({
-      client: { getEnvironmentOperation: (id, sig) => getOpFn.call(client, id, sig) },
+      transport,
       operationId,
       pollIntervalMs: settings.pollIntervalSeconds * 1000,
       timeoutMs: settings.pollTimeoutSeconds * 1000,
@@ -999,30 +1031,23 @@ async function watchEnvironmentOperation(
     `Operation ${cleanOneLine(operationId, operationId, 48)} ${reason}`,
     [
       { label: "Stop watching (leave running)", value: "stop" as const },
-      ...(typeof client.cancelEnvironmentOperation === "function"
-        ? [{ label: "Cancel operation", value: "cancel" as const }]
-        : []),
+      { label: "Cancel operation", value: "cancel" as const },
     ],
     { noun: "actions", signal: opSignal, filterThreshold: NO_FILTER },
   );
   if (next === "cancel" && !opSignal.aborted) {
-    await runCancelOperationFlow(client, ctx, deps, opSignal, operationId);
+    await runCancelOperationFlow(transport, ctx, deps, opSignal, operationId);
   }
   return res;
 }
 
 async function runCancelOperationFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
   operationId: string,
 ): Promise<CosmosEnvironmentOperation | undefined> {
-  if (typeof client.cancelEnvironmentOperation !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support canceling environment operations.", "warning");
-    return undefined;
-  }
-  const cancelFn = client.cancelEnvironmentOperation;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "cancel_environment_operation",
     ctx,
@@ -1033,7 +1058,7 @@ async function runCancelOperationFlow(
       "Cancel Cosmos Environment Operation",
       [{ label: "Operation ID", value: operationId, exact: true }],
     ),
-    execute: () => cancelFn.call(client, operationId, opSignal),
+    execute: () => cancelEnvironmentOperation(transport, operationId, opSignal),
   });
   if (!outcome.ok) {
     if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -1048,8 +1073,8 @@ async function runCancelOperationFlow(
 async function collectEnvVarUpserts(
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
-): Promise<CosmosBaseImageEnvVarUpsert[] | undefined> {
-  const upserts: CosmosBaseImageEnvVarUpsert[] = [];
+): Promise<CosmosEnvVarUpsert[] | undefined> {
+  const upserts: CosmosEnvVarUpsert[] = [];
   for (;;) {
     const rawName = await promptOptionalSingleLine(
       ctx,
@@ -1087,21 +1112,16 @@ async function collectEnvVarUpserts(
 
 async function runManageBaseImageEnvVarsFlow(
   img: CosmosBaseImage,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  if (typeof client.updateBaseImage !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating base image env vars.", "warning");
-    return;
-  }
   if (img.resourceVersion === undefined) {
     ctx.ui?.notify?.("Base image is missing resourceVersion; refresh and retry.", "warning");
     return;
   }
   const expectedResourceVersion = img.resourceVersion;
-  const updateFn = client.updateBaseImage;
   const mode = await pickFromList(
     ctx,
     `Env Vars: ${cleanOneLine(img.displayName || img.imageId, img.imageId, 40)}`,
@@ -1140,7 +1160,7 @@ async function runManageBaseImageEnvVarsFlow(
         ],
         { header: DESTRUCTIVE_WARNING },
       ),
-      execute: () => updateFn.call(client, {
+      execute: () => updateBaseImage(transport, {
         imageId: img.imageId,
         expectedResourceVersion,
         envVarDeletes: [varName],
@@ -1156,10 +1176,10 @@ async function runManageBaseImageEnvVarsFlow(
   }
 
   // Secret upsert: collect name + masked value inside prepare so it is never persisted anywhere.
-  const preparedRef: { entry: CosmosBaseImageEnvVarUpsert | undefined } = { entry: undefined };
+  const preparedRef: { entry: CosmosEnvVarUpsert | undefined } = { entry: undefined };
   let cancelReason: string | undefined;
   try {
-    const outcome = await runGuardedTuiOnlyMutation<CosmosBaseImage, CosmosBaseImageEnvVarUpsert>({
+    const outcome = await runGuardedTuiOnlyMutation<CosmosBaseImage, CosmosEnvVarUpsert>({
       action: "upsert_base_image_env_var",
       ctx,
       getOwnerContext: deps.runtime.getOwnerContext,
@@ -1185,7 +1205,7 @@ async function runManageBaseImageEnvVarsFlow(
           cancelReason = "Rejected placeholder secret value (cannot store redaction marker).";
           throw PREPARE_ABORT;
         }
-        const entry: CosmosBaseImageEnvVarUpsert = { name, value: secretRes.value };
+        const entry: CosmosEnvVarUpsert = { name, value: secretRes.value };
         preparedRef.entry = entry;
         return entry;
       },
@@ -1200,7 +1220,7 @@ async function runManageBaseImageEnvVarsFlow(
         const toSend = { name: entry.name, value: entry.value };
         entry.value = "";
         preparedRef.entry = undefined;
-        return updateFn.call(client, {
+        return updateBaseImage(transport, {
           imageId: img.imageId,
           expectedResourceVersion,
           envVarUpserts: [toSend],
@@ -1231,20 +1251,15 @@ async function runManageBaseImageEnvVarsFlow(
 
 async function runEditBaseImageFlow(
   img: CosmosBaseImage,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  if (typeof client.updateBaseImage !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support updating base images.", "warning");
-    return;
-  }
   if (img.resourceVersion === undefined) {
     ctx.ui?.notify?.("Base image is missing resourceVersion; refresh and retry.", "warning");
     return;
   }
-  const updateFn = client.updateBaseImage;
   const expectedResourceVersion = img.resourceVersion;
 
   const displayNameRes = await promptOptionalSingleLine(
@@ -1359,7 +1374,7 @@ async function runEditBaseImageFlow(
       ];
       return buildActionApprovalPrompt("Update Base Image", fields);
     },
-    execute: () => updateFn.call(client, {
+    execute: () => updateBaseImage(transport, {
       imageId: img.imageId,
       expectedResourceVersion,
       ...(nextDisplayName !== undefined ? { displayName: nextDisplayName } : {}),
@@ -1378,17 +1393,12 @@ async function runEditBaseImageFlow(
 }
 
 async function runCreateBaseImageFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
   defaultSpaceId?: string,
 ): Promise<void> {
-  if (typeof client.startCreateBaseImage !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support async base image creation.", "warning");
-    return;
-  }
-  const startCreateFn = client.startCreateBaseImage;
   const displayName = await promptRequiredSingleLine(ctx, "Base image display name", "my-env", opSignal, true);
   if (!displayName) return;
   const descRes = await promptOptionalSingleLine(ctx, "Description (optional)", "", opSignal);
@@ -1445,10 +1455,10 @@ async function runCreateBaseImageFlow(
   if (addEnvVars === undefined || opSignal.aborted) return;
 
   const idempotencyKey = randomUUID();
-  const preparedRef: { envVars: CosmosBaseImageEnvVarUpsert[] } = { envVars: [] };
+  const preparedRef: { envVars: CosmosEnvVarUpsert[] } = { envVars: [] };
   const outcome = await runGuardedTuiOnlyMutation<
     StartCreateBaseImageResult | undefined,
-    CosmosBaseImageEnvVarUpsert[]
+    CosmosEnvVarUpsert[]
   >({
     action: "create_base_image",
     ctx,
@@ -1483,7 +1493,7 @@ async function runCreateBaseImageFlow(
       for (const e of envVars) e.value = "";
       preparedRef.envVars = [];
       return runWithSameKeyRetry(ctx, "Create base image", idempotencyKey, opSignal, (key) =>
-        startCreateFn.call(client, {
+        startCreateBaseImage(transport, {
           displayName,
           ...(descRes.value ? { description: descRes.value } : {}),
           visibility: visChoice,
@@ -1520,7 +1530,7 @@ async function runCreateBaseImageFlow(
     "info",
   );
   await watchEnvironmentOperation(
-    client,
+    transport,
     ctx,
     deps,
     opSignal,
@@ -1531,17 +1541,13 @@ async function runCreateBaseImageFlow(
 
 async function runBaseImageDetailFlow(
   imageId: string,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
   for (;;) {
-    if (typeof client.getEnvironment !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting environments.", "warning");
-      return;
-    }
-    const detail = await client.getEnvironment({ baseImageId: imageId }, opSignal);
+    const detail = await getEnvironment(transport, { baseImageId: imageId }, opSignal);
     if (opSignal.aborted) return;
     const img = detail.baseImage;
     if (!img) {
@@ -1580,19 +1586,14 @@ async function runBaseImageDetailFlow(
     if (!action || opSignal.aborted) continue;
 
     if (action === "edit") {
-      await runEditBaseImageFlow(img, client, ctx, deps, opSignal);
+      await runEditBaseImageFlow(img, transport, ctx, deps, opSignal);
       continue;
     }
     if (action === "env_vars") {
-      await runManageBaseImageEnvVarsFlow(img, client, ctx, deps, opSignal);
+      await runManageBaseImageEnvVarsFlow(img, transport, ctx, deps, opSignal);
       continue;
     }
     if (action === "rebuild") {
-      if (typeof client.startRebuildBaseImage !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support async rebuild.", "warning");
-        continue;
-      }
-      const rebuildFn = client.startRebuildBaseImage;
       const baseRefRes = await promptOptionalSingleLine(ctx, "Base image ref override (optional)", "", opSignal);
       if (baseRefRes.cancelled) continue;
       const regRes = await promptOptionalSingleLine(ctx, "Registry credential name (optional)", "", opSignal);
@@ -1622,7 +1623,7 @@ async function runBaseImageDetailFlow(
           { label: "Idempotency Key", value: idempotencyKey, exact: true },
         ]),
         execute: () => runWithSameKeyRetry(ctx, "Rebuild base image", idempotencyKey, opSignal, (key) =>
-          rebuildFn.call(client, {
+          startRebuildBaseImage(transport, {
             environmentId: img.imageId,
             idempotencyKey: key,
             ...(baseRefRes.value ? { baseImageRef: baseRefRes.value } : {}),
@@ -1637,16 +1638,11 @@ async function runBaseImageDetailFlow(
         continue;
       }
       if (outcome.value) {
-        await watchEnvironmentOperation(client, ctx, deps, opSignal, outcome.value.operation.operationId, `Rebuild ${img.displayName}`);
+        await watchEnvironmentOperation(transport, ctx, deps, opSignal, outcome.value.operation.operationId, `Rebuild ${img.displayName}`);
       }
       continue;
     }
     if (action === "refresh") {
-      if (typeof client.startRefreshBaseImage !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support async refresh.", "warning");
-        continue;
-      }
-      const refreshFn = client.startRefreshBaseImage;
       const idempotencyKey = randomUUID();
       const outcome = await runGuardedTuiOnlyMutation<StartEnvironmentOperationResult | undefined>({
         action: "refresh_base_image",
@@ -1659,7 +1655,7 @@ async function runBaseImageDetailFlow(
           { label: "Idempotency Key", value: idempotencyKey, exact: true },
         ]),
         execute: () => runWithSameKeyRetry(ctx, "Refresh base image", idempotencyKey, opSignal, (key) =>
-          refreshFn.call(client, { environmentId: img.imageId, idempotencyKey: key, signal: opSignal }),
+          startRefreshBaseImage(transport, { environmentId: img.imageId, idempotencyKey: key, signal: opSignal }),
         ),
       });
       if (!outcome.ok) {
@@ -1667,15 +1663,11 @@ async function runBaseImageDetailFlow(
         continue;
       }
       if (outcome.value) {
-        await watchEnvironmentOperation(client, ctx, deps, opSignal, outcome.value.operation.operationId, `Refresh ${img.displayName}`);
+        await watchEnvironmentOperation(transport, ctx, deps, opSignal, outcome.value.operation.operationId, `Refresh ${img.displayName}`);
       }
       continue;
     }
     if (action === "update_snapshot") {
-      if (typeof client.startUpdateEnvironmentSnapshot !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support async snapshot update.", "warning");
-        continue;
-      }
       if (img.currentVersion === undefined) {
         ctx.ui?.notify?.("Base image is missing currentVersion; rebuild first or refresh.", "warning");
         continue;
@@ -1687,7 +1679,6 @@ async function runBaseImageDetailFlow(
         ctx.ui?.notify?.("Snapshot update script must not be empty.", "warning");
         continue;
       }
-      const updateSnapFn = client.startUpdateEnvironmentSnapshot;
       const idempotencyKey = randomUUID();
       const outcome = await runGuardedTuiOnlyMutation<StartEnvironmentOperationResult | undefined>({
         action: "update_environment_snapshot",
@@ -1702,7 +1693,7 @@ async function runBaseImageDetailFlow(
           { label: "Idempotency Key", value: idempotencyKey, exact: true },
         ]),
         execute: () => runWithSameKeyRetry(ctx, "Update snapshot", idempotencyKey, opSignal, (key) =>
-          updateSnapFn.call(client, {
+          startUpdateEnvironmentSnapshot(transport, {
             environmentId: img.imageId,
             script,
             expectedCurrentVersion,
@@ -1716,15 +1707,11 @@ async function runBaseImageDetailFlow(
         continue;
       }
       if (outcome.value) {
-        await watchEnvironmentOperation(client, ctx, deps, opSignal, outcome.value.operation.operationId, `Snapshot ${img.displayName}`);
+        await watchEnvironmentOperation(transport, ctx, deps, opSignal, outcome.value.operation.operationId, `Snapshot ${img.displayName}`);
       }
       continue;
     }
     if (action === "reconcile") {
-      if (typeof client.startReconcileBaseImageRepositories !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support reconciling repositories.", "warning");
-        continue;
-      }
       const reposPrefill = serializeReposPrefill(img.repos);
       const reposRaw = await promptTextContent(
         ctx,
@@ -1745,7 +1732,6 @@ async function runBaseImageDetailFlow(
         }
         nextRepos = parsedRepos.repos;
       }
-      const reconcileFn = client.startReconcileBaseImageRepositories;
       const idempotencyKey = randomUUID();
       const outcome = await runGuardedTuiOnlyMutation<StartEnvironmentOperationResult | undefined>({
         action: "reconcile_base_image_repos",
@@ -1764,7 +1750,7 @@ async function runBaseImageDetailFlow(
           { label: "Idempotency Key", value: idempotencyKey, exact: true },
         ]),
         execute: () => runWithSameKeyRetry(ctx, "Reconcile repos", idempotencyKey, opSignal, (key) =>
-          reconcileFn.call(client, {
+          startReconcileBaseImageRepositories(transport, {
             environmentId: img.imageId,
             ...(img.resourceVersion !== undefined ? { expectedResourceVersion: img.resourceVersion } : {}),
             ...(img.currentVersion !== undefined ? { expectedCurrentVersion: String(img.currentVersion) } : {}),
@@ -1779,16 +1765,12 @@ async function runBaseImageDetailFlow(
         continue;
       }
       if (outcome.value) {
-        await watchEnvironmentOperation(client, ctx, deps, opSignal, outcome.value.operation.operationId, `Reconcile ${img.displayName}`);
+        await watchEnvironmentOperation(transport, ctx, deps, opSignal, outcome.value.operation.operationId, `Reconcile ${img.displayName}`);
       }
       continue;
     }
     if (action === "active_op") {
-      if (typeof client.getActiveEnvironmentOperation !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support checking active operations.", "warning");
-        continue;
-      }
-      const op = await client.getActiveEnvironmentOperation(img.imageId, opSignal);
+      const op = await getActiveEnvironmentOperation(transport, img.imageId, opSignal);
       if (opSignal.aborted) return;
       if (!op) {
         ctx.ui?.notify?.("No active operation for this base image.", "info");
@@ -1803,18 +1785,14 @@ async function runBaseImageDetailFlow(
         signal: opSignal,
       });
       if (opAction === "accept") {
-        await watchEnvironmentOperation(client, ctx, deps, opSignal, op.operationId, `Op ${op.operationType}`);
+        await watchEnvironmentOperation(transport, ctx, deps, opSignal, op.operationId, `Op ${op.operationType}`);
       } else if (opAction === "cancel") {
-        await runCancelOperationFlow(client, ctx, deps, opSignal, op.operationId);
+        await runCancelOperationFlow(transport, ctx, deps, opSignal, op.operationId);
       }
       continue;
     }
     if (action === "builds") {
-      if (typeof client.listBaseImageBuilds !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support listing builds.", "warning");
-        continue;
-      }
-      const res = await client.listBaseImageBuilds({ imageId: img.imageId, includeUpdateScripts: false, signal: opSignal });
+      const res = await listBaseImageBuilds(transport, { imageId: img.imageId, includeUpdateScripts: false, signal: opSignal });
       if (opSignal.aborted) return;
       const pickedBuild = await pickFromList<CosmosBaseImageBuild>(
         ctx,
@@ -1839,11 +1817,7 @@ async function runBaseImageDetailFlow(
       continue;
     }
     if (action === "versions") {
-      if (typeof client.listBaseImageVersions !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support listing versions.", "warning");
-        continue;
-      }
-      const res = await client.listBaseImageVersions({ imageId: img.imageId, signal: opSignal });
+      const res = await listBaseImageVersions(transport, { imageId: img.imageId, signal: opSignal });
       if (opSignal.aborted) return;
       const pickedVer = await pickFromList<CosmosBaseImageVersion>(
         ctx,
@@ -1856,9 +1830,11 @@ async function runBaseImageDetailFlow(
         { noun: "versions", signal: opSignal },
       );
       if (!pickedVer || opSignal.aborted) continue;
-      const fullVer = typeof client.getBaseImageVersion === "function"
-        ? await client.getBaseImageVersion({ imageId: img.imageId, resourceVersion: pickedVer.resourceVersion, signal: opSignal })
-        : pickedVer;
+      const fullVer = await getBaseImageVersion(transport, {
+        imageId: img.imageId,
+        resourceVersion: pickedVer.resourceVersion,
+        signal: opSignal,
+      });
       if (opSignal.aborted) return;
       await showDetailCard(ctx, {
         title: `Version rev ${cleanOneLine(String(fullVer.resourceVersion))}`,
@@ -1869,11 +1845,6 @@ async function runBaseImageDetailFlow(
       continue;
     }
     if (action === "duplicate") {
-      if (typeof client.duplicateBaseImage !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support duplicating base images.", "warning");
-        continue;
-      }
-      const dupFn = client.duplicateBaseImage;
       const newName = await promptRequiredSingleLine(ctx, "New display name", `${img.displayName}-copy`, opSignal, true);
       if (!newName) continue;
       const visChoice = await pickFromList(
@@ -1899,7 +1870,7 @@ async function runBaseImageDetailFlow(
           { label: "New Display Name", value: newName, exact: true },
           { label: "Visibility", value: nextVis ?? "(source default)", exact: true },
         ]),
-        execute: () => dupFn.call(client, {
+        execute: () => duplicateBaseImage(transport, {
           sourceImageId: img.imageId,
           newDisplayName: newName,
           ...(nextVis ? { visibility: nextVis } : {}),
@@ -1914,11 +1885,6 @@ async function runBaseImageDetailFlow(
       continue;
     }
     if (action === "restore") {
-      if (typeof client.restoreBaseImage !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support restoring base images.", "warning");
-        continue;
-      }
-      const restoreFn = client.restoreBaseImage;
       const outcome = await runGuardedTuiOnlyMutation({
         action: "restore_base_image",
         ctx,
@@ -1929,7 +1895,7 @@ async function runBaseImageDetailFlow(
           { label: "Image ID", value: img.imageId, exact: true },
           { label: "Display Name", value: img.displayName },
         ]),
-        execute: () => restoreFn.call(client, img.imageId, opSignal),
+        execute: () => restoreBaseImage(transport, img.imageId, opSignal),
       });
       if (!outcome.ok) {
         if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -1939,11 +1905,6 @@ async function runBaseImageDetailFlow(
       continue;
     }
     if (action === "delete") {
-      if (typeof client.deleteBaseImage !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support deleting base images.", "warning");
-        continue;
-      }
-      const deleteFn = client.deleteBaseImage;
       const outcome = await runGuardedTuiOnlyMutation({
         action: "delete_base_image",
         ctx,
@@ -1959,7 +1920,7 @@ async function runBaseImageDetailFlow(
           ],
           { header: DESTRUCTIVE_WARNING },
         ),
-        execute: () => deleteFn.call(client, img.imageId, opSignal),
+        execute: () => deleteBaseImage(transport, img.imageId, opSignal),
       });
       if (!outcome.ok) {
         if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -2000,17 +1961,12 @@ async function promptPoolConnectorXor(
 }
 
 async function runCreateDaemonPoolFlow(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
   defaultSpaceId?: string,
 ): Promise<void> {
-  if (typeof client.createPool !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating daemon pools.", "warning");
-    return;
-  }
-  const createFn = client.createPool;
   const displayName = await promptRequiredSingleLine(ctx, "Daemon pool display name", "my-pool", opSignal, true);
   if (!displayName) return;
   const descRes = await promptOptionalSingleLine(ctx, "Description (optional)", "", opSignal);
@@ -2060,7 +2016,7 @@ async function runCreateDaemonPoolFlow(
       { label: "Connector Service Account", value: connector.connectorServiceAccount ?? "(none)", exact: true },
       { label: "Space ID", value: spaceRes.value ?? defaultSpaceId ?? "(none)", exact: true },
     ]),
-    execute: () => createFn.call(client, {
+    execute: () => createPool(transport, {
       displayName,
       ...(descRes.value ? { description: descRes.value } : {}),
       visibility: visChoice,
@@ -2081,17 +2037,13 @@ async function runCreateDaemonPoolFlow(
 async function runDaemonPoolDetailFlow(
   poolId: string,
   summary: CosmosCloudEnvironment | undefined,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
   for (;;) {
-    if (typeof client.getEnvironment !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting daemon pools.", "warning");
-      return;
-    }
-    const detail = await client.getEnvironment({ daemonPoolId: poolId }, opSignal);
+    const detail = await getEnvironment(transport, { daemonPoolId: poolId }, opSignal);
     if (opSignal.aborted) return;
     const pool = detail.pool;
     if (!pool) {
@@ -2111,11 +2063,7 @@ async function runDaemonPoolDetailFlow(
     });
     if (opSignal.aborted || cardAction === "back") return;
     if (cardAction === "accept") {
-      if (typeof client.listPoolDaemons !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support listing pool daemons.", "warning");
-        continue;
-      }
-      const res = await client.listPoolDaemons(pool.id, opSignal);
+      const res = await listPoolDaemons(transport, pool.id, opSignal);
       if (opSignal.aborted) return;
       const picked = await pickFromList(
         ctx,
@@ -2133,15 +2081,10 @@ async function runDaemonPoolDetailFlow(
       continue;
     }
     if (cardAction === "edit") {
-      if (typeof client.updatePool !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support updating daemon pools.", "warning");
-        continue;
-      }
       if (pool.resourceVersion === undefined) {
         ctx.ui?.notify?.("Pool is missing resourceVersion; refresh and retry.", "warning");
         continue;
       }
-      const updateFn = client.updatePool;
       const expectedResourceVersion = pool.resourceVersion;
       const nameRes = await promptOptionalSingleLine(
         ctx,
@@ -2222,7 +2165,7 @@ async function runDaemonPoolDetailFlow(
           { label: "Connector User ID", value: `${pool.daemonConnectorUserId ?? "(none)"} → ${nextConnUser ?? (nextConnSa ? "(cleared)" : pool.daemonConnectorUserId ?? "(none)")}` },
           { label: "Connector Service Account", value: `${pool.daemonConnectorServiceAccountName ?? "(none)"} → ${nextConnSa ?? (nextConnUser ? "(cleared)" : pool.daemonConnectorServiceAccountName ?? "(none)")}` },
         ]),
-        execute: () => updateFn.call(client, {
+        execute: () => updatePool(transport, {
           poolId: pool.id,
           expectedResourceVersion,
           ...(nextName ? { displayName: nextName } : {}),
@@ -2242,11 +2185,6 @@ async function runDaemonPoolDetailFlow(
       continue;
     }
     if (cardAction === "delete") {
-      if (typeof client.deletePool !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support deleting daemon pools.", "warning");
-        continue;
-      }
-      const deleteFn = client.deletePool;
       const outcome = await runGuardedTuiOnlyMutation({
         action: "delete_daemon_pool",
         ctx,
@@ -2262,7 +2200,7 @@ async function runDaemonPoolDetailFlow(
           ],
           { header: DESTRUCTIVE_WARNING },
         ),
-        execute: () => deleteFn.call(client, pool.id, opSignal),
+        execute: () => deletePool(transport, pool.id, opSignal),
       });
       if (!outcome.ok) {
         if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -2282,17 +2220,13 @@ export async function browseEnvironments(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listCloudEnvironments !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing cloud environments.", "warning");
-    return;
-  }
   const spaceId = resolveUiSpaceId(settings, deps.runtime);
   let includeDeleted = false;
 
   for (;;) {
-    const res = await client.listCloudEnvironments({ spaceId, includeDeleted, signal: opSignal });
+    const res = await listCloudEnvironments(transport, { spaceId, includeDeleted, signal: opSignal });
     if (opSignal.aborted) return;
     if (res.unavailable) {
       ctx.ui?.notify?.("Cloud environments are unavailable on this tenant.", "info");
@@ -2332,21 +2266,17 @@ export async function browseEnvironments(
       continue;
     }
     if (picked.kind === "create_image") {
-      await runCreateBaseImageFlow(client, ctx, deps, opSignal, spaceId);
+      await runCreateBaseImageFlow(transport, ctx, deps, opSignal, spaceId);
       continue;
     }
     if (picked.kind === "create_pool") {
-      await runCreateDaemonPoolFlow(client, ctx, deps, opSignal, spaceId);
+      await runCreateDaemonPoolFlow(transport, ctx, deps, opSignal, spaceId);
       continue;
     }
     if (picked.kind === "check_op") {
       const opId = await promptRequiredSingleLine(ctx, "Environment Operation ID", "op-id", opSignal);
       if (!opId) continue;
-      if (typeof client.getEnvironmentOperation !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support inspecting operations.", "warning");
-        continue;
-      }
-      const op = await client.getEnvironmentOperation(opId, opSignal);
+      const op = await getEnvironmentOperation(transport, opId, opSignal);
       if (opSignal.aborted) return;
       const opAction = await showDetailCard(ctx, {
         title: `Operation: ${cleanOneLine(op.operationId, op.operationId, 48)}`,
@@ -2357,17 +2287,17 @@ export async function browseEnvironments(
         signal: opSignal,
       });
       if (opAction === "accept") {
-        await watchEnvironmentOperation(client, ctx, deps, opSignal, op.operationId, `Op ${op.operationType}`);
+        await watchEnvironmentOperation(transport, ctx, deps, opSignal, op.operationId, `Op ${op.operationType}`);
       } else if (opAction === "cancel") {
-        await runCancelOperationFlow(client, ctx, deps, opSignal, op.operationId);
+        await runCancelOperationFlow(transport, ctx, deps, opSignal, op.operationId);
       }
       continue;
     }
     const env = picked.env;
     if (env.kind === "base_image") {
-      await runBaseImageDetailFlow(env.id, client, ctx, deps, opSignal);
+      await runBaseImageDetailFlow(env.id, transport, ctx, deps, opSignal);
     } else if (env.kind === "daemon_pool") {
-      await runDaemonPoolDetailFlow(env.id, env, client, ctx, deps, opSignal);
+      await runDaemonPoolDetailFlow(env.id, env, transport, ctx, deps, opSignal);
     } else {
       await showDetailCard(ctx, {
         title: `Daemon: ${cleanOneLine(env.displayName || env.id, env.id, 50)}`,
@@ -2403,12 +2333,8 @@ export async function browseTunnels(
   initialAgentId?: string,
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listTunnels !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing tunnels.", "warning");
-    return;
-  }
   let agentId: string | undefined;
   if (initialAgentId !== undefined) {
     try {
@@ -2426,7 +2352,7 @@ export async function browseTunnels(
   }
 
   for (;;) {
-    const res = await client.listTunnels(agentId, opSignal);
+    const res = await listTunnels(transport, agentId, opSignal);
     if (opSignal.aborted) return;
     type TunnelMenuItem = { kind: "tunnel"; tunnel: CosmosTunnel } | { kind: "open" };
     const items: Array<CosmosListItem<TunnelMenuItem>> = [
@@ -2445,11 +2371,6 @@ export async function browseTunnels(
     });
     if (!picked || opSignal.aborted) return;
     if (picked.kind === "open") {
-      if (typeof client.openTunnel !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support opening tunnels.", "warning");
-        continue;
-      }
-      const openFn = client.openTunnel;
       const rawPort = await promptRequiredSingleLine(ctx, "Local port (1-65535)", "3000", opSignal);
       if (!rawPort) continue;
       if (!/^[0-9]+$/.test(rawPort)) {
@@ -2492,7 +2413,7 @@ export async function browseTunnels(
           ],
           { header: openHeader },
         ),
-        execute: () => openFn.call(client, {
+        execute: () => openTunnel(transport, {
           agentId,
           localPort,
           localHost,
@@ -2530,11 +2451,6 @@ export async function browseTunnels(
       signal: opSignal,
     });
     if (opSignal.aborted || cardChoice !== "accept") continue;
-    if (typeof client.closeTunnel !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support closing tunnels.", "warning");
-      continue;
-    }
-    const closeFn = client.closeTunnel;
     const reasonRes = await promptOptionalSingleLine(ctx, "Close reason (optional)", "", opSignal);
     if (reasonRes.cancelled) continue;
     const outcome = await runGuardedTuiOnlyMutation({
@@ -2553,7 +2469,7 @@ export async function browseTunnels(
         ],
         { header: `${NETWORK_EXPOSURE_WARNING}: closing this tunnel terminates active forwarded connections.` },
       ),
-      execute: () => closeFn.call(client, {
+      execute: () => closeTunnel(transport, {
         tunnelId: tunnel.tunnelId,
         ...(reasonRes.value ? { reason: reasonRes.value } : {}),
         signal: opSignal,
@@ -2678,13 +2594,8 @@ export async function runCreateNetworkInstallTokenFlow(
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return undefined;
-  if (typeof client.createPrivateNetworkInstallToken !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating private network install tokens.", "error");
-    return undefined;
-  }
-  const createTokenFn = client.createPrivateNetworkInstallToken;
   let res: CosmosPrivateNetworkInstallTokenSecret | undefined;
   try {
     const outcome = await runGuardedTuiOnlyMutation({
@@ -2705,7 +2616,7 @@ export async function runCreateNetworkInstallTokenFlow(
         if (!hasEphemeralSecretDisplay(ctx)) {
           return { displayLost: true as const };
         }
-        const secretRes = await createTokenFn.call(client, validTunnelId, opSignal);
+        const secretRes = await createPrivateNetworkInstallToken(transport, validTunnelId, opSignal);
         return { displayLost: false as const, secretRes };
       },
     });
@@ -2752,18 +2663,14 @@ export async function runCreateNetworkInstallTokenFlow(
 
 async function runNetworkRoutesSubmenu(
   detail: GetPrivateNetworkResult,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  if (typeof client.listPrivateNetworkRoutes !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing network routes.", "warning");
-    return;
-  }
   const tunnelId = detail.network.tunnelId;
   for (;;) {
-    const res = await client.listPrivateNetworkRoutes(tunnelId, opSignal);
+    const res = await listPrivateNetworkRoutes(transport, tunnelId, opSignal);
     if (opSignal.aborted) return;
     type RouteMenuItem = { kind: "route"; route: CosmosPrivateNetworkRoute } | { kind: "default_grants" };
     const items: Array<CosmosListItem<RouteMenuItem>> = [
@@ -2785,16 +2692,11 @@ async function runNetworkRoutesSubmenu(
     });
     if (!picked || opSignal.aborted) return;
     if (picked.kind === "default_grants") {
-      if (typeof client.setPrivateNetworkDefaultGrants !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support setting default grants.", "warning");
-        continue;
-      }
       if (detail.network.version === undefined) {
         ctx.ui?.notify?.("Network is missing version; refresh and retry.", "warning");
         continue;
       }
       const expectedVersion = detail.network.version;
-      const setGrantsFn = client.setPrivateNetworkDefaultGrants;
       const nextPrincipals: CosmosNetworkPrincipal[] = [];
       let committed = false;
       for (;;) {
@@ -2841,7 +2743,7 @@ async function runNetworkRoutesSubmenu(
           ],
           { header: ACCESS_CHANGE_WARNING },
         ),
-        execute: () => setGrantsFn.call(client, {
+        execute: () => setPrivateNetworkDefaultGrants(transport, {
           tunnelId,
           expectedVersion,
           principals: nextPrincipals,
@@ -2871,10 +2773,6 @@ async function runNetworkRoutesSubmenu(
       signal: opSignal,
     });
     if (action !== "accept" || opSignal.aborted) continue;
-    if (typeof client.grantPrivateNetworkRoute !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support granting or revoking routes.", "warning");
-      continue;
-    }
     if (route.routeGeneration === undefined) {
       ctx.ui?.notify?.("Route is missing routeGeneration; refresh and retry.", "warning");
       continue;
@@ -2883,7 +2781,6 @@ async function runNetworkRoutesSubmenu(
     if (granted === undefined || opSignal.aborted) continue;
     const principal = await promptNetworkPrincipal(ctx, opSignal);
     if (!principal) continue;
-    const grantFn = client.grantPrivateNetworkRoute;
     const expectedRouteGeneration = route.routeGeneration;
     const outcome = await runGuardedTuiOnlyMutation({
       action: "grant_network_route",
@@ -2903,7 +2800,7 @@ async function runNetworkRoutesSubmenu(
         ],
         { header: ACCESS_CHANGE_WARNING },
       ),
-      execute: () => grantFn.call(client, {
+      execute: () => grantPrivateNetworkRoute(transport, {
         tunnelId,
         route: route.name,
         principal,
@@ -2922,17 +2819,13 @@ async function runNetworkRoutesSubmenu(
 
 async function runNetworkInstallTokensSubmenu(
   tunnelId: string,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  if (typeof client.listPrivateNetworkInstallTokens !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing install tokens.", "warning");
-    return;
-  }
   for (;;) {
-    const res = await client.listPrivateNetworkInstallTokens(tunnelId, opSignal);
+    const res = await listPrivateNetworkInstallTokens(transport, tunnelId, opSignal);
     if (opSignal.aborted) return;
     type TokenMenuItem = { kind: "token"; token: CosmosPrivateNetworkInstallTokenMeta } | { kind: "create" };
     const items: Array<CosmosListItem<TokenMenuItem>> = [
@@ -2966,11 +2859,6 @@ async function runNetworkInstallTokensSubmenu(
       signal: opSignal,
     });
     if (choice !== "accept" || opSignal.aborted) continue;
-    if (typeof client.revokePrivateNetworkInstallToken !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support revoking install tokens.", "warning");
-      continue;
-    }
-    const revokeFn = client.revokePrivateNetworkInstallToken;
     const outcome = await runGuardedTuiOnlyMutation({
       action: "revoke_network_install_token",
       ctx,
@@ -2986,7 +2874,7 @@ async function runNetworkInstallTokensSubmenu(
         ],
         { header: NETWORK_SECURITY_WARNING },
       ),
-      execute: () => revokeFn.call(client, { tunnelId, tokenId: tok.tokenId, signal: opSignal }),
+      execute: () => revokePrivateNetworkInstallToken(transport, { tunnelId, tokenId: tok.tokenId, signal: opSignal }),
     });
     if (!outcome.ok) {
       if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -3000,20 +2888,13 @@ async function runCaFingerprintActionFlow(opts: {
   mode: "approve" | "revoke";
   tunnelId: string;
   fingerprint: string;
-  client: CosmosClientLike;
+  transport: CosmosTransport;
   ctx: CosmosCommandContextLike;
   deps: CosmosUiFlowDeps;
   opSignal: AbortSignal;
 }): Promise<void> {
   const isApprove = opts.mode === "approve";
-  const fn = isApprove ? opts.client.approvePrivateNetworkCa : opts.client.revokePrivateNetworkCa;
-  if (typeof fn !== "function") {
-    opts.ctx.ui?.notify?.(
-      `Cosmos client does not support ${isApprove ? "approving" : "revoking"} CAs.`,
-      "warning",
-    );
-    return;
-  }
+  const fn = isApprove ? approvePrivateNetworkCa : revokePrivateNetworkCa;
   const outcome = await runGuardedTuiOnlyMutation({
     action: isApprove ? "approve_network_ca" : "revoke_network_ca",
     ctx: opts.ctx,
@@ -3032,7 +2913,7 @@ async function runCaFingerprintActionFlow(opts: {
       ],
       { header: NETWORK_SECURITY_WARNING },
     ),
-    execute: () => fn.call(opts.client, {
+    execute: () => fn(opts.transport, {
       tunnelId: opts.tunnelId,
       fingerprint: opts.fingerprint,
       signal: opts.opSignal,
@@ -3051,7 +2932,7 @@ async function runCaFingerprintActionFlow(opts: {
 
 async function runNetworkCasSubmenu(
   detail: GetPrivateNetworkResult,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
@@ -3078,11 +2959,6 @@ async function runNetworkCasSubmenu(
   if (!picked || opSignal.aborted) return;
 
   if (picked.kind === "register") {
-    if (typeof client.registerPrivateNetworkCa !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support registering CAs.", "warning");
-      return;
-    }
-    const registerFn = client.registerPrivateNetworkCa;
     let cancelReason: string | undefined;
     try {
       const outcome = await runGuardedTuiOnlyMutation<CosmosPrivateNetworkMutationAck, string>({
@@ -3133,7 +3009,7 @@ async function runNetworkCasSubmenu(
           ],
           { header: NETWORK_SECURITY_WARNING },
         ),
-        execute: (certificatePem) => registerFn.call(client, { tunnelId, certificatePem, signal: opSignal }),
+        execute: (certificatePem) => registerPrivateNetworkCa(transport, { tunnelId, certificatePem, signal: opSignal }),
       });
       if (!outcome.ok) {
         if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -3155,13 +3031,8 @@ async function runNetworkCasSubmenu(
   }
 
   if (picked.kind === "revoke_server_cert") {
-    if (typeof client.revokePrivateNetworkServerCert !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support revoking server certs.", "warning");
-      return;
-    }
     const fingerprint = await promptRequiredSingleLine(ctx, "Server certificate fingerprint", "sha256:...", opSignal);
     if (!fingerprint) return;
-    const revokeCertFn = client.revokePrivateNetworkServerCert;
     const outcome = await runGuardedTuiOnlyMutation({
       action: "revoke_network_server_cert",
       ctx,
@@ -3177,7 +3048,7 @@ async function runNetworkCasSubmenu(
         ],
         { header: NETWORK_SECURITY_WARNING },
       ),
-      execute: () => revokeCertFn.call(client, { tunnelId, fingerprint, signal: opSignal }),
+      execute: () => revokePrivateNetworkServerCert(transport, { tunnelId, fingerprint, signal: opSignal }),
     });
     if (!outcome.ok) {
       if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -3201,7 +3072,7 @@ async function runNetworkCasSubmenu(
       mode: action === "accept" ? "approve" : "revoke",
       tunnelId,
       fingerprint: ca.fingerprint,
-      client,
+      transport,
       ctx,
       deps,
       opSignal,
@@ -3211,7 +3082,7 @@ async function runNetworkCasSubmenu(
 
 async function runNetworkFederationSubmenu(
   detail: GetPrivateNetworkResult,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
@@ -3234,11 +3105,6 @@ async function runNetworkFederationSubmenu(
   if (!picked || opSignal.aborted) return;
 
   if (picked.kind === "create") {
-    if (typeof client.createPrivateNetworkFederationRule !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support creating federation rules.", "warning");
-      return;
-    }
-    const createRuleFn = client.createPrivateNetworkFederationRule;
     const idempotencyKey = randomUUID();
     interface PreparedFederationRule {
       issuer: string;
@@ -3328,7 +3194,7 @@ async function runNetworkFederationSubmenu(
           { header: NETWORK_SECURITY_WARNING },
         ),
         execute: (prepared) => runWithSameKeyRetry(ctx, "Create federation rule", idempotencyKey, opSignal, (key) =>
-          createRuleFn.call(client, {
+          createPrivateNetworkFederationRule(transport, {
             tunnelId,
             issuer: prepared.issuer,
             subject: prepared.subject,
@@ -3368,11 +3234,6 @@ async function runNetworkFederationSubmenu(
     signal: opSignal,
   });
   if (action !== "accept" || opSignal.aborted) return;
-  if (typeof client.deletePrivateNetworkFederationRule !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting federation rules.", "warning");
-    return;
-  }
-  const deleteRuleFn = client.deletePrivateNetworkFederationRule;
   const outcome = await runGuardedTuiOnlyMutation({
     action: "delete_network_federation_rule",
     ctx,
@@ -3390,7 +3251,7 @@ async function runNetworkFederationSubmenu(
       ],
       { header: DESTRUCTIVE_WARNING },
     ),
-    execute: () => deleteRuleFn.call(client, { tunnelId, ruleId: rule.ruleId, signal: opSignal }),
+    execute: () => deletePrivateNetworkFederationRule(transport, { tunnelId, ruleId: rule.ruleId, signal: opSignal }),
   });
   if (!outcome.ok) {
     if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -3401,17 +3262,13 @@ async function runNetworkFederationSubmenu(
 
 async function runNetworkDetailFlow(
   tunnelId: string,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  if (typeof client.getPrivateNetwork !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support inspecting private networks.", "warning");
-    return;
-  }
   for (;;) {
-    const detail = await client.getPrivateNetwork(tunnelId, opSignal);
+    const detail = await getPrivateNetwork(transport, tunnelId, opSignal);
     if (opSignal.aborted) return;
     const net = detail.network;
     const cardChoice = await showDetailCard(ctx, {
@@ -3442,11 +3299,7 @@ async function runNetworkDetailFlow(
     if (!action || opSignal.aborted) continue;
 
     if (action === "replicas") {
-      if (typeof client.listPrivateNetworkReplicas !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support listing replicas.", "warning");
-        continue;
-      }
-      const res = await client.listPrivateNetworkReplicas(tunnelId, opSignal);
+      const res = await listPrivateNetworkReplicas(transport, tunnelId, opSignal);
       if (opSignal.aborted) return;
       await showDetailCard(ctx, {
         title: `Replicas: ${cleanOneLine(net.name || tunnelId, tunnelId, 44)}`,
@@ -3457,13 +3310,9 @@ async function runNetworkDetailFlow(
       continue;
     }
     if (action === "activity") {
-      if (typeof client.listPrivateNetworkActivity !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support listing activity.", "warning");
-        continue;
-      }
       let pageToken: string | undefined;
       for (;;) {
-        const res = await client.listPrivateNetworkActivity({ tunnelId, pageToken, signal: opSignal });
+        const res = await listPrivateNetworkActivity(transport, { tunnelId, pageToken, signal: opSignal });
         if (opSignal.aborted) return;
         const choice = await showDetailCard(ctx, {
           title: `Activity: ${cleanOneLine(net.name || tunnelId, tunnelId, 44)}`,
@@ -3481,26 +3330,22 @@ async function runNetworkDetailFlow(
       continue;
     }
     if (action === "routes") {
-      await runNetworkRoutesSubmenu(detail, client, ctx, deps, opSignal);
+      await runNetworkRoutesSubmenu(detail, transport, ctx, deps, opSignal);
       continue;
     }
     if (action === "tokens") {
-      await runNetworkInstallTokensSubmenu(tunnelId, client, ctx, deps, opSignal);
+      await runNetworkInstallTokensSubmenu(tunnelId, transport, ctx, deps, opSignal);
       continue;
     }
     if (action === "cas") {
-      await runNetworkCasSubmenu(detail, client, ctx, deps, opSignal);
+      await runNetworkCasSubmenu(detail, transport, ctx, deps, opSignal);
       continue;
     }
     if (action === "federation") {
-      await runNetworkFederationSubmenu(detail, client, ctx, deps, opSignal);
+      await runNetworkFederationSubmenu(detail, transport, ctx, deps, opSignal);
       continue;
     }
     if (action === "cidrs") {
-      if (typeof client.setPrivateNetworkSourceCidrs !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support setting source CIDRs.", "warning");
-        continue;
-      }
       if (net.version === undefined) {
         ctx.ui?.notify?.("Network is missing version; refresh and retry.", "warning");
         continue;
@@ -3546,7 +3391,6 @@ async function runNetworkDetailFlow(
         { noun: "actions", signal: opSignal, filterThreshold: NO_FILTER },
       );
       if (cidrChoice !== "proceed" || opSignal.aborted) continue;
-      const setCidrsFn = client.setPrivateNetworkSourceCidrs;
       const expectedVersion = net.version;
       const cidrHeader = clearsAll
         ? "NETWORK SECURITY: REMOVES ALL SOURCE IP RESTRICTIONS"
@@ -3571,7 +3415,7 @@ async function runNetworkDetailFlow(
           ],
           { header: cidrHeader },
         ),
-        execute: () => setCidrsFn.call(client, { tunnelId, sourceCidrs, expectedVersion, signal: opSignal }),
+        execute: () => setPrivateNetworkSourceCidrs(transport, { tunnelId, sourceCidrs, expectedVersion, signal: opSignal }),
       });
       if (!outcome.ok) {
         if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -3581,10 +3425,6 @@ async function runNetworkDetailFlow(
       continue;
     }
     if (action === "update") {
-      if (typeof client.updatePrivateNetwork !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support updating private networks.", "warning");
-        continue;
-      }
       if (net.version === undefined) {
         ctx.ui?.notify?.("Network is missing version; refresh and retry.", "warning");
         continue;
@@ -3617,7 +3457,6 @@ async function runNetworkDetailFlow(
         ctx.ui?.notify?.("No changes specified.", "info");
         continue;
       }
-      const updateFn = client.updatePrivateNetwork;
       const expectedVersion = net.version;
       const outcome = await runGuardedTuiOnlyMutation({
         action: "update_private_network",
@@ -3639,7 +3478,7 @@ async function runNetworkDetailFlow(
           ],
           { header: NETWORK_SECURITY_WARNING },
         ),
-        execute: () => updateFn.call(client, {
+        execute: () => updatePrivateNetwork(transport, {
           tunnelId,
           expectedVersion,
           ...(nextName ? { name: nextName } : {}),
@@ -3655,11 +3494,6 @@ async function runNetworkDetailFlow(
       continue;
     }
     if (action === "archive") {
-      if (typeof client.archivePrivateNetwork !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support archiving private networks.", "warning");
-        continue;
-      }
-      const archiveFn = client.archivePrivateNetwork;
       const outcome = await runGuardedTuiOnlyMutation({
         action: "archive_private_network",
         ctx,
@@ -3675,7 +3509,7 @@ async function runNetworkDetailFlow(
           ],
           { header: DESTRUCTIVE_WARNING },
         ),
-        execute: () => archiveFn.call(client, tunnelId, opSignal),
+        execute: () => archivePrivateNetwork(transport, tunnelId, opSignal),
       });
       if (!outcome.ok) {
         if (!opSignal.aborted) ctx.ui?.notify?.(outcome.reason, "info");
@@ -3693,16 +3527,12 @@ export async function browseNetworks(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
+  const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  if (typeof client.listPrivateNetworks !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing private networks.", "warning");
-    return;
-  }
   let includeArchived = false;
 
   for (;;) {
-    const res = await client.listPrivateNetworks({ includeArchived, signal: opSignal });
+    const res = await listPrivateNetworks(transport, { includeArchived, signal: opSignal });
     if (opSignal.aborted) return;
     type NetworkMenuItem =
       | { kind: "network"; network: CosmosPrivateNetwork }
@@ -3732,11 +3562,7 @@ export async function browseNetworks(
       continue;
     }
     if (picked.kind === "policy") {
-      if (typeof client.getPrivateNetworkPolicy !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support reading connector policy.", "warning");
-        continue;
-      }
-      const policy = await client.getPrivateNetworkPolicy(opSignal);
+      const policy = await getPrivateNetworkPolicy(transport, opSignal);
       if (opSignal.aborted) return;
       await showDetailCard(ctx, {
         title: "Private Network Connector Policy",
@@ -3747,15 +3573,10 @@ export async function browseNetworks(
       continue;
     }
     if (picked.kind === "create") {
-      if (typeof client.createPrivateNetwork !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support creating private networks.", "warning");
-        continue;
-      }
       const name = await promptRequiredSingleLine(ctx, "Private network name", "corp-net", opSignal, true);
       if (!name) continue;
       const autoApproveCa = await promptYesNo(ctx, "Auto-approve connector CAs?", "Yes", "No", opSignal);
       if (autoApproveCa === undefined || opSignal.aborted) continue;
-      const createFn = client.createPrivateNetwork;
       const idempotencyKey = randomUUID();
       const outcome = await runGuardedTuiOnlyMutation<CreatePrivateNetworkResult | undefined>({
         action: "create_private_network",
@@ -3774,7 +3595,7 @@ export async function browseNetworks(
           { header: NETWORK_SECURITY_WARNING },
         ),
         execute: () => runWithSameKeyRetry(ctx, "Create private network", idempotencyKey, opSignal, (key) =>
-          createFn.call(client, { name, autoApproveCa, idempotencyKey: key, signal: opSignal }),
+          createPrivateNetwork(transport, { name, autoApproveCa, idempotencyKey: key, signal: opSignal }),
         ),
       });
       if (!outcome.ok) {
@@ -3786,7 +3607,7 @@ export async function browseNetworks(
       }
       continue;
     }
-    await runNetworkDetailFlow(picked.network.tunnelId, client, ctx, deps, opSignal);
+    await runNetworkDetailFlow(picked.network.tunnelId, transport, ctx, deps, opSignal);
   }
 }
 
@@ -3825,13 +3646,9 @@ export async function inspectCosmosEnvironment(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos environment", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos environment", async (transport) => {
     const validId = validateRequiredId(envId, "environmentId");
-    if (typeof client.listCloudEnvironments !== "function") {
-      ctx.ui?.notify?.("Cloud environments are unsupported by this client.", "warning");
-      return undefined;
-    }
-    const listRes = await client.listCloudEnvironments({ includeDeleted: true, signal: opSignal });
+    const listRes = await listCloudEnvironments(transport, { includeDeleted: true, signal: opSignal });
     if (opSignal.aborted) return undefined;
     if (listRes.unavailable) {
       ctx.ui?.notify?.("Cloud environments are unavailable on this tenant.", "info");
@@ -3847,9 +3664,10 @@ export async function inspectCosmosEnvironment(
     let title = `Environment: ${cleanOneLine(safeMatched.displayName || safeMatched.id, safeMatched.id, 50)}`;
     let detailLines: string[] | undefined;
 
-    if ((matched.kind === "base_image" || matched.kind === "daemon_pool") && typeof client.getEnvironment === "function") {
+    if (matched.kind === "base_image" || matched.kind === "daemon_pool") {
       try {
-        const res = await client.getEnvironment(
+        const res = await getEnvironment(
+          transport,
           matched.kind === "base_image" ? { baseImageId: matched.id } : { daemonPoolId: matched.id },
           opSignal,
         );
@@ -3899,49 +3717,43 @@ export async function inspectCosmosNetwork(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos private network", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos private network", async (transport) => {
     const validId = validateRequiredId(networkId, "networkId");
-    if (typeof client.getPrivateNetwork !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting private networks.", "warning");
-      return undefined;
-    }
     const detail = toPrivateNetworkDetailDisplay(
-      redactSecretLeaves(await client.getPrivateNetwork(validId, opSignal)),
+      redactSecretLeaves(await getPrivateNetwork(transport, validId, opSignal)),
     );
     if (opSignal.aborted) return undefined;
 
     const lines = formatPrivateNetworkDetailLines(detail);
-    if (typeof client.listPrivateNetworkRoutes === "function") {
-      try {
-        const routesRes = await client.listPrivateNetworkRoutes(validId, opSignal);
-        if (opSignal.aborted) return undefined;
-        const redactedRoutes = redactSecretLeaves(routesRes.routes);
-        const routes = Array.isArray(redactedRoutes) ? redactedRoutes.filter(isPlainObject) : [];
-        if (routes.length === 0) {
-          lines.push("Routes: (none)");
-        } else {
-          lines.push("", `Routes (${routes.length}):`);
-          for (const route of routes.slice(0, MAX_INSPECT_ROUTES)) {
-            const routeGen = asNumber(route.routeGeneration);
-            const grantCount = Array.isArray(route.grants) ? route.grants.length : 0;
-            const status = asRawString(route.status);
-            const upstream = asRawString(route.upstream);
-            const parts = [
-              `gen:${routeGen ?? "?"}`,
-              `grants:${String(grantCount)}`,
-              ...(status ? [cleanOneLine(status, "", 32)] : []),
-              ...(upstream ? [`upstream:${cleanOneLine(upstream, "", 120)}`] : []),
-            ];
-            lines.push(`  - ${cleanOneLine(asRawString(route.name) ?? "", "(route)", 60)} (${parts.join(" · ")})`);
-          }
-          if (routes.length > MAX_INSPECT_ROUTES) {
-            lines.push(`  … (+${routes.length - MAX_INSPECT_ROUTES} more)`);
-          }
+    try {
+      const routesRes = await listPrivateNetworkRoutes(transport, validId, opSignal);
+      if (opSignal.aborted) return undefined;
+      const redactedRoutes = redactSecretLeaves(routesRes.routes);
+      const routes = Array.isArray(redactedRoutes) ? redactedRoutes.filter(isPlainObject) : [];
+      if (routes.length === 0) {
+        lines.push("Routes: (none)");
+      } else {
+        lines.push("", `Routes (${routes.length}):`);
+        for (const route of routes.slice(0, MAX_INSPECT_ROUTES)) {
+          const routeGen = asNumber(route.routeGeneration);
+          const grantCount = Array.isArray(route.grants) ? route.grants.length : 0;
+          const status = asRawString(route.status);
+          const upstream = asRawString(route.upstream);
+          const parts = [
+            `gen:${routeGen ?? "?"}`,
+            `grants:${String(grantCount)}`,
+            ...(status ? [cleanOneLine(status, "", 32)] : []),
+            ...(upstream ? [`upstream:${cleanOneLine(upstream, "", 120)}`] : []),
+          ];
+          lines.push(`  - ${cleanOneLine(asRawString(route.name) ?? "", "(route)", 60)} (${parts.join(" · ")})`);
         }
-      } catch (routeErr) {
-        if (opSignal.aborted) return undefined;
-        lines.push(`Routes: unavailable (${sanitizeCosmosErrorMessage(routeErr)})`);
+        if (routes.length > MAX_INSPECT_ROUTES) {
+          lines.push(`  … (+${routes.length - MAX_INSPECT_ROUTES} more)`);
+        }
       }
+    } catch (routeErr) {
+      if (opSignal.aborted) return undefined;
+      lines.push(`Routes: unavailable (${sanitizeCosmosErrorMessage(routeErr)})`);
     }
 
     const net = detail.network;

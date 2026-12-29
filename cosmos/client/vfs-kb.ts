@@ -30,7 +30,6 @@ import {
   makeInputError,
   makeInvalidResponseError,
   parseProtoInt64,
-  requirePostRaw,
   sanitizeErrorSnippet,
   type CosmosRawResponse,
   type CosmosTransport,
@@ -42,7 +41,6 @@ import {
   MAX_KB_SYNC_FILES,
   MAX_KB_SYNC_TOTAL_BYTES,
   MAX_VFS_BINARY_READ_BYTES,
-  MAX_VFS_FRAME_BYTES,
   MAX_VFS_PATH_CHARS,
   VFS_COMMENT_KIND,
   VFS_REACTION_OP,
@@ -59,8 +57,6 @@ import {
   type CosmosVfsCommentInput,
   type CosmosVfsCommentKind,
   type CosmosVfsCommitResult,
-  type CosmosVfsDownloadSelector,
-  type CosmosVfsDownloadedFile,
   type CosmosVfsFetchChangesResult,
   type CosmosVfsFetchContentParams,
   type CosmosVfsFileChangeInput,
@@ -79,17 +75,14 @@ import {
 } from "../types/vfs-kb.ts";
 
 const VFS_BASE = "/cloud-agents/vfs";
-const VFS_DOWNLOAD_MIME = "application/vnd.augment.vfs-download+protobuf";
 const VFS_UPLOAD_MIME = "application/vnd.augment.vfs-upload";
 const KB_MANIFEST_TIMEOUT_MS = 30_000;
 const KB_SYNC_TIMEOUT_MS = 120_000;
 const KB_SYNC_MAX_RESPONSE_BYTES = Math.ceil(MAX_KB_SYNC_TOTAL_BYTES * 1.4) + 2 * 1024 * 1024;
 const KB_STATE_FILE = ".kb-state";
-const MAX_DOWNLOAD_SELECTORS = 100;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 const VALID_COMMENT_KINDS = new Set<number>(Object.values(VFS_COMMENT_KIND));
 const VALID_REACTION_OPS = new Set<number>(Object.values(VFS_REACTION_OP));
-const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 function isCommentKind(value: unknown): value is CosmosVfsCommentKind {
   return typeof value === "number" && Number.isSafeInteger(value) && VALID_COMMENT_KINDS.has(value);
@@ -459,7 +452,7 @@ export async function fetchVfsContent(
     if (!Array.isArray(params.paths) || params.paths.length === 0) {
       throw makeInputError("paths must be a non-empty array of VFS relative paths.", endpoint);
     }
-    const validPaths = params.paths.map((p) => validateVfsPath(p, endpoint));
+    const validPaths = params.paths.map((p: string) => validateVfsPath(p, endpoint));
     body = {
       filesystem_id: scope.filesystemId,
       space_id: scope.spaceId,
@@ -634,7 +627,7 @@ export async function commitVfsChanges(
     throw makeInputError("fileChanges must be a non-empty array.", endpoint);
   }
   const requestedCounts = new Map<string, number>();
-  const serializedChanges: JsonRecord[] = params.fileChanges.map((change) => {
+  const serializedChanges: JsonRecord[] = params.fileChanges.map((change: CosmosVfsFileChangeInput) => {
     const validPath = validateVfsPath(change.path, endpoint);
     requestedCounts.set(validPath, (requestedCounts.get(validPath) ?? 0) + 1);
     if (!Number.isSafeInteger(change.baseSeq)) {
@@ -822,525 +815,6 @@ export async function appendVfsComment(
   return { event: parseCommentEvent(raw.event, endpoint) };
 }
 
-// Zero-dependency protobuf wire helpers for download-files frames.
-function readVarintBigInt(
-  bytes: Uint8Array,
-  offset: number,
-  end: number,
-  endpoint: string,
-): { value: bigint; nextOffset: number } {
-  let result = 0n;
-  let shift = 0n;
-  for (let i = 0; i < 10; i += 1) {
-    if (offset >= end) {
-      throw makeInvalidResponseError(`Truncated protobuf varint in ${endpoint}.`, 502, endpoint);
-    }
-    const byte = bytes[offset];
-    if (byte === undefined) {
-      throw makeInvalidResponseError(`Truncated protobuf varint in ${endpoint}.`, 502, endpoint);
-    }
-    offset += 1;
-    if (i === 9 && byte > 1) {
-      throw makeInvalidResponseError(`Overflowing protobuf varint in ${endpoint}.`, 502, endpoint);
-    }
-    result |= BigInt(byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) {
-      return { value: result, nextOffset: offset };
-    }
-    shift += 7n;
-  }
-  throw makeInvalidResponseError(`Unterminated protobuf varint in ${endpoint}.`, 502, endpoint);
-}
-
-function readVarintSafe(
-  bytes: Uint8Array,
-  offset: number,
-  end: number,
-  endpoint: string,
-): { value: number; nextOffset: number } {
-  const { value, nextOffset } = readVarintBigInt(bytes, offset, end, endpoint);
-  if (value > MAX_SAFE_BIGINT) {
-    throw makeInvalidResponseError(`Protobuf varint exceeds safe integer range in ${endpoint}.`, 502, endpoint);
-  }
-  return { value: Number(value), nextOffset };
-}
-
-function readLengthDelimited(
-  bytes: Uint8Array,
-  offset: number,
-  end: number,
-  endpoint: string,
-): { slice: Uint8Array; nextOffset: number } {
-  const { value: len, nextOffset } = readVarintSafe(bytes, offset, end, endpoint);
-  if (len > end - nextOffset) {
-    throw makeInvalidResponseError(`Truncated protobuf length-delimited field in ${endpoint}.`, 502, endpoint);
-  }
-  return { slice: bytes.subarray(nextOffset, nextOffset + len), nextOffset: nextOffset + len };
-}
-
-function skipUnknownField(
-  bytes: Uint8Array,
-  offset: number,
-  end: number,
-  wireType: number,
-  endpoint: string,
-): number {
-  if (wireType === 0) {
-    return readVarintBigInt(bytes, offset, end, endpoint).nextOffset;
-  }
-  if (wireType === 1) {
-    if (end - offset < 8) {
-      throw makeInvalidResponseError(`Truncated protobuf 64-bit field in ${endpoint}.`, 502, endpoint);
-    }
-    return offset + 8;
-  }
-  if (wireType === 2) {
-    return readLengthDelimited(bytes, offset, end, endpoint).nextOffset;
-  }
-  if (wireType === 5) {
-    if (end - offset < 4) {
-      throw makeInvalidResponseError(`Truncated protobuf 32-bit field in ${endpoint}.`, 502, endpoint);
-    }
-    return offset + 4;
-  }
-  throw makeInvalidResponseError(`Unsupported protobuf wire type ${wireType} in ${endpoint}.`, 502, endpoint);
-}
-
-function readTag(
-  bytes: Uint8Array,
-  offset: number,
-  end: number,
-  endpoint: string,
-): { fieldNumber: number; wireType: number; nextOffset: number } {
-  const { value: tag, nextOffset } = readVarintSafe(bytes, offset, end, endpoint);
-  const fieldNumber = Math.floor(tag / 8);
-  const wireType = tag & 7;
-  if (fieldNumber === 0) {
-    throw makeInvalidResponseError(`Invalid protobuf field number 0 in ${endpoint}.`, 502, endpoint);
-  }
-  return { fieldNumber, wireType, nextOffset };
-}
-
-function decodeFileHeaderSubmessage(
-  msg: Uint8Array,
-  endpoint: string,
-): { seq: number; size: number } {
-  let offset = 0;
-  let seq = 0;
-  let size = 0;
-  while (offset < msg.byteLength) {
-    const tag = readTag(msg, offset, msg.byteLength, endpoint);
-    offset = tag.nextOffset;
-    if (tag.fieldNumber === 1) {
-      if (tag.wireType !== 0) {
-        throw makeInvalidResponseError(`Invalid wire type for file.seq in ${endpoint}.`, 502, endpoint);
-      }
-      const res = readVarintSafe(msg, offset, msg.byteLength, endpoint);
-      seq = res.value;
-      offset = res.nextOffset;
-    } else if (tag.fieldNumber === 2) {
-      if (tag.wireType !== 0) {
-        throw makeInvalidResponseError(`Invalid wire type for file.size in ${endpoint}.`, 502, endpoint);
-      }
-      const res = readVarintSafe(msg, offset, msg.byteLength, endpoint);
-      size = res.value;
-      offset = res.nextOffset;
-    } else {
-      offset = skipUnknownField(msg, offset, msg.byteLength, tag.wireType, endpoint);
-    }
-  }
-  return { seq, size };
-}
-
-function decodeChunkSubmessage(
-  msg: Uint8Array,
-  endpoint: string,
-): { offset: number; content: Uint8Array } {
-  let pos = 0;
-  let chunkOffset = 0;
-  let content: Uint8Array = new Uint8Array(0);
-  while (pos < msg.byteLength) {
-    const tag = readTag(msg, pos, msg.byteLength, endpoint);
-    pos = tag.nextOffset;
-    if (tag.fieldNumber === 1) {
-      if (tag.wireType !== 0) {
-        throw makeInvalidResponseError(`Invalid wire type for chunk.offset in ${endpoint}.`, 502, endpoint);
-      }
-      const res = readVarintSafe(msg, pos, msg.byteLength, endpoint);
-      chunkOffset = res.value;
-      pos = res.nextOffset;
-    } else if (tag.fieldNumber === 2) {
-      if (tag.wireType !== 2) {
-        throw makeInvalidResponseError(`Invalid wire type for chunk.content in ${endpoint}.`, 502, endpoint);
-      }
-      const res = readLengthDelimited(msg, pos, msg.byteLength, endpoint);
-      content = res.slice;
-      pos = res.nextOffset;
-    } else {
-      pos = skipUnknownField(msg, pos, msg.byteLength, tag.wireType, endpoint);
-    }
-  }
-  return { offset: chunkOffset, content };
-}
-
-function decodeFileCompleteSubmessage(msg: Uint8Array, endpoint: string): Uint8Array {
-  let pos = 0;
-  let sha256: Uint8Array = new Uint8Array(0);
-  while (pos < msg.byteLength) {
-    const tag = readTag(msg, pos, msg.byteLength, endpoint);
-    pos = tag.nextOffset;
-    if (tag.fieldNumber === 1) {
-      if (tag.wireType !== 2) {
-        throw makeInvalidResponseError(`Invalid wire type for file_complete.sha256 in ${endpoint}.`, 502, endpoint);
-      }
-      const res = readLengthDelimited(msg, pos, msg.byteLength, endpoint);
-      sha256 = res.slice;
-      pos = res.nextOffset;
-    } else {
-      pos = skipUnknownField(msg, pos, msg.byteLength, tag.wireType, endpoint);
-    }
-  }
-  return sha256;
-}
-
-function decodeBatchCompleteSubmessage(msg: Uint8Array, endpoint: string): number {
-  let pos = 0;
-  let fileCount = 0;
-  while (pos < msg.byteLength) {
-    const tag = readTag(msg, pos, msg.byteLength, endpoint);
-    pos = tag.nextOffset;
-    if (tag.fieldNumber === 1) {
-      if (tag.wireType !== 0) {
-        throw makeInvalidResponseError(`Invalid wire type for batch_complete.file_count in ${endpoint}.`, 502, endpoint);
-      }
-      const res = readVarintSafe(msg, pos, msg.byteLength, endpoint);
-      fileCount = res.value;
-      pos = res.nextOffset;
-    } else {
-      pos = skipUnknownField(msg, pos, msg.byteLength, tag.wireType, endpoint);
-    }
-  }
-  return fileCount;
-}
-
-export function decodeVfsDownloadStream(
-  bytes: Uint8Array,
-  requested: readonly CosmosVfsDownloadSelector[],
-  maxTotalBytes: number,
-): CosmosVfsDownloadedFile[] {
-  const endpoint = `${VFS_BASE}/download-files`;
-  if (requested.length < 1 || requested.length > MAX_DOWNLOAD_SELECTORS) {
-    throw makeInputError(`files selector count must be between 1 and ${MAX_DOWNLOAD_SELECTORS}.`, endpoint);
-  }
-  if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0) {
-    throw makeInputError("maxTotalBytes must be a non-negative safe integer.", endpoint);
-  }
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let cursor = 0;
-  let expectedFileIndex = 0;
-  let totalDeclaredBytes = 0;
-  let batchComplete = false;
-  let active:
-    | {
-        fileIndex: number;
-        seq: number;
-        size: number;
-        chunks: Uint8Array[];
-        receivedBytes: number;
-      }
-    | undefined;
-  const results: CosmosVfsDownloadedFile[] = [];
-
-  while (cursor < bytes.byteLength) {
-    if (batchComplete) {
-      throw makeInvalidResponseError(`Unexpected trailing bytes after batch_complete in ${endpoint}.`, 502, endpoint);
-    }
-    if (bytes.byteLength - cursor < 4) {
-      throw makeInvalidResponseError(`Truncated frame length prefix in ${endpoint}.`, 502, endpoint);
-    }
-    const frameLen = view.getUint32(cursor, false);
-    cursor += 4;
-    if (frameLen === 0 || frameLen > MAX_VFS_FRAME_BYTES) {
-      throw makeInvalidResponseError(
-        `Invalid frame length ${frameLen} (expected 1..${MAX_VFS_FRAME_BYTES}) in ${endpoint}.`,
-        502,
-        endpoint,
-      );
-    }
-    if (bytes.byteLength - cursor < frameLen) {
-      throw makeInvalidResponseError(`Truncated frame payload in ${endpoint}.`, 502, endpoint);
-    }
-    const frameEnd = cursor + frameLen;
-    let fileIndex = 0;
-    let kind: "file" | "chunk" | "file_complete" | "batch_complete" | undefined;
-    let payload: Uint8Array = new Uint8Array(0);
-
-    while (cursor < frameEnd) {
-      const tag = readTag(bytes, cursor, frameEnd, endpoint);
-      cursor = tag.nextOffset;
-      if (tag.fieldNumber === 1) {
-        if (tag.wireType !== 0) {
-          throw makeInvalidResponseError(`Invalid wire type for file_index in ${endpoint}.`, 502, endpoint);
-        }
-        const res = readVarintSafe(bytes, cursor, frameEnd, endpoint);
-        fileIndex = res.value;
-        cursor = res.nextOffset;
-      } else if (tag.fieldNumber >= 2 && tag.fieldNumber <= 5) {
-        if (tag.wireType !== 2) {
-          throw makeInvalidResponseError(`Invalid wire type for frame payload field ${tag.fieldNumber} in ${endpoint}.`, 502, endpoint);
-        }
-        if (kind !== undefined) {
-          throw makeInvalidResponseError(`Frame contained multiple payload variants in ${endpoint}.`, 502, endpoint);
-        }
-        const res = readLengthDelimited(bytes, cursor, frameEnd, endpoint);
-        payload = res.slice;
-        cursor = res.nextOffset;
-        kind =
-          tag.fieldNumber === 2
-            ? "file"
-            : tag.fieldNumber === 3
-              ? "chunk"
-              : tag.fieldNumber === 4
-                ? "file_complete"
-                : "batch_complete";
-      } else {
-        cursor = skipUnknownField(bytes, cursor, frameEnd, tag.wireType, endpoint);
-      }
-    }
-
-    if (kind === undefined) {
-      throw makeInvalidResponseError(`Frame missing payload variant in ${endpoint}.`, 502, endpoint);
-    }
-
-    if (kind === "file") {
-      if (active) {
-        throw makeInvalidResponseError(`Received file header before previous file_complete in ${endpoint}.`, 502, endpoint);
-      }
-      if (fileIndex !== expectedFileIndex || expectedFileIndex >= requested.length) {
-        throw makeInvalidResponseError(
-          `Unexpected file_index ${fileIndex} (expected ${expectedFileIndex}) in ${endpoint}.`,
-          502,
-          endpoint,
-        );
-      }
-      const selector = requested[fileIndex];
-      const header = decodeFileHeaderSubmessage(payload, endpoint);
-      if (!Number.isSafeInteger(header.seq) || header.seq <= 0) {
-        throw makeInvalidResponseError(`Invalid file seq ${header.seq} in ${endpoint}.`, 502, endpoint);
-      }
-      if (selector && "path" in selector && selector.seq !== undefined && header.seq !== selector.seq) {
-        throw makeInvalidResponseError(
-          `File seq mismatch for ${selector.path}: expected ${selector.seq}, got ${header.seq}.`,
-          502,
-          endpoint,
-        );
-      }
-      if (!Number.isSafeInteger(header.size) || header.size < 0) {
-        throw makeInvalidResponseError(`Invalid file size ${header.size} in ${endpoint}.`, 502, endpoint);
-      }
-      if (header.size > maxTotalBytes - totalDeclaredBytes) {
-        throw makeInvalidResponseError(`Download stream exceeded maxTotalBytes (${maxTotalBytes}).`, 502, endpoint);
-      }
-      totalDeclaredBytes += header.size;
-      active = { fileIndex, seq: header.seq, size: header.size, chunks: [], receivedBytes: 0 };
-    } else if (kind === "chunk") {
-      if (!active) {
-        throw makeInvalidResponseError(`Received chunk without active file header in ${endpoint}.`, 502, endpoint);
-      }
-      if (fileIndex !== active.fileIndex) {
-        throw makeInvalidResponseError(
-          `Chunk file_index ${fileIndex} did not match active file ${active.fileIndex} in ${endpoint}.`,
-          502,
-          endpoint,
-        );
-      }
-      const chunk = decodeChunkSubmessage(payload, endpoint);
-      if (chunk.content.byteLength === 0 || chunk.content.byteLength > VFS_UPLOAD_CHUNK_BYTES) {
-        throw makeInvalidResponseError(
-          `Invalid chunk length ${chunk.content.byteLength} (expected 1..${VFS_UPLOAD_CHUNK_BYTES}) in ${endpoint}.`,
-          502,
-          endpoint,
-        );
-      }
-      if (chunk.offset !== active.receivedBytes) {
-        throw makeInvalidResponseError(
-          `Non-contiguous chunk offset ${chunk.offset} (expected ${active.receivedBytes}) in ${endpoint}.`,
-          502,
-          endpoint,
-        );
-      }
-      if (chunk.content.byteLength > active.size - active.receivedBytes) {
-        throw makeInvalidResponseError(`Chunk overflows declared file size ${active.size} in ${endpoint}.`, 502, endpoint);
-      }
-      active.chunks.push(chunk.content);
-      active.receivedBytes += chunk.content.byteLength;
-    } else if (kind === "file_complete") {
-      if (!active) {
-        throw makeInvalidResponseError(`Received file_complete without active file header in ${endpoint}.`, 502, endpoint);
-      }
-      if (fileIndex !== active.fileIndex) {
-        throw makeInvalidResponseError(
-          `file_complete file_index ${fileIndex} did not match active file ${active.fileIndex} in ${endpoint}.`,
-          502,
-          endpoint,
-        );
-      }
-      if (active.receivedBytes !== active.size) {
-        throw makeInvalidResponseError(
-          `Incomplete file bytes: received ${active.receivedBytes}, declared ${active.size} in ${endpoint}.`,
-          502,
-          endpoint,
-        );
-      }
-      const expectedSha256 = decodeFileCompleteSubmessage(payload, endpoint);
-      if (expectedSha256.byteLength !== 32) {
-        throw makeInvalidResponseError(`Invalid file_complete sha256 length (${expectedSha256.byteLength}) in ${endpoint}.`, 502, endpoint);
-      }
-      const assembled = new Uint8Array(active.size);
-      let writeOffset = 0;
-      for (const chunk of active.chunks) {
-        assembled.set(chunk, writeOffset);
-        writeOffset += chunk.byteLength;
-      }
-      const actualDigest = createHash("sha256").update(assembled).digest();
-      if (!timingSafeEqual(actualDigest, expectedSha256)) {
-        throw makeInvalidResponseError(`SHA-256 verification failed for downloaded file index ${active.fileIndex}.`, 502, endpoint);
-      }
-      const selector = requested[active.fileIndex];
-      results.push({
-        fileIndex: active.fileIndex,
-        ...(selector && "path" in selector
-          ? { path: selector.path }
-          : selector
-            ? { fileId: selector.fileId }
-            : {}),
-        seq: active.seq,
-        size: active.size,
-        sha256Hex: actualDigest.toString("hex"),
-        content: assembled,
-      });
-      active = undefined;
-      expectedFileIndex += 1;
-    } else {
-      if (active) {
-        throw makeInvalidResponseError(`Received batch_complete before active file_complete in ${endpoint}.`, 502, endpoint);
-      }
-      const fileCount = decodeBatchCompleteSubmessage(payload, endpoint);
-      if (fileCount !== requested.length || expectedFileIndex !== requested.length) {
-        throw makeInvalidResponseError(
-          `batch_complete file_count mismatch: got ${fileCount} (received ${expectedFileIndex}, expected ${requested.length}).`,
-          502,
-          endpoint,
-        );
-      }
-      batchComplete = true;
-    }
-  }
-
-  if (active) {
-    throw makeInvalidResponseError(`Download stream truncated before file_complete in ${endpoint}.`, 502, endpoint);
-  }
-  if (!batchComplete) {
-    throw makeInvalidResponseError(`Download stream truncated before batch_complete in ${endpoint}.`, 502, endpoint);
-  }
-  return results;
-}
-
-// 11. POST /cloud-agents/vfs/download-files
-export async function downloadVfsFiles(
-  transport: CosmosTransport,
-  params: {
-    filesystemId?: string;
-    spaceId?: string;
-    files: readonly CosmosVfsDownloadSelector[];
-    maxBytes?: number;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-  },
-): Promise<CosmosVfsDownloadedFile[]> {
-  const endpoint = `${VFS_BASE}/download-files`;
-  const postRaw = requirePostRaw(transport, endpoint);
-  if (!Array.isArray(params.files) || params.files.length < 1 || params.files.length > MAX_DOWNLOAD_SELECTORS) {
-    throw makeInputError(`files must contain between 1 and ${MAX_DOWNLOAD_SELECTORS} selectors.`, endpoint);
-  }
-  const maxBytes = params.maxBytes ?? MAX_VFS_BINARY_READ_BYTES;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
-    throw makeInputError("maxBytes must be a non-negative safe integer.", endpoint);
-  }
-
-  let hasFileId = false;
-  let hasPath = false;
-  const validatedSelectors: CosmosVfsDownloadSelector[] = [];
-  const wireFiles: JsonRecord[] = [];
-  for (const selector of params.files) {
-    if ("fileId" in selector) {
-      hasFileId = true;
-      const fileId = requireNonEmptyString(selector.fileId, "fileId", endpoint);
-      validatedSelectors.push({ fileId });
-      wireFiles.push({ file_id: fileId });
-    } else {
-      hasPath = true;
-      const validPath = validateVfsPath(selector.path, endpoint);
-      if (selector.seq !== undefined && (!Number.isSafeInteger(selector.seq) || selector.seq <= 0)) {
-        throw makeInputError(`Invalid seq for download selector ${validPath}: must be a positive safe integer.`, endpoint);
-      }
-      const timestamp = selector.timestamp !== undefined ? requireNonEmptyString(selector.timestamp, "timestamp", endpoint) : undefined;
-      validatedSelectors.push({
-        path: validPath,
-        ...(selector.seq !== undefined ? { seq: selector.seq } : {}),
-        ...(timestamp !== undefined ? { timestamp } : {}),
-      });
-      wireFiles.push({
-        path: validPath,
-        ...(selector.seq !== undefined ? { seq: selector.seq } : {}),
-        ...(timestamp !== undefined ? { timestamp } : {}),
-      });
-    }
-  }
-
-  if (hasFileId && hasPath) {
-    throw makeInputError("Cannot mix fileId and path selectors in a single download request.", endpoint);
-  }
-
-  let filesystemId = "";
-  let spaceId = "";
-  if (hasFileId) {
-    if (nonEmptyString(params.filesystemId) || nonEmptyString(params.spaceId)) {
-      throw makeInputError("Cannot specify filesystemId or spaceId with fileId selectors.", endpoint);
-    }
-  } else {
-    if (!params.filesystemId) {
-      throw makeInputError("filesystemId is required for path selectors.", endpoint);
-    }
-    const scope = validateVfsScope({ filesystemId: params.filesystemId, spaceId: params.spaceId }, endpoint);
-    filesystemId = scope.filesystemId;
-    spaceId = scope.spaceId;
-  }
-
-  const raw = await postRaw(
-    endpoint,
-    JSON.stringify({ filesystem_id: filesystemId, space_id: spaceId, files: wireFiles }),
-    {
-      contentType: "application/json",
-      accept: VFS_DOWNLOAD_MIME,
-      timeoutMs: params.timeoutMs ?? VFS_TRANSFER_TIMEOUT_MS,
-      maxRetries: MAX_READ_RETRIES,
-      maxResponseBytes: maxBytes + Math.ceil(maxBytes / 128) + 64 * 1024,
-      signal: params.signal,
-    },
-  );
-  const mediaType = raw.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (mediaType !== VFS_DOWNLOAD_MIME) {
-    throw makeInvalidResponseError(
-      `Unexpected content-type from ${endpoint} (expected ${VFS_DOWNLOAD_MIME}).`,
-      502,
-      endpoint,
-    );
-  }
-  return decodeVfsDownloadStream(raw.bytes, validatedSelectors, maxBytes);
-}
-
 // 12. POST /cloud-agents/vfs/upload-file
 export async function uploadVfsFile(
   transport: CosmosTransport,
@@ -1359,7 +833,6 @@ export async function uploadVfsFile(
   },
 ): Promise<CosmosVfsUploadResult> {
   const endpoint = `${VFS_BASE}/upload-file`;
-  const postRaw = requirePostRaw(transport, endpoint);
   const scope = validateVfsScope(params, endpoint);
   const validPath = validateVfsPath(params.path, endpoint);
   if (!Number.isSafeInteger(params.baseSeq) || (params.baseSeq !== -1 && params.baseSeq <= 0)) {
@@ -1405,7 +878,7 @@ export async function uploadVfsFile(
 
   let raw: CosmosRawResponse;
   try {
-    raw = await postRaw(endpoint, stream, {
+    raw = await transport.postRaw(endpoint, stream, {
       contentType: VFS_UPLOAD_MIME,
       duplex: "half",
       maxRetries: 0,
@@ -1600,6 +1073,7 @@ function isErrnoCode(err: unknown, code: string): boolean {
 
 function safeRealpathIfExists(p: string): string | undefined {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing os.homedir() before root/home target rejection
     return realpathSync(p);
   } catch (err) {
     if (isErrnoCode(err, "ENOENT")) return undefined;
@@ -1656,6 +1130,7 @@ export function validateKbTargetDir(
       throw makeInputError("KB sync requires a non-empty allowedRoot when restricted to root.", endpoint);
     }
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing caller-supplied allowedRoot before containment checks
       rootReal = realpathSync(options.allowedRoot);
     } catch {
       throw makeInputError("KB sync allowedRoot does not exist or cannot be resolved.", endpoint);
@@ -1671,6 +1146,7 @@ export function validateKbTargetDir(
   // Inspect target itself without following a symlink leaf.
   let targetStat: Stats | undefined;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspecting resolved KB targetDir without following symlink leaf
     targetStat = lstatSync(resolved);
   } catch (err) {
     if (!isErrnoCode(err, "ENOENT")) throw err;
@@ -1685,10 +1161,12 @@ export function validateKbTargetDir(
   const parentDir = path.dirname(resolved);
   let parentReal: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspecting KB targetDir parent without following symlink leaf
     const parentStat = lstatSync(parentDir);
     if (!parentStat.isDirectory() && !parentStat.isSymbolicLink()) {
       throw makeInputError("KB targetDir parent must be an existing directory.", endpoint);
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing KB targetDir parent before allowedRoot/home checks
     parentReal = realpathSync(parentDir);
   } catch (err) {
     if (err instanceof CosmosApiError) throw err;
@@ -1709,15 +1187,18 @@ export function validateKbTargetDir(
   }
 
   if (targetStat) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- listing validated non-symlink effectiveTarget directory
     const entries = readdirSync(effectiveTarget);
     if (entries.length > 0) {
       const statePath = path.join(effectiveTarget, KB_STATE_FILE);
       let stateRaw: string;
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspecting .kb-state inside effectiveTarget without following symlinks
         const stateStat = lstatSync(statePath);
         if (stateStat.isSymbolicLink() || !stateStat.isFile()) {
           throw makeInputError(`Non-empty KB targetDir must contain a regular ${KB_STATE_FILE} marker.`, endpoint);
         }
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- reading verified regular non-symlink .kb-state inside effectiveTarget
         stateRaw = readFileSync(statePath, "utf8");
       } catch (err) {
         if (err instanceof CosmosApiError) throw err;
@@ -1742,6 +1223,7 @@ export function listLocalKbRemovals(targetDir: string, snapshot: CosmosKbSnapsho
   const resolved = path.resolve(targetDir);
   let rootStat: Stats;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspecting resolved KB targetDir without following symlink leaf
     rootStat = lstatSync(resolved);
   } catch (err) {
     if (isErrnoCode(err, "ENOENT")) return [];
@@ -1759,9 +1241,11 @@ export function listLocalKbRemovals(targetDir: string, snapshot: CosmosKbSnapsho
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current) continue;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- walking real non-symlink directories under validated resolved root
     const entries = readdirSync(current);
     for (const name of entries) {
       const fullPath = path.join(current, name);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspecting entry under validated root without following symlinks
       const entryStat = lstatSync(fullPath);
       if (!entryStat.isSymbolicLink() && entryStat.isDirectory()) {
         stack.push(fullPath);
@@ -1778,6 +1262,7 @@ export function listLocalKbRemovals(targetDir: string, snapshot: CosmosKbSnapsho
 
 function writeFileNoFollow(filePath: string, data: Uint8Array): void {
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- opened with O_CREAT | O_EXCL | O_NOFOLLOW inside verified stagingReal directory
   const fd = openSync(filePath, flags, 0o600);
   try {
     let offset = 0;
@@ -1840,6 +1325,7 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
 
   let targetExists = false;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- checking existence of validated non-symlink resolvedTarget
     lstatSync(resolvedTarget);
     targetExists = true;
   } catch (err) {
@@ -1849,16 +1335,20 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
   const parentDir = path.dirname(resolvedTarget);
   const stagingDir = path.join(parentDir, `.kb-stage-${randomUUID()}`);
   const backupDir = path.join(parentDir, `.kb-backup-${randomUUID()}`);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- creating unique sibling .kb-stage-<uuid> under validated parentDir
   mkdirSync(stagingDir, { mode: 0o700 });
 
   let filesWritten = 0;
-  let localFilesRemoved = 0;
+  let localFilesRemoved: number;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing newly created sibling staging directory
     const stagingReal = realpathSync(stagingDir);
     for (const entry of nonDeleted) {
       const destPath = path.join(stagingReal, ...entry.path.split("/"));
       const destParent = path.dirname(destPath);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- creating validated relative subpath inside stagingReal
       mkdirSync(destParent, { recursive: true, mode: 0o700 });
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing staging parent before isStrictlyInside(stagingReal) check
       const destParentReal = realpathSync(destParent);
       if (destParentReal !== stagingReal && !isStrictlyInside(destParentReal, stagingReal)) {
         throw makeInputError(`KB staging path escaped staging directory for "${sanitizeErrorSnippet(entry.path) || "(hidden)"}".`, endpoint);
@@ -1887,11 +1377,14 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
     localFilesRemoved = currentRemovals.length;
 
     if (targetExists) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- moving validated targetDir to unique sibling backup dir for atomic swap
       renameSync(resolvedTarget, backupDir);
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- promoting verified stagingDir into validated targetDir
         renameSync(stagingDir, resolvedTarget);
       } catch (swapErr) {
         try {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- rolling back validated backupDir after failed swap
           renameSync(backupDir, resolvedTarget);
         } catch {
           throw new Error(
@@ -1907,6 +1400,7 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
         // Best-effort cleanup after committed swap.
       }
     } else {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- promoting verified stagingDir into new validated targetDir
       renameSync(stagingDir, resolvedTarget);
     }
   } catch (err) {

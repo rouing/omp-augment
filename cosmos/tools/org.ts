@@ -1,7 +1,23 @@
 // Acyclic Cosmos tool registrations: organization spaces, projects, and groups.
 // Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
 
-import { CosmosApiError, REDACTED_VALUE, isExplicitRejectionError } from "../client-core.ts";
+import { CosmosApiError, REDACTED_VALUE, isExplicitRejectionError, type CosmosTransport } from "../client-core.ts";
+import {
+  addGroupMembers,
+  addProjectAgent,
+  createGroup,
+  createProject,
+  createSpace,
+  getProject,
+  listGroupMembers,
+  listGroups,
+  listProjects,
+  listSpaces,
+  removeGroupMembers,
+  removeProjectAgent,
+  updateGroup,
+  updateSpace,
+} from "../client/org.ts";
 import {
   APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_GROUP_LABEL,
@@ -271,12 +287,11 @@ function summarizeGroupMember(member: CosmosGroupMember, remainingChars: number)
 }
 
 async function bestEffortListGroups(
-  listGroups: ((signal?: AbortSignal) => Promise<{ groups: CosmosGroup[]; truncated?: boolean }>) | undefined,
+  transport: CosmosTransport,
   signal: AbortSignal | undefined,
 ): Promise<{ groups: CosmosGroup[]; truncated?: boolean } | undefined> {
-  if (!listGroups) return undefined;
   try {
-    return await listGroups(signal);
+    return await listGroups(transport, signal);
   } catch {
     if (signal?.aborted) {
       throw new Error("Operation aborted while loading current groups.");
@@ -318,20 +333,14 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       assertAllowedKeys(params, LIST_PROJECTS_KEYS, "cosmos_list_projects");
       const projectId = validateOptionalOrgId(params.projectId, "projectId");
       if (projectId !== undefined) {
-        if (!client.getProject) {
-          throw new Error("Cosmos client does not support getProject.");
-        }
-        const project = await client.getProject(projectId, signal);
+        const project = await getProject(transport, projectId, signal);
         return buildProjectDetailPayload(project);
       }
-      if (!client.listProjects) {
-        throw new Error("Cosmos client does not support listProjects.");
-      }
-      const res = await client.listProjects(signal);
+      const res = await listProjects(transport, signal);
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
@@ -355,14 +364,11 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       assertAllowedKeys(params, LIST_GROUPS_KEYS, "cosmos_list_groups");
       const groupId = validateOptionalOrgId(params.groupId, "groupId");
       if (groupId !== undefined) {
-        if (!client.listGroupMembers) {
-          throw new Error("Cosmos client does not support listGroupMembers.");
-        }
-        const res = await client.listGroupMembers(groupId, signal);
+        const res = await listGroupMembers(transport, groupId, signal);
         return budgetedListPayload(
           {
             untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
@@ -374,10 +380,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
           (member, remaining) => summarizeGroupMember(member, remaining),
         );
       }
-      if (!client.listGroups) {
-        throw new Error("Cosmos client does not support listGroups.");
-      }
-      const res = await client.listGroups(signal);
+      const res = await listGroups(transport, signal);
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
@@ -435,15 +438,11 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const action = typeof params.action === "string" ? params.action : "";
       switch (action) {
         case "create_space": {
           assertAllowedKeys(params, CREATE_SPACE_KEYS, "create_space");
-          if (!client.createSpace) {
-            throw new Error("Cosmos client does not support createSpace.");
-          }
-          const createSpace = client.createSpace.bind(client);
           const displayName = validateOrgName(params.displayName, "displayName");
           return {
             prompt: buildActionApprovalPrompt("Create Cosmos Space", [
@@ -452,7 +451,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const space = await createSpace({ displayName, signal: pollSignal });
+                const space = await createSpace(transport, { displayName, signal: pollSignal });
                 return makeJsonResult(buildSpaceItemPayload(space));
               } catch (err) {
                 return makeErrorResult(
@@ -465,15 +464,11 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
 
         case "update_space": {
           assertAllowedKeys(params, UPDATE_SPACE_KEYS, "update_space");
-          if (!client.updateSpace) {
-            throw new Error("Cosmos client does not support updateSpace.");
-          }
-          const updateSpace = client.updateSpace.bind(client);
           const spaceId = validateOrgId(params.spaceId, "spaceId");
           const displayName = validateOrgName(params.displayName, "displayName");
           let listRes: CosmosListSpacesResult | undefined;
           try {
-            listRes = await client.listSpaces(signal);
+            listRes = await listSpaces(transport, signal);
           } catch (err) {
             if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
               throw err;
@@ -505,7 +500,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
             prompt: buildActionApprovalPrompt("Update Cosmos Space", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const space = await updateSpace({ spaceId, displayName, signal: pollSignal });
+                const space = await updateSpace(transport, { spaceId, displayName, signal: pollSignal });
                 return makeJsonResult(buildSpaceItemPayload(space));
               } catch (err) {
                 return makeErrorResult(
@@ -518,10 +513,6 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
 
         case "create_project": {
           assertAllowedKeys(params, CREATE_PROJECT_KEYS, "create_project");
-          if (!client.createProject) {
-            throw new Error("Cosmos client does not support createProject.");
-          }
-          const createProject = client.createProject.bind(client);
           const name = validateOrgName(params.name, "name");
           const description = validateOptionalOrgDescription(params.description);
           return {
@@ -532,7 +523,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const project = await createProject({
+                const project = await createProject(transport, {
                   name,
                   ...(description !== undefined ? { description } : {}),
                   signal: pollSignal,
@@ -550,17 +541,10 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
         case "add_project_agent":
         case "remove_project_agent": {
           assertAllowedKeys(params, PROJECT_AGENT_KEYS, action);
-          const mutate = action === "add_project_agent"
-            ? client.addProjectAgent?.bind(client)
-            : client.removeProjectAgent?.bind(client);
-          if (!mutate) {
-            throw new Error(
-              `Cosmos client does not support ${action === "add_project_agent" ? "addProjectAgent" : "removeProjectAgent"}.`,
-            );
-          }
+          const mutate = action === "add_project_agent" ? addProjectAgent : removeProjectAgent;
           const projectId = validateOrgId(params.projectId, "projectId");
           const agentId = validateOrgId(params.agentId, "agentId");
-          const project = client.getProject ? await client.getProject(projectId, signal) : undefined;
+          const project = await getProject(transport, projectId, signal);
           const fields: ApprovalPromptField[] = [
             { label: "Action", value: action, exact: true },
             { label: "Project ID", value: projectId, exact: true },
@@ -576,7 +560,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const updated = await mutate({ projectId, agentId, signal: pollSignal });
+                const updated = await mutate(transport, { projectId, agentId, signal: pollSignal });
                 return makeJsonResult(buildProjectDetailPayload(updated));
               } catch (err) {
                 return makeErrorResult(
@@ -589,10 +573,6 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
 
         case "create_group": {
           assertAllowedKeys(params, CREATE_GROUP_KEYS, "create_group");
-          if (!client.createGroup) {
-            throw new Error("Cosmos client does not support createGroup.");
-          }
-          const createGroup = client.createGroup.bind(client);
           const name = validateOrgName(params.name, "name");
           const description = validateOptionalOrgDescription(params.description);
           return {
@@ -603,7 +583,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const group = await createGroup({
+                const group = await createGroup(transport, {
                   name,
                   ...(description !== undefined ? { description } : {}),
                   signal: pollSignal,
@@ -620,20 +600,13 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
 
         case "update_group": {
           assertAllowedKeys(params, UPDATE_GROUP_KEYS, "update_group");
-          if (!client.updateGroup) {
-            throw new Error("Cosmos client does not support updateGroup.");
-          }
-          const updateGroup = client.updateGroup.bind(client);
           const groupId = validateOrgId(params.groupId, "groupId");
           const name = params.name !== undefined ? validateOrgName(params.name, "name") : undefined;
           const description = validateOptionalOrgDescription(params.description);
           if (name === undefined && description === undefined) {
             throw new Error("Invalid update_group: provide at least one of name or description.");
           }
-          const listRes = await bestEffortListGroups(
-            client.listGroups?.bind(client),
-            signal,
-          );
+          const listRes = await bestEffortListGroups(transport, signal);
           const current = listRes?.groups.find((g) => g.groupId === groupId);
           if (listRes && !current && !listRes.truncated) {
             throw new Error(`Group not found: ${groupId}`);
@@ -669,7 +642,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
             prompt: buildActionApprovalPrompt("Update Cosmos Group", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const updated = await updateGroup({
+                const updated = await updateGroup(transport, {
                   groupId,
                   ...(name !== undefined ? { name } : {}),
                   ...(description !== undefined ? { description } : {}),
@@ -689,18 +662,8 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
         case "remove_group_members": {
           assertAllowedKeys(params, GROUP_MEMBERS_KEYS, action);
           const isAdd = action === "add_group_members";
-          const addMembers = client.addGroupMembers?.bind(client);
-          const removeMembers = client.removeGroupMembers?.bind(client);
-          if (isAdd ? !addMembers : !removeMembers) {
-            throw new Error(
-              `Cosmos client does not support ${isAdd ? "addGroupMembers" : "removeGroupMembers"}.`,
-            );
-          }
           const { groupId, members, serviceAccounts } = validateGroupMemberInput(params, action);
-          if (!client.listGroups) {
-            throw new Error("Cosmos client does not support listGroups.");
-          }
-          const listRes = await client.listGroups(signal);
+          const listRes = await listGroups(transport, signal);
           const group = listRes.groups.find((g) => g.groupId === groupId);
           if (!group) {
             if (!listRes.truncated) {
@@ -731,8 +694,8 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
                   ...(serviceAccounts.length > 0 ? { serviceAccounts } : {}),
                   signal: pollSignal,
                 };
-                if (isAdd && addMembers) {
-                  const res = await addMembers(mutationParams);
+                if (isAdd) {
+                  const res = await addGroupMembers(transport, mutationParams);
                   return makeJsonResult(
                     budgetedIdLists(
                       {
@@ -748,10 +711,7 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
                     ),
                   );
                 }
-                if (!removeMembers) {
-                  throw new Error("Cosmos client does not support removeGroupMembers.");
-                }
-                const res = await removeMembers(mutationParams);
+                const res = await removeGroupMembers(transport, mutationParams);
                 return makeJsonResult(
                   budgetedIdLists(
                     {

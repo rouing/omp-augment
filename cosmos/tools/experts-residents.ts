@@ -10,7 +10,16 @@ import {
   requirePositiveSafeInt,
   sanitizeForDisplay,
 } from "../client-core.ts";
-import { mergeResidentOverridesForDisplay } from "../client/residents.ts";
+import { createExpert, getExpert, patchExpert, restoreExpert } from "../client/experts.ts";
+import {
+  createResident,
+  getResident,
+  getResidentVersion,
+  listResidentVersions,
+  mergeResidentOverridesForDisplay,
+  restoreResident,
+  updateResident,
+} from "../client/residents.ts";
 import {
   APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_RESIDENT_VERSION_LABEL,
@@ -778,22 +787,19 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       const residentId = validateRequiredId(params.residentId, "residentId");
       const envelope = {
         untrustedContentLabel: UNTRUSTED_RESIDENT_VERSION_LABEL,
         residentId: neutralizeText(residentId),
       };
       if (params.resourceVersion !== undefined) {
-        if (!client.getResidentVersion) {
-          throw new Error("Cosmos client does not support getResidentVersion.");
-        }
         const resourceVersion = requireNonNegativeSafeInt(
           params.resourceVersion,
           "resourceVersion",
           "cosmos_list_resident_versions",
         );
-        const version = await client.getResidentVersion({ residentId, resourceVersion, signal });
+        const version = await getResidentVersion(transport, { residentId, resourceVersion, signal });
         const stub = {
           untrusted: true as const,
           untrustedContentLabel: UNTRUSTED_RESIDENT_VERSION_LABEL,
@@ -807,9 +813,6 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           ),
         );
       }
-      if (!client.listResidentVersions) {
-        throw new Error("Cosmos client does not support listResidentVersions.");
-      }
       let limit: number | undefined;
       if (params.limit !== undefined) {
         if (
@@ -822,7 +825,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
         }
         limit = params.limit;
       }
-      const res = await client.listResidentVersions({ residentId, limit, signal });
+      const res = await listResidentVersions(transport, { residentId, limit, signal });
       return budgetedListPayload(envelope, "versions", res.versions, (version, remaining) =>
         renderWithinBudget(MAX_METADATA_FIELD_CHARS, remaining, (budget) =>
           summarizeResidentVersion(version, budget),
@@ -884,7 +887,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       assertNoForbiddenEnvSecrets(params);
       const action = params.action;
       if (action !== "create" && action !== "patch" && action !== "restore") {
@@ -893,10 +896,6 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
 
       if (action === "create") {
         assertAllowedKeys(params, EXPERT_CREATE_ALLOWED_KEYS, "params");
-        if (!client.createExpert) {
-          throw new Error("Cosmos client does not support createExpert.");
-        }
-        const createExpert = client.createExpert.bind(client);
         const scope = parseScope(params.scope, true);
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
@@ -974,7 +973,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           prompt: buildActionApprovalPrompt("Create Cosmos Expert", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const created = await createExpert({ ...payload, signal: pollSignal });
+              const created = await createExpert(transport, { ...payload, signal: pollSignal });
               return makeJsonResult(summarizeExpert(created));
             } catch (err) {
               return makeErrorResult(
@@ -987,10 +986,6 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
 
       if (action === "patch") {
         assertAllowedKeys(params, EXPERT_PATCH_ALLOWED_KEYS, "params");
-        if (!client.patchExpert) {
-          throw new Error("Cosmos client does not support patchExpert.");
-        }
-        const patchExpert = client.patchExpert.bind(client);
         const expertId = validateRequiredId(params.expertId, "expertId");
         const expectedResourceVersion = requireNonNegativeSafeInt(
           params.expectedResourceVersion,
@@ -1075,7 +1070,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           throw new Error("Invalid patch: specify at least one field to update.");
         }
 
-        const current = await client.getExpert(expertId, signal);
+        const current = await getExpert(transport, expertId, signal);
         if (current.resourceVersion !== undefined && current.resourceVersion !== expectedResourceVersion) {
           throw new Error(
             `Expert ${expertId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion}).`,
@@ -1113,7 +1108,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           prompt: buildActionApprovalPrompt("Patch Cosmos Expert", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const updated = await patchExpert({ ...patch, signal: pollSignal });
+              const updated = await patchExpert(transport, { ...patch, signal: pollSignal });
               return makeJsonResult(summarizeExpert(updated));
             } catch (err) {
               return makeErrorResult(
@@ -1126,12 +1121,8 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
 
       // action === "restore"
       assertAllowedKeys(params, EXPERT_RESTORE_ALLOWED_KEYS, "params");
-      if (!client.restoreExpert) {
-        throw new Error("Cosmos client does not support restoreExpert.");
-      }
-      const restoreExpert = client.restoreExpert.bind(client);
       const expertId = validateRequiredId(params.expertId, "expertId");
-      const { expert, active } = await findDeletedExpert(client, expertId, signal);
+      const { expert, active } = await findDeletedExpert(transport, expertId, signal);
       if (active === true) {
         throw new Error(`Expert ${expertId} is already active and not deleted.`);
       }
@@ -1151,7 +1142,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
         prompt: buildActionApprovalPrompt("Restore Cosmos Expert", fields),
         commit: async (_freshSettings, pollSignal) => {
           try {
-            const restored = await restoreExpert(expertId, pollSignal);
+            const restored = await restoreExpert(transport, expertId, pollSignal);
             return makeJsonResult(summarizeExpert(restored));
           } catch (err) {
             return makeErrorResult(
@@ -1205,7 +1196,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       assertNoForbiddenEnvSecrets(params);
       const action = params.action;
       if (action !== "create" && action !== "update" && action !== "restore") {
@@ -1214,10 +1205,6 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
 
       if (action === "create") {
         assertAllowedKeys(params, RESIDENT_CREATE_ALLOWED_KEYS, "params");
-        if (!client.createResident) {
-          throw new Error("Cosmos client does not support createResident.");
-        }
-        const createResident = client.createResident.bind(client);
         const scope = parseScope(params.scope, true);
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
@@ -1263,7 +1250,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           prompt: buildActionApprovalPrompt("Create Cosmos Resident", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const created = await createResident({ ...payload, signal: pollSignal });
+              const created = await createResident(transport, { ...payload, signal: pollSignal });
               return makeJsonResult(summarizeResident(created));
             } catch (err) {
               return makeErrorResult(
@@ -1276,10 +1263,6 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
 
       if (action === "update") {
         assertAllowedKeys(params, RESIDENT_UPDATE_ALLOWED_KEYS, "params");
-        if (!client.updateResident) {
-          throw new Error("Cosmos client does not support updateResident.");
-        }
-        const updateResident = client.updateResident.bind(client);
         const residentId = validateRequiredId(params.residentId, "residentId");
         const expectedResourceVersion = requireNonNegativeSafeInt(
           params.expectedResourceVersion,
@@ -1357,7 +1340,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           throw new Error("Invalid update: specify at least one field to update.");
         }
 
-        const current = await client.getResident(residentId, signal);
+        const current = await getResident(transport, residentId, signal);
         if (current.resourceVersion !== undefined && current.resourceVersion !== expectedResourceVersion) {
           throw new Error(
             `Resident ${residentId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion}).`,
@@ -1392,7 +1375,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           prompt: buildActionApprovalPrompt("Update Cosmos Resident", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const updated = await updateResident({ ...update, signal: pollSignal });
+              const updated = await updateResident(transport, { ...update, signal: pollSignal });
               return makeJsonResult(summarizeResident(updated));
             } catch (err) {
               return makeErrorResult(
@@ -1405,12 +1388,8 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
 
       // action === "restore"
       assertAllowedKeys(params, RESIDENT_RESTORE_ALLOWED_KEYS, "params");
-      if (!client.restoreResident) {
-        throw new Error("Cosmos client does not support restoreResident.");
-      }
-      const restoreResident = client.restoreResident.bind(client);
       const residentId = validateRequiredId(params.residentId, "residentId");
-      const { resident, active } = await findDeletedResident(client, residentId, signal);
+      const { resident, active } = await findDeletedResident(transport, residentId, signal);
       if (active === true) {
         throw new Error(`Resident ${residentId} is already active and not deleted.`);
       }
@@ -1434,7 +1413,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
         prompt: buildActionApprovalPrompt("Restore Cosmos Resident", fields),
         commit: async (_freshSettings, pollSignal) => {
           try {
-            const restored = await restoreResident(residentId, pollSignal);
+            const restored = await restoreResident(transport, residentId, pollSignal);
             return makeJsonResult(summarizeResident(restored));
           } catch (err) {
             return makeErrorResult(

@@ -1,4 +1,17 @@
 import { randomUUID } from "node:crypto";
+import type { CosmosTransport } from "../client-core.ts";
+import {
+  batchGetMessageCounts,
+  createAgentFromExpert,
+  getAgent,
+  getMessages,
+  listAgents,
+  listWorkerSessions,
+  sendMessage,
+} from "../client/agents.ts";
+import { getExpert, listExperts, listExpertsWithUsage } from "../client/experts.ts";
+import { listSpaces } from "../client/org.ts";
+import { getResident, listResidentSessions, listResidents, startResident, stopResident } from "../client/residents.ts";
 import {
   MAX_TRANSCRIPT_TOTAL_CHARS,
   UNTRUSTED_EXPERT_LABEL,
@@ -66,8 +79,7 @@ import {
   validateRequiredId,
   validateRequiredMessage,
   validateRoutingTarget,
-  type CosmosClientLike,
-  type CosmosDefaultClientFactory,
+  type CosmosDefaultTransportFactory,
   type CosmosToolResult,
   type CosmosToolUpdatePayload,
   type CosmosToolsApiLike,
@@ -112,7 +124,7 @@ export function createCosmosToolCallGuard(
 }
 
 interface FinishTurnOptions {
-  client: CosmosClientLike;
+  transport: CosmosTransport;
   agentId: string;
   initialStatus: CosmosAgentStatus;
   previousMessageIds: Set<string>;
@@ -146,7 +158,7 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
   setCosmosWorkingMessage(pollCtx, `Cosmos: polling ${displayAgentId}…`);
   try {
     const pollResult = await pollAgentUntilSettled({
-      client: opts.client,
+      transport: opts.transport,
       agentId: opts.agentId,
       previousMessageIds: opts.previousMessageIds,
       pollIntervalMs: opts.settings.pollIntervalSeconds * 1000,
@@ -200,10 +212,10 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
 export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime,
-  defaultClientFactory: CosmosDefaultClientFactory,
+  defaultTransportFactory: CosmosDefaultTransportFactory,
 ): void {
   const { Type } = pi.typebox;
-  const { loadSettings, getClient } = resolveRuntimeHelpers(runtime, defaultClientFactory);
+  const { loadSettings, getTransport } = resolveRuntimeHelpers(runtime, defaultTransportFactory);
 
   const finishCreatedSession = async (
     input: FinishCreatedSessionInput,
@@ -257,7 +269,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
     }
 
     return finishTurn({
-      client: input.client,
+      transport: input.transport,
       agentId: input.agentId,
       initialStatus: input.initialStatus ?? "STARTING",
       previousMessageIds: new Set<string>(),
@@ -319,7 +331,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       signal: AbortSignal | undefined,
       ctx: CosmosExtensionContextLike,
       settings: CosmosSettings,
-      client: CosmosClientLike,
+      transport: CosmosTransport,
     ) => Promise<unknown>,
   ): void => {
     pi.registerTool({
@@ -336,8 +348,8 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
           const settings = loadSettings(ctx);
           const block = checkCosmosToolCall(name, ctx, settings);
           if (block) return makeErrorResult(block.reason);
-          const client = await getClient(ctx, settings);
-          const result = await handler(asParamsRecord(rawParams), signal, ctx, settings, client);
+          const transport = await getTransport(ctx, settings);
+          const result = await handler(asParamsRecord(rawParams), signal, ctx, settings, transport);
           return makeJsonResult(result);
         } catch (err) {
           return makeErrorResult(formatErrorMessage(err));
@@ -357,7 +369,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined,
       ctx: CosmosExtensionContextLike,
       settings: CosmosSettings,
-      client: CosmosClientLike,
+      transport: CosmosTransport,
     ) => Promise<CosmosMutatingPreflightResult>,
   ): void => {
     pi.registerTool({
@@ -377,8 +389,8 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
           const initialBlock = checkCosmosToolCall(name, ctx, settings);
           if (initialBlock) return makeErrorResult(initialBlock.reason);
           if (signal?.aborted || lifecycleSignal?.aborted) return makeErrorResult(`${name} cancelled (signal aborted).`);
-          const client = await getClient(ctx, settings);
-          prepared = await preflight(asParamsRecord(rawParams), signal, onUpdate, ctx, settings, client);
+          const transport = await getTransport(ctx, settings);
+          prepared = await preflight(asParamsRecord(rawParams), signal, onUpdate, ctx, settings, transport);
         } catch (err) {
           return makeErrorResult(formatErrorMessage(err));
         }
@@ -405,8 +417,8 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
     "Cosmos: List Spaces",
     "List available Augment Cosmos Spaces in the main session.",
     Type.Object({}, { additionalProperties: false }),
-    async (_params, signal, _ctx, _settings, client) => {
-      const res = await client.listSpaces(signal);
+    async (_params, signal, _ctx, _settings, transport) => {
+      const res = await listSpaces(transport, signal);
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
@@ -433,7 +445,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const query = (readOptionalString(params, "query") ?? "").trim().toLowerCase();
       const includeUsage = readOptionalBoolean(params, "includeUsage") === true;
@@ -446,7 +458,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
         throw new Error("Invalid arguments: includeUsage cannot be combined with pageToken.");
       }
       if (includeUsage) {
-        const usage = await client.listExpertsWithUsage({ spaceId, signal });
+        const usage = await listExpertsWithUsage(transport, { spaceId, signal });
         const usageItems = [
           ...usage.recentlyUsed.map((entry) => ({ entry, usageSection: "recentlyUsed" as const })),
           ...usage.popular.map((entry) => ({ entry, usageSection: "popular" as const })),
@@ -464,7 +476,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
             }),
         );
       }
-      const res = await client.listExperts({ spaceId, includeDeleted, pageToken, signal });
+      const res = await listExperts(transport, { spaceId, includeDeleted, pageToken, signal });
       const filtered = res.experts.filter((expert) => matchesExpertQuery(expert, query));
       return budgetedListPayload(
         {
@@ -489,10 +501,10 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const expertId = validateRequiredId(params.expertId, "expertId");
       const includePrompt = readOptionalBoolean(params, "includePrompt") === true;
-      const expert = await client.getExpert(expertId, signal);
+      const expert = await getExpert(transport, expertId, signal);
       const stub = {
         untrusted: true as const,
         untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
@@ -526,7 +538,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const expertId = validateOptionalId(params.expertId, "expertId");
       const parentAgentId = validateOptionalId(params.parentAgentId, "parentAgentId");
@@ -536,7 +548,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       const limit = clampInteger(params.limit, settings.defaultListLimit, 1, MAX_LIST_LIMIT, "limit");
       const pageToken = readOptionalString(params, "pageToken");
       const includeMessageCounts = readOptionalBoolean(params, "includeMessageCounts") === true;
-      const res = await client.listAgents({
+      const res = await listAgents(transport, {
         spaceId,
         expertId,
         parentAgentId,
@@ -548,7 +560,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
         signal,
       });
       const counts = includeMessageCounts && res.agents.length > 0
-        ? await client.batchGetMessageCounts(res.agents.map((agent) => agent.agentId), signal)
+        ? await batchGetMessageCounts(transport, res.agents.map((agent) => agent.agentId), signal)
         : {};
       return budgetedListPayload(
         {
@@ -576,17 +588,16 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
       const messageLimit = clampInteger(params.messageLimit, settings.defaultListLimit, 1, MAX_LIST_LIMIT, "messageLimit");
       const includeThinking = readOptionalBoolean(params, "includeThinking") === true;
       const includeToolBlocks = readOptionalBoolean(params, "includeToolBlocks") !== false;
       const includeWorkers = readOptionalBoolean(params, "includeWorkers") === true;
-      const listWorkerSessions = includeWorkers ? client.listWorkerSessions?.bind(client) : undefined;
       const [agent, msgResult, workersResult] = await Promise.all([
-        client.getAgent(agentId, signal),
-        client.getMessages({ agentId, limit: messageLimit, signal }),
-        listWorkerSessions ? listWorkerSessions(agentId, { signal }) : Promise.resolve(undefined),
+        getAgent(transport, agentId, signal),
+        getMessages(transport, { agentId, limit: messageLimit, signal }),
+        includeWorkers ? listWorkerSessions(transport, agentId, { signal }) : Promise.resolve(undefined),
       ]);
       const sessionSummary = summarizeSession(agent);
       const workerSummaries = workersResult?.workers.map((worker) => summarizeSession(worker));
@@ -643,7 +654,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const rawScope = params.scope;
       if (rawScope !== undefined && rawScope !== "TENANT" && rawScope !== "USER") {
@@ -653,12 +664,12 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       const residentId = validateOptionalId(params.residentId, "residentId");
       const includeSessions = readOptionalBoolean(params, "includeSessions") === true;
       const listRes = residentId
-        ? { residents: [await client.getResident(residentId, signal)], unavailable: undefined }
-        : await client.listResidents({ spaceId, scope: rawScope, includeDeleted, signal });
+        ? { residents: [await getResident(transport, residentId, signal)], unavailable: undefined }
+        : await listResidents(transport, { spaceId, scope: rawScope, includeDeleted, signal });
       const extraByResidentId = new Map<string, SummarizeResidentExtra>();
       if (includeSessions) {
         for (const resident of listRes.residents) {
-          const sessionsRes = await client.listResidentSessions(resident.residentId, signal);
+          const sessionsRes = await listResidentSessions(transport, resident.residentId, signal);
           extraByResidentId.set(
             resident.residentId,
             sessionsRes.unavailable ? { sessionsUnavailable: true } : { sessions: sessionsRes.sessions },
@@ -697,7 +708,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, onUpdate, ctx, settings, client) => {
+    async (params, signal, onUpdate, ctx, settings, transport) => {
       const expertId = validateRequiredId(params.expertId, "expertId");
       const message = validateRequiredMessage(params.message);
       const agentName = validateAgentName(params.agentName);
@@ -716,7 +727,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       if (asSubagentOpt && (attachOpt || waitOpt === true)) {
         throw new Error("Invalid arguments: asSubagent cannot be combined with attach: true or explicit wait: true.");
       }
-      const expert = await client.getExpert(expertId, signal);
+      const expert = await getExpert(transport, expertId, signal);
       const effectiveSpaceId = expert.spaceSummary?.spaceId || resolvedSpaceId;
       const prompt = formatApprovalPrompt({
         action: "run_expert",
@@ -732,7 +743,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
           const idempotencyKey = randomUUID();
           let created: { agentId: string; agentName: string };
           try {
-            created = await client.createAgentFromExpert({
+            created = await createAgentFromExpert(transport, {
               expertId,
               agentName,
               initialMessage: message,
@@ -778,7 +789,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
               mode: "launch",
               agent,
               expertName: expert.config?.name,
-              client,
+              transport,
               settings: freshSettings,
               hasInitialMessage: true,
               getOwnerContext: runtime.getOwnerContext ?? (() => ctx as CosmosStartAgentContextLike),
@@ -810,7 +821,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
             }
             const fallbackResult = await finishCreatedSession(
               {
-                client,
+                transport,
                 agentId: created.agentId,
                 agentName: resolvedAgentName,
                 initialStatus: agent.status,
@@ -838,7 +849,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
 
           return finishCreatedSession(
             {
-              client,
+              transport,
               agentId: created.agentId,
               agentName: resolvedAgentName,
               expertId: expert.expertId,
@@ -872,7 +883,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
       },
       { additionalProperties: false },
     ),
-    async (params, signal, onUpdate, ctx, settings, client) => {
+    async (params, signal, onUpdate, ctx, settings, transport) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
       const message = validateRequiredMessage(params.message);
       const waitOpt = readOptionalBoolean(params, "wait");
@@ -883,9 +894,9 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
         MAX_POLL_TIMEOUT_SECONDS,
         "pollTimeoutSeconds",
       );
-      const agent = await client.getAgent(agentId, signal);
+      const agent = await getAgent(transport, agentId, signal);
       const expert = agent.expertId && agent.expertId.trim().length > 0
-        ? await client.getExpert(agent.expertId, signal)
+        ? await getExpert(transport, agent.expertId, signal)
         : undefined;
       const prompt = formatApprovalPrompt({ action: "send_message", agent, expert, message });
       return {
@@ -895,7 +906,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
           let previousMessageIds = new Set<string>();
           if (shouldWait) {
             try {
-              const baseline = await client.getMessages({ agentId, limit: freshSettings.defaultListLimit, signal });
+              const baseline = await getMessages(transport, { agentId, limit: freshSettings.defaultListLimit, signal });
               previousMessageIds = new Set(baseline.messages.map((msg) => msg.id));
             } catch (err) {
               return makeErrorResult(`Failed to snapshot session baseline before sending message: ${formatErrorMessage(err)}`);
@@ -903,7 +914,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
           }
 
           try {
-            await client.sendMessage({ agentId, message, signal });
+            await sendMessage(transport, { agentId, message, signal });
           } catch (err) {
             return makeErrorResult(
               `Cosmos send-message did not return a confirmed response (the message may already have been delivered; check cosmos_get_session before retrying). Details: ${formatErrorMessage(err)}`,
@@ -911,7 +922,7 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
           }
 
           return finishTurn({
-            client,
+            transport,
             agentId,
             initialStatus: agent.status,
             previousMessageIds,
@@ -934,15 +945,15 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
     parameters: TObject,
     action: "start_resident" | "stop_resident",
   ): void => {
-    registerMutatingTool(name, label, description, parameters, async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    registerMutatingTool(name, label, description, parameters, async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const residentId = validateRequiredId(params.residentId, "residentId");
       const initialMessage = action === "start_resident" ? validateOptionalMessage(params.initialMessage) : undefined;
-      const resident = await client.getResident(residentId, signal);
+      const resident = await getResident(transport, residentId, signal);
       const expertId = resident.config?.expertId?.trim();
       if (!expertId) {
         throw new Error(`Blocked ${name}: Resident ${residentId} has no bound expertId for preflight inspection.`);
       }
-      const expert = await client.getExpert(expertId, signal);
+      const expert = await getExpert(transport, expertId, signal);
       const prompt = formatApprovalPrompt({
         action,
         resident,
@@ -954,13 +965,13 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
         commit: async () => {
           try {
             if (action === "start_resident") {
-              const started = await client.startResident({ residentId, initialMessage, signal });
+              const started = await startResident(transport, { residentId, initialMessage, signal });
               return makeJsonResult({
                 resident: summarizeResident(started.resident),
                 ...(started.agent ? { agent: summarizeSession(started.agent) } : {}),
               });
             }
-            const stopped = await client.stopResident(residentId, signal);
+            const stopped = await stopResident(transport, residentId, signal);
             return makeJsonResult({ resident: summarizeResident(stopped.resident) });
           } catch (err) {
             return makeErrorResult(

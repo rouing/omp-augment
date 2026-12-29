@@ -24,6 +24,7 @@ import {
   sanitizeCosmosErrorMessage,
   sanitizeForDisplay,
   scrubSecretStrings,
+  type CosmosTransport,
 } from "./client-core.ts";
 import {
   cleanOneLine,
@@ -42,7 +43,7 @@ import {
   type CosmosSettings,
 } from "./settings.ts";
 import type { CosmosStartAgentContextLike, CosmosSubagentTracker } from "./subagent.ts";
-import { formatErrorMessage, validateOptionalId, type CosmosClientLike } from "./tools-shared.ts";
+import { formatErrorMessage, validateOptionalId } from "./tools-shared.ts";
 import type {
   CosmosAgentStatus,
   CosmosAttachmentEntry,
@@ -158,7 +159,7 @@ export interface CosmosUiRuntime {
     settings: CosmosSettings;
     sources: Record<keyof CosmosSettings, CosmosSettingSource>;
   };
-  clientFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  transportFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   checkAuth?: (ctx: CosmosExtensionContextLike) => Promise<boolean>;
   getAttachment: () => CosmosAttachmentState | null;
   onAttachment: (entry: CosmosAttachmentEntry) => void;
@@ -633,7 +634,7 @@ export async function showDetailCard(
 
 export interface CosmosLinkInspectorDeps {
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getClient: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
 }
 
 export interface LinkInspectionCard {
@@ -646,7 +647,7 @@ export async function runLinkInspection(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
   noun: string,
-  load: (client: CosmosClientLike) => Promise<LinkInspectionCard | undefined>,
+  load: (transport: CosmosTransport) => Promise<LinkInspectionCard | undefined>,
 ): Promise<void> {
   if (!ctx.hasUI) {
     ctx.ui?.notify?.(`Inspecting ${noun} requires an interactive UI.`, "info");
@@ -655,9 +656,9 @@ export async function runLinkInspection(
   try {
     if (opSignal.aborted) return;
     const settings = deps.loadSettings(ctx);
-    const client = await deps.getClient(ctx, settings);
+    const transport = await deps.getTransport(ctx, settings);
     if (opSignal.aborted) return;
-    const card = await load(client);
+    const card = await load(transport);
     if (!card || opSignal.aborted) return;
     await showDetailCard(ctx, {
       title: neutralizeUntrustedMarkers(scrubSecretStrings(card.title)),

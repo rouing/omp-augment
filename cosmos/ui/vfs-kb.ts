@@ -8,12 +8,24 @@ import {
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
   sanitizeForDisplay,
+  type CosmosTransport,
 } from "../client-core.ts";
 import {
+  appendVfsComment,
   applyKbSnapshotToDir,
+  commitVfsChanges,
+  fetchKbSyncSnapshot,
+  fetchVfsChanges,
+  fetchVfsContent,
   formatVfsScopeLabel,
+  getKbManifest,
   listLocalKbRemovals,
+  listVfsComments,
+  listVfsFileVersions,
+  listVfsVersionedFiles,
+  readVfsFileVersion,
   resolveVfsTarget,
+  uploadVfsFile,
   validateKbTargetDir,
   validateVfsPath,
   validateVfsScope,
@@ -33,7 +45,6 @@ import {
   isInteractiveTuiMainSession,
   runGuardedTuiOnlyMutation,
 } from "../guards.ts";
-import type { CosmosClientLike } from "../tools-shared.ts";
 import {
   MAX_VFS_BINARY_READ_BYTES,
   VFS_COMMENT_KIND,
@@ -65,7 +76,7 @@ const KB_USAGE = "Usage: /cosmos kb [manifest | preview | sync]";
 export interface VfsKbFlowsDeps<TSettings extends { defaultSpaceId: string } = { defaultSpaceId: string }> {
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => TSettings;
-  getClient: (ctx: CosmosCommandContextLike, settings: TSettings) => Promise<CosmosClientLike>;
+  getTransport: (ctx: CosmosCommandContextLike, settings: TSettings) => Promise<CosmosTransport>;
 }
 
 async function collectAllPages<T>(
@@ -205,7 +216,7 @@ function commentKindLabel(kind: number): string {
 export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = { defaultSpaceId: string }>(
   deps: VfsKbFlowsDeps<TSettings>,
 ) {
-  const { runtime, loadSettings, getClient } = deps;
+  const { runtime, loadSettings, getTransport } = deps;
 
   const resolveScope = async (
     ctx: CosmosCommandContextLike,
@@ -272,20 +283,16 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const readFileFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     rawPath: string | undefined,
     signal: AbortSignal,
   ): Promise<void> => {
-    if (typeof client.fetchVfsContent !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support reading VFS files.", "error");
-      return;
-    }
     const pathInput = rawPath ?? await promptText(ctx, "Read VFS File", "path/to/file.md", signal);
     if (!pathInput || signal.aborted) return;
     const validPath = validateVfsPath(pathInput);
-    const result = await fetchAndFormatVfsFile(client, scope, validPath, signal, false);
-    if (result.status === "aborted" || result.status === "unsupported") return;
+    const result = await fetchAndFormatVfsFile(transport, scope, validPath, signal, false);
+    if (result.status === "aborted") return;
     if (result.status === "missing") {
       ctx.ui?.notify?.(`VFS file not found: ${cleanOneLine(validPath)}.`, "info");
       return;
@@ -308,24 +315,17 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const fileVersionsFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     rawPath: string | undefined,
     signal: AbortSignal,
   ): Promise<void> => {
-    if (typeof client.listVfsFileVersions !== "function" || typeof client.readVfsFileVersion !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support VFS file version history.", "error");
-      return;
-    }
     const pathInput = rawPath ?? await promptText(ctx, "VFS File Versions", "path/to/file.md", signal);
     if (!pathInput || signal.aborted) return;
     const validPath = validateVfsPath(pathInput);
     const { items: versions, truncated } = await collectAllPages(
       async (pageToken) => {
-        if (typeof client.listVfsFileVersions !== "function") {
-          return { items: [] };
-        }
-        const res = await client.listVfsFileVersions({
+        const res = await listVfsFileVersions(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           path: validPath,
@@ -355,7 +355,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
       { noun: "versions", signal },
     );
     if (!picked || signal.aborted) return;
-    const versionContent = await client.readVfsFileVersion({
+    const versionContent = await readVfsFileVersion(transport, {
       filesystemId: scope.filesystemId,
       spaceId: scope.spaceId,
       path: validPath,
@@ -385,7 +385,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const deleteFileFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     rawPath: string | undefined,
     knownBaseSeq: number | undefined,
@@ -393,10 +393,6 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
   ): Promise<void> => {
     if (!isInteractiveTuiMainSession(ctx)) {
       ctx.ui?.notify?.("Deleting a VFS file requires an interactive TUI main session.", "warning");
-      return;
-    }
-    if (typeof client.commitVfsChanges !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support committing VFS changes.", "error");
       return;
     }
     const pathInput = rawPath ?? await promptText(ctx, "Delete VFS File", "path/to/file.md", signal);
@@ -414,10 +410,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
         if (knownBaseSeq !== undefined && Number.isSafeInteger(knownBaseSeq) && knownBaseSeq > 0) {
           return { baseSeq: knownBaseSeq };
         }
-        if (typeof client.fetchVfsChanges !== "function") {
-          throw new Error("Cannot determine current VFS baseSeq because fetchVfsChanges is unavailable.");
-        }
-        const changes = await client.fetchVfsChanges({
+        const changes = await fetchVfsChanges(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           afterSeq: 0,
@@ -452,22 +445,19 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
           },
         );
       },
-      execute: async (prepared) => {
-        const res = await client.commitVfsChanges?.({
-          filesystemId: scope.filesystemId,
-          spaceId: scope.spaceId,
-          fileChanges: [{ path: validPath, deleted: true, baseSeq: prepared.baseSeq }],
-          modifiedBy: resolveModifiedBy(ctx),
-          signal,
-        });
-        return res;
-      },
+      execute: async (prepared) => commitVfsChanges(transport, {
+        filesystemId: scope.filesystemId,
+        spaceId: scope.spaceId,
+        fileChanges: [{ path: validPath, deleted: true, baseSeq: prepared.baseSeq }],
+        modifiedBy: resolveModifiedBy(ctx),
+        signal,
+      }),
     });
     if (!outcome.ok) {
       ctx.ui?.notify?.(outcome.reason, "info");
       return;
     }
-    const newSeqLabel = outcome.value?.newSeq !== undefined ? String(outcome.value.newSeq) : "unknown";
+    const newSeqLabel = outcome.value.newSeq !== undefined ? String(outcome.value.newSeq) : "unknown";
     ctx.ui?.notify?.(
       `Deleted VFS file ${scopeLabel}:${cleanOneLine(validPath)} (newSeq=${newSeqLabel}).`,
       "info",
@@ -476,16 +466,12 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const uploadFileFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     signal: AbortSignal,
   ): Promise<void> => {
     if (!isInteractiveTuiMainSession(ctx)) {
       ctx.ui?.notify?.("Uploading to VFS requires an interactive TUI main session.", "warning");
-      return;
-    }
-    if (typeof client.uploadVfsFile !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support uploading VFS files.", "error");
       return;
     }
     const localInput = await promptText(ctx, "Upload Local File to VFS", "path/to/local/file", signal);
@@ -512,10 +498,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
       getSessionEpoch: runtime.getSessionEpoch,
       signal,
       prepare: async () => {
-        if (typeof client.fetchVfsChanges !== "function") {
-          throw new Error("Cannot determine current VFS baseSeq because fetchVfsChanges is unavailable.");
-        }
-        const changes = await client.fetchVfsChanges({
+        const changes = await fetchVfsChanges(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           afterSeq: 0,
@@ -553,7 +536,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
           { compactFields },
         );
       },
-      execute: async ({ baseSeq }) => client.uploadVfsFile?.({
+      execute: async ({ baseSeq }) => uploadVfsFile(transport, {
         filesystemId: scope.filesystemId,
         spaceId: scope.spaceId,
         path: remotePath,
@@ -569,30 +552,23 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     }
     const uploaded = outcome.value;
     ctx.ui?.notify?.(
-      `Uploaded ${scopeLabel}:${cleanOneLine(remotePath)} (${formatBytes(uploaded?.size ?? prepared.sizeBytes)}, seq=${uploaded?.seq ?? 0}).`,
+      `Uploaded ${scopeLabel}:${cleanOneLine(remotePath)} (${formatBytes(uploaded.size)}, seq=${uploaded.seq}).`,
       "info",
     );
   };
 
   const commentsFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     targetPath: string | undefined,
     signal: AbortSignal,
   ): Promise<void> => {
-    if (typeof client.listVfsComments !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support listing VFS comments.", "error");
-      return;
-    }
     const validPath = targetPath ? validateVfsPath(targetPath) : undefined;
     const scopeLabel = formatVfsScopeLabel(scope);
     const { items: events, truncated } = await collectAllPages(
       async (pageToken) => {
-        if (typeof client.listVfsComments !== "function") {
-          return { items: [] };
-        }
-        const res = await client.listVfsComments({
+        const res = await listVfsComments(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           ...(validPath ? { path: validPath } : {}),
@@ -608,7 +584,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     const truncationNotice = truncated
       ? [`[truncated after ${events.length} comments loaded; more may exist]`, ""]
       : [];
-    const canMutate = isInteractiveTuiMainSession(ctx) && typeof client.appendVfsComment === "function";
+    const canMutate = isInteractiveTuiMainSession(ctx);
     const commentIds = events.filter((e) => e.commentId && e.commentId.trim().length > 0);
     const framed = formatUntrustedVfsComments(events, MAX_VFS_DISPLAY_CHARS);
     const action = await showDetailCard(ctx, {
@@ -706,7 +682,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
             },
           );
         },
-        execute: async () => client.appendVfsComment?.({
+        execute: async () => appendVfsComment(transport, {
           ...commentTargetParams(target),
           event: { kind: VFS_COMMENT_KIND.CREATED, body },
           signal,
@@ -745,7 +721,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
             { compactFields },
           );
         },
-        execute: async () => client.appendVfsComment?.({
+        execute: async () => appendVfsComment(transport, {
           ...commentTargetParams(target),
           event: {
             kind: VFS_COMMENT_KIND.CREATED,
@@ -797,7 +773,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
             },
           );
         },
-        execute: async () => client.appendVfsComment?.({
+        execute: async () => appendVfsComment(transport, {
           ...commentTargetParams(target),
           event: { kind, commentId },
           signal,
@@ -816,7 +792,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const showFileActions = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     filePath: string,
     baseSeq: number | undefined,
@@ -839,38 +815,31 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     );
     if (!choice || signal.aborted) return;
     if (choice === "read") {
-      await readFileFlow(ctx, client, scope, filePath, signal);
+      await readFileFlow(ctx, transport, scope, filePath, signal);
       return;
     }
     if (choice === "versions") {
-      await fileVersionsFlow(ctx, client, scope, filePath, signal);
+      await fileVersionsFlow(ctx, transport, scope, filePath, signal);
       return;
     }
     if (choice === "comments") {
-      await commentsFlow(ctx, client, scope, filePath, signal);
+      await commentsFlow(ctx, transport, scope, filePath, signal);
       return;
     }
-    await deleteFileFlow(ctx, client, scope, filePath, baseSeq, signal);
+    await deleteFileFlow(ctx, transport, scope, filePath, baseSeq, signal);
   };
 
   const browseFilesFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     scope: CosmosVfsScope,
     versioned: boolean,
     signal: AbortSignal,
   ): Promise<void> => {
     if (versioned) {
-      if (typeof client.listVfsVersionedFiles !== "function") {
-        ctx.ui?.notify?.("Cosmos client does not support listing versioned VFS files.", "error");
-        return;
-      }
       const { items: files, truncated } = await collectAllPages(
         async (pageToken) => {
-          if (typeof client.listVfsVersionedFiles !== "function") {
-            return { items: [] };
-          }
-          const res = await client.listVfsVersionedFiles({
+          const res = await listVfsVersionedFiles(transport, {
             filesystemId: scope.filesystemId,
             spaceId: scope.spaceId,
             includeDeleted: true,
@@ -896,15 +865,11 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
         { noun: "files", signal },
       );
       if (!picked || signal.aborted) return;
-      await showFileActions(ctx, client, scope, picked.path, undefined, Boolean(picked.deleted), signal);
+      await showFileActions(ctx, transport, scope, picked.path, undefined, Boolean(picked.deleted), signal);
       return;
     }
 
-    if (typeof client.fetchVfsChanges !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support listing VFS files.", "error");
-      return;
-    }
-    const res = await client.fetchVfsChanges({
+    const res = await fetchVfsChanges(transport, {
       filesystemId: scope.filesystemId,
       spaceId: scope.spaceId,
       afterSeq: 0,
@@ -922,7 +887,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
       { noun: "files", signal },
     );
     if (!picked || signal.aborted) return;
-    await showFileActions(ctx, client, scope, picked.path, picked.deleted ? undefined : picked.seq, Boolean(picked.deleted), signal);
+    await showFileActions(ctx, transport, scope, picked.path, picked.deleted ? undefined : picked.seq, Boolean(picked.deleted), signal);
   };
 
   const browseVfs = async (
@@ -934,7 +899,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     const scope = await resolveScope(ctx, rawArgs, opSignal);
     if (!scope || opSignal.aborted) return;
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
+    const transport = await getTransport(ctx, settings);
     if (opSignal.aborted) return;
 
     const canMutate = isInteractiveTuiMainSession(ctx);
@@ -958,42 +923,38 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     );
     if (!action || opSignal.aborted) return;
     if (action === "browse") {
-      await browseFilesFlow(ctx, client, scope, false, opSignal);
+      await browseFilesFlow(ctx, transport, scope, false, opSignal);
       return;
     }
     if (action === "versioned") {
-      await browseFilesFlow(ctx, client, scope, true, opSignal);
+      await browseFilesFlow(ctx, transport, scope, true, opSignal);
       return;
     }
     if (action === "read") {
-      await readFileFlow(ctx, client, scope, undefined, opSignal);
+      await readFileFlow(ctx, transport, scope, undefined, opSignal);
       return;
     }
     if (action === "versions") {
-      await fileVersionsFlow(ctx, client, scope, undefined, opSignal);
+      await fileVersionsFlow(ctx, transport, scope, undefined, opSignal);
       return;
     }
     if (action === "comments") {
-      await commentsFlow(ctx, client, scope, undefined, opSignal);
+      await commentsFlow(ctx, transport, scope, undefined, opSignal);
       return;
     }
     if (action === "upload") {
-      await uploadFileFlow(ctx, client, scope, opSignal);
+      await uploadFileFlow(ctx, transport, scope, opSignal);
       return;
     }
-    await deleteFileFlow(ctx, client, scope, undefined, undefined, opSignal);
+    await deleteFileFlow(ctx, transport, scope, undefined, undefined, opSignal);
   };
 
   const showKbManifestFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     signal: AbortSignal,
   ): Promise<void> => {
-    if (typeof client.getKbManifest !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support KB manifest inspection.", "error");
-      return;
-    }
-    const manifest = await client.getKbManifest({ signal });
+    const manifest = await getKbManifest(transport, { signal });
     if (signal.aborted) return;
     await showDetailCard(ctx, {
       title: "Cosmos Knowledge Base Manifest",
@@ -1007,14 +968,10 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const previewKbSnapshotFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     signal: AbortSignal,
   ): Promise<void> => {
-    if (typeof client.fetchKbSyncSnapshot !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support KB snapshot preview.", "error");
-      return;
-    }
-    const snapshot = await client.fetchKbSyncSnapshot({ signal });
+    const snapshot = await fetchKbSyncSnapshot(transport, { signal });
     if (signal.aborted) return;
     const framed = formatUntrustedKbPreview(snapshot, MAX_VFS_DISPLAY_CHARS);
     await showDetailCard(ctx, {
@@ -1030,15 +987,11 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 
   const syncKbFlow = async (
     ctx: CosmosCommandContextLike,
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     signal: AbortSignal,
   ): Promise<void> => {
     if (!isInteractiveTuiMainSession(ctx)) {
       ctx.ui?.notify?.("Syncing the Knowledge Base locally requires an interactive TUI main session.", "warning");
-      return;
-    }
-    if (typeof client.fetchKbSyncSnapshot !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support KB sync.", "error");
       return;
     }
     const rawTargetDir = await promptText(ctx, "Sync KB to Local Directory", "path/to/kb-dir", signal);
@@ -1055,7 +1008,7 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     }
     if (signal.aborted) return;
 
-    const snapshot = await client.fetchKbSyncSnapshot({ signal });
+    const snapshot = await fetchKbSyncSnapshot(transport, { signal });
     if (signal.aborted) return;
     if (snapshot.nonDeletedCount === 0 || snapshot.files.every((f) => f.deleted)) {
       ctx.ui?.notify?.("remote snapshot has no files; local copy left unchanged", "warning");
@@ -1138,17 +1091,17 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     }
     if (!action || opSignal.aborted) return;
 
-    const client = await getClient(ctx, settings);
+    const transport = await getTransport(ctx, settings);
     if (opSignal.aborted) return;
     if (action === "manifest") {
-      await showKbManifestFlow(ctx, client, opSignal);
+      await showKbManifestFlow(ctx, transport, opSignal);
       return;
     }
     if (action === "preview") {
-      await previewKbSnapshotFlow(ctx, client, opSignal);
+      await previewKbSnapshotFlow(ctx, transport, opSignal);
       return;
     }
-    await syncKbFlow(ctx, client, opSignal);
+    await syncKbFlow(ctx, transport, opSignal);
   };
 
   return {
@@ -1158,16 +1111,13 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
 }
 
 async function fetchAndFormatVfsFile(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   scope: CosmosVfsScope,
   validPath: string,
   signal: AbortSignal,
   redactSecrets: boolean,
 ) {
-  if (typeof client.fetchVfsContent !== "function") {
-    return { status: "unsupported" as const };
-  }
-  const res = await client.fetchVfsContent({
+  const res = await fetchVfsContent(transport, {
     filesystemId: scope.filesystemId,
     ...(scope.spaceId ? { spaceId: scope.spaceId } : {}),
     paths: [validPath],
@@ -1192,15 +1142,11 @@ export async function inspectCosmosVfsFile(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos VFS file", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos VFS file", async (transport) => {
     const scope = validateVfsScope({ filesystemId: target.scope, spaceId: target.spaceId });
     const validPath = validateVfsPath(target.path);
-    const result = await fetchAndFormatVfsFile(client, scope, validPath, opSignal, true);
+    const result = await fetchAndFormatVfsFile(transport, scope, validPath, opSignal, true);
     if (result.status === "aborted") return undefined;
-    if (result.status === "unsupported") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting VFS files.", "warning");
-      return undefined;
-    }
     if (result.status === "missing") {
       ctx.ui?.notify?.("VFS file not found.", "info");
       return undefined;

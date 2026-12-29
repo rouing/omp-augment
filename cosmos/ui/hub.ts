@@ -1,7 +1,12 @@
 // UI domain module: hub menu, command parser, argument completions, message renderers, and command handler.
 
 import { resolveAugmentCredentials } from "../../shared/auth.ts";
-import { sanitizeCosmosErrorMessage, sanitizeForDisplay } from "../client-core.ts";
+import {
+  sanitizeCosmosErrorMessage,
+  sanitizeForDisplay,
+  type CosmosTransport,
+} from "../client-core.ts";
+import { getAgent, getMessages } from "../client/agents.ts";
 import { cleanOneLine } from "../format.ts";
 import {
   assertMainSession,
@@ -16,8 +21,7 @@ import {
   resolveRuntimeHelpers,
   trySaveAttachment,
   validateRequiredId,
-  type CosmosClientLike,
-  type CosmosDefaultClientFactory,
+  type CosmosDefaultTransportFactory,
 } from "../tools-shared.ts";
 import {
   isRecord,
@@ -647,17 +651,17 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
 // Strictly read-only link inspectors for cosmos:session/<id>, expert/<id>, skill/<id>, trigger/<id>, workflow/<id>, webhook/<id>, project/<id>, group/<id>, network/<id>, env/<id>, and vfs/<scope>/<spaceId-or-->/<encoded-path>.
 export function createCosmosLinkInspectorsCore(
   runtime: CosmosUiRuntime,
-  defaultClientFactory: CosmosDefaultClientFactory,
+  defaultTransportFactory: CosmosDefaultTransportFactory,
 ): CosmosLinkInspectors {
-  const { loadSettings, getClient } = resolveRuntimeHelpers(
+  const { loadSettings, getTransport } = resolveRuntimeHelpers(
     {
       sessionId: runtime.sessionId,
       loadSettings: runtime.loadSettings,
-      clientFactory: runtime.clientFactory,
+      transportFactory: runtime.transportFactory,
     },
-    defaultClientFactory,
+    defaultTransportFactory,
   );
-  const deps: CosmosLinkInspectorDeps = { loadSettings, getClient };
+  const deps: CosmosLinkInspectorDeps = { loadSettings, getTransport };
   return {
     inspectSession: (id, ctx) => inspectCosmosSession(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectExpert: (id, ctx) => inspectCosmosExpert(deps, ctx, id, runtime.getLifecycleSignal()),
@@ -684,17 +688,17 @@ export function createCosmosLinkInspectorsCore(
 export function createCosmosCommandHandlerCore(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
-  defaultClientFactory: CosmosDefaultClientFactory,
+  defaultTransportFactory: CosmosDefaultTransportFactory,
 ): (rawArgs: string, ctx: CosmosCommandContextLike) => Promise<void> {
-  const { loadSettings, getClient } = resolveRuntimeHelpers(
+  const { loadSettings, getTransport } = resolveRuntimeHelpers(
     {
       sessionId: runtime.sessionId,
       loadSettings: runtime.loadSettings,
-      clientFactory: runtime.clientFactory,
+      transportFactory: runtime.transportFactory,
     },
-    defaultClientFactory,
+    defaultTransportFactory,
   );
-  const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultClientFactory);
+  const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultTransportFactory);
 
   const approveMutation = async (
     ctx: CosmosCommandContextLike,
@@ -737,7 +741,7 @@ export function createCosmosCommandHandlerCore(
 
   const runPoll = async (opts: {
     ctx: CosmosCommandContextLike;
-    client: CosmosClientLike;
+    transport: CosmosTransport;
     agentId: string;
     pollLabel: string;
     footerAdvisor?: string;
@@ -755,7 +759,7 @@ export function createCosmosCommandHandlerCore(
     let pollResult: CosmosPollResult;
     try {
       pollResult = await pollAgentUntilSettled({
-        client: opts.client,
+        transport: opts.transport,
         agentId: opts.agentId,
         previousMessageIds: opts.previousMessageIds,
         pollIntervalMs: opts.settings.pollIntervalSeconds * 1000,
@@ -783,7 +787,7 @@ export function createCosmosCommandHandlerCore(
       let refreshedModel: string | undefined;
       if (opts.refreshMetadataOnSettle || !opts.syncAttachmentBase.agentName || !opts.syncAttachmentBase.model) {
         try {
-          const latestAgent = await opts.client.getAgent(opts.agentId, opts.signal);
+          const latestAgent = await getAgent(opts.transport, opts.agentId, opts.signal);
           if (!opts.signal.aborted) {
             refreshedName = latestAgent.agentName || undefined;
             refreshedModel = latestAgent.model || undefined;
@@ -848,7 +852,7 @@ export function createCosmosCommandHandlerCore(
       try {
         await runPoll({
           ctx: opts.ctx,
-          client: opts.client,
+          transport: opts.transport,
           agentId: opts.agentId,
           pollLabel: opts.pollLabel,
           footerAdvisor: opts.footerAdvisor,
@@ -941,7 +945,7 @@ export function createCosmosCommandHandlerCore(
     pi,
     runtime,
     loadSettings,
-    getClient,
+    getTransport,
     approveMutation,
     runPoll,
     startBackgroundPoll,
@@ -963,7 +967,7 @@ export function createCosmosCommandHandlerCore(
     pi,
     runtime,
     loadSettings,
-    getClient,
+    getTransport,
     approveMutation,
     startBackgroundPoll,
     flowDeps,
@@ -1184,10 +1188,10 @@ export function createCosmosCommandHandlerCore(
         }
         const validAgentId = validateRequiredId(parsed.agentId, "agentId");
         const settings = loadSettings(ctx);
-        const client = await getClient(ctx, settings);
-        const agent = await client.getAgent(validAgentId, opSignal);
+        const transport = await getTransport(ctx, settings);
+        const agent = await getAgent(transport, validAgentId, opSignal);
         if (opSignal.aborted) return;
-        const recentRes = await client.getMessages({
+        const recentRes = await getMessages(transport, {
           agentId: agent.agentId,
           limit: settings.defaultListLimit,
           signal: opSignal,
@@ -1197,7 +1201,7 @@ export function createCosmosCommandHandlerCore(
           deps: flowDeps,
           ctx,
           opSignal,
-          client,
+          transport,
           settings,
           initialMessages: recentRes?.messages,
         });

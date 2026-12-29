@@ -16,9 +16,32 @@ import {
   MAX_WEBHOOK_HEADER_NAME_CHARS,
   RESERVED_WORKFLOW_KEYS,
   assertCapturedHeadersAllowed,
+  createWebhook,
+  createWorkflow,
   findAdvertisedIntegrationAction,
+  getWebhook,
+  getWebhookSetupInstructions,
+  getWebhookWithSetup,
+  getWorkflow,
+  invokeIntegrationAction,
+  listIntegrations,
+  listSlackChannels,
+  listWebhooks,
+  listWorkflows,
   scrubKnownSecret,
+  updateWebhook,
+  updateWorkflow,
 } from "../client/automation.ts";
+import {
+  createEventSource,
+  createSkill,
+  getEventSource,
+  getSkill,
+  importSkills,
+  patchEventSource,
+  previewSkillImport,
+  proposeSkillVersion,
+} from "../client/skills-triggers.ts";
 import {
   APPROVAL_PAYLOAD_CAP_NOTE,
   MAX_TRANSCRIPT_TOTAL_CHARS,
@@ -630,7 +653,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const workflowId = validateOptionalId(params.workflowId, "workflowId");
       const eventSourceId = validateOptionalId(params.eventSourceId, "eventSourceId");
       const expertId = validateOptionalId(params.expertId, "expertId");
@@ -638,10 +661,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         throw new Error("Cannot combine workflowId with eventSourceId or expertId.");
       }
       if (workflowId !== undefined) {
-        if (!client.getWorkflow) {
-          throw new Error("Cosmos client does not support getWorkflow.");
-        }
-        const workflow = await client.getWorkflow(workflowId, signal);
+        const workflow = await getWorkflow(transport, workflowId, signal);
         return budgetedItemPayload(
           { untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
           "workflow",
@@ -650,10 +670,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
             renderWithinBudget(remaining, remaining, (budget) => summarizeWorkflow(workflow, budget)),
         );
       }
-      if (!client.listWorkflows) {
-        throw new Error("Cosmos client does not support listWorkflows.");
-      }
-      const res = await client.listWorkflows({ eventSourceId, expertId, signal });
+      const res = await listWorkflows(transport, { eventSourceId, expertId, signal });
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL,
@@ -685,7 +702,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
+    async (params, signal, _ctx, settings, transport) => {
       const webhookId = validateOptionalId(params.webhookId, "webhookId");
       const includeSetupInstructions = readOptionalBoolean(params, "includeSetupInstructions");
       const rawSetupType = validateOptionalId(params.setupInstructionsType, "setupInstructionsType");
@@ -696,11 +713,8 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         if (includeSetupInstructions === false) {
           throw new Error("Cannot set includeSetupInstructions: false with setupInstructionsType.");
         }
-        if (!client.getWebhookSetupInstructions) {
-          throw new Error("Cosmos client does not support getWebhookSetupInstructions.");
-        }
         const type = validateWebhookType(rawSetupType, false);
-        const setup = await client.getWebhookSetupInstructions({ type, signal });
+        const setup = await getWebhookSetupInstructions(transport, { type, signal });
         return budgetedItemPayload(
           { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL, type },
           "setupInstructions",
@@ -711,10 +725,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       }
       if (webhookId !== undefined) {
         if (includeSetupInstructions === true) {
-          if (typeof client.getWebhookWithSetup !== "function") {
-            throw new Error("Cosmos client does not support getWebhookWithSetup.");
-          }
-          const { webhook, setupInstructions } = await client.getWebhookWithSetup(webhookId, signal);
+          const { webhook, setupInstructions } = await getWebhookWithSetup(transport, webhookId, signal);
           return budgetedItemPayload(
             { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
             "webhook",
@@ -726,10 +737,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
               })),
           );
         }
-        if (!client.getWebhook) {
-          throw new Error("Cosmos client does not support getWebhook.");
-        }
-        const webhook = await client.getWebhook(webhookId, signal);
+        const webhook = await getWebhook(transport, webhookId, signal);
         return budgetedItemPayload(
           { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
           "webhook",
@@ -741,10 +749,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       if (includeSetupInstructions === true) {
         throw new Error("Specify webhookId or setupInstructionsType when includeSetupInstructions is true.");
       }
-      if (!client.listWebhooks) {
-        throw new Error("Cosmos client does not support listWebhooks.");
-      }
-      const res = await client.listWebhooks(signal);
+      const res = await listWebhooks(transport, signal);
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL,
@@ -774,10 +779,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, client) => {
-      if (!client.listIntegrations) {
-        throw new Error("Cosmos client does not support listIntegrations.");
-      }
+    async (params, signal, _ctx, settings, transport) => {
       const includeSlackChannels = readOptionalBoolean(params, "includeSlackChannels") ?? false;
       const slackCursor = validateOptionalId(params.slackCursor, "slackCursor");
       let slackLimit: number | undefined;
@@ -790,7 +792,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       if (!includeSlackChannels && (slackCursor !== undefined || slackLimit !== undefined)) {
         throw new Error("Cannot pass slackCursor or slackLimit unless includeSlackChannels is true.");
       }
-      const res = await client.listIntegrations(signal);
+      const res = await listIntegrations(transport, signal);
       if (!includeSlackChannels) {
         return budgetedListPayload(
           {
@@ -805,10 +807,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
             ),
         );
       }
-      if (!client.listSlackChannels) {
-        throw new Error("Cosmos client does not support listSlackChannels.");
-      }
-      const slackRes = await client.listSlackChannels({ cursor: slackCursor, limit: slackLimit, signal });
+      const slackRes = await listSlackChannels(transport, { cursor: slackCursor, limit: slackLimit, signal });
       const nextCursor = cleanId(slackRes.nextCursor) ?? "";
       const slackError = clipNeutralized(slackRes.error, MAX_METADATA_FIELD_CHARS);
       const envelope = {
@@ -895,14 +894,10 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const action = params.action;
       if (action === "create") {
         assertAllowedKeys(params, SKILL_CREATE_ALLOWED_KEYS, "params");
-        if (!client.createSkill) {
-          throw new Error("Cosmos client does not support createSkill.");
-        }
-        const createSkill = client.createSkill.bind(client);
         const files = validateSkillFiles(params.files);
         const changeNote = readOptionalString(params, "changeNote");
         const scope = validateSpaceScope(params);
@@ -918,7 +913,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Create Cosmos Skill", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await createSkill({
+              const res = await createSkill(transport, {
                 files,
                 changeNote,
                 spaceIds: scope.spaceIds,
@@ -950,10 +945,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "preview_import") {
         assertAllowedKeys(params, SKILL_PREVIEW_IMPORT_ALLOWED_KEYS, "params");
-        if (!client.previewSkillImport) {
-          throw new Error("Cosmos client does not support previewSkillImport.");
-        }
-        const previewSkillImport = client.previewSkillImport.bind(client);
         const source = validateRequiredId(params.source, "source");
         const fields: ApprovalPromptField[] = [
           { label: "Action", value: "preview_import", exact: true },
@@ -963,7 +954,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Preview Cosmos Skill Import", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const preview = await previewSkillImport(source, pollSignal);
+              const preview = await previewSkillImport(transport, source, pollSignal);
               return makeJsonResult(
                 budgetedListPayload(
                   {
@@ -1004,10 +995,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "import") {
         assertAllowedKeys(params, SKILL_IMPORT_ALLOWED_KEYS, "params");
-        if (!client.importSkills) {
-          throw new Error("Cosmos client does not support importSkills.");
-        }
-        const importSkills = client.importSkills.bind(client);
         const source = validateRequiredId(params.source, "source");
         const paths = validateStringArray(params.paths, "paths");
         if (paths.length === 0) {
@@ -1026,7 +1013,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Import Cosmos Skills", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await importSkills({
+              const res = await importSkills(transport, {
                 source,
                 paths,
                 spaceIds: scope.spaceIds,
@@ -1058,17 +1045,13 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "propose_version") {
         assertAllowedKeys(params, SKILL_PROPOSE_VERSION_ALLOWED_KEYS, "params");
-        if (!client.getSkill || !client.proposeSkillVersion) {
-          throw new Error("Cosmos client does not support getSkill/proposeSkillVersion.");
-        }
-        const proposeSkillVersion = client.proposeSkillVersion.bind(client);
         const skillId = validateRequiredId(params.skillId, "skillId");
         const files = validateSkillFiles(params.files);
         const changeNote = readOptionalString(params, "changeNote");
         const expectedResourceVersion = params.expectedResourceVersion !== undefined
           ? requireNonNegativeSafeInt(params.expectedResourceVersion, "expectedResourceVersion", "cosmos_manage_skills")
           : undefined;
-        const detail = await client.getSkill(skillId, signal);
+        const detail = await getSkill(transport, skillId, signal);
         if (
           expectedResourceVersion !== undefined &&
           detail.skill.resourceVersion !== undefined &&
@@ -1093,7 +1076,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Propose Cosmos Skill Version", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await proposeSkillVersion({
+              const res = await proposeSkillVersion(transport, {
                 skillId,
                 files,
                 changeNote,
@@ -1176,14 +1159,10 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const action = params.action;
       if (action === "create_event_source") {
         assertAllowedKeys(params, TRIGGER_CREATE_EVENT_SOURCE_ALLOWED_KEYS, "params");
-        if (!client.createEventSource) {
-          throw new Error("Cosmos client does not support createEventSource.");
-        }
-        const createEventSource = client.createEventSource.bind(client);
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
           maxLength: MAX_AGENT_NAME_CHARS,
@@ -1203,7 +1182,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Create Cosmos Event Source", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const created = await createEventSource({
+              const created = await createEventSource(transport, {
                 name,
                 eventSourceType,
                 desiredSlug,
@@ -1230,10 +1209,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "patch_event_source") {
         assertAllowedKeys(params, TRIGGER_PATCH_EVENT_SOURCE_ALLOWED_KEYS, "params");
-        if (!client.getEventSource || !client.patchEventSource) {
-          throw new Error("Cosmos client does not support getEventSource/patchEventSource.");
-        }
-        const patchEventSource = client.patchEventSource.bind(client);
         const eventSourceId = validateRequiredId(params.eventSourceId, "eventSourceId");
         const expectedResourceVersion = requireNonNegativeSafeInt(
           params.expectedResourceVersion,
@@ -1246,7 +1221,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         if (name === undefined && active === undefined && !hasConfigPatch) {
           throw new Error("Invalid patch_event_source: specify at least one of name, active, or configPatch.");
         }
-        const current = await client.getEventSource(eventSourceId, signal);
+        const current = await getEventSource(transport, eventSourceId, signal);
         if (current.resourceVersion === undefined || current.resourceVersion !== expectedResourceVersion) {
           throw new Error(
             `Event source ${eventSourceId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion ?? "missing"}).`,
@@ -1277,7 +1252,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Patch Cosmos Event Source", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const updated = await patchEventSource({
+              const updated = await patchEventSource(transport, {
                 eventSourceId,
                 expectedResourceVersion,
                 name,
@@ -1305,10 +1280,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "create_workflow") {
         assertAllowedKeys(params, TRIGGER_CREATE_WORKFLOW_ALLOWED_KEYS, "params");
-        if (!client.createWorkflow) {
-          throw new Error("Cosmos client does not support createWorkflow.");
-        }
-        const createWorkflow = client.createWorkflow.bind(client);
         const eventSourceId = validateRequiredId(params.eventSourceId, "eventSourceId");
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
@@ -1355,7 +1326,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Create Cosmos Workflow", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const created = await createWorkflow({
+              const created = await createWorkflow(transport, {
                 eventSourceId,
                 name,
                 expertId,
@@ -1389,10 +1360,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "update_workflow") {
         assertAllowedKeys(params, TRIGGER_UPDATE_WORKFLOW_ALLOWED_KEYS, "params");
-        if (!client.getWorkflow || !client.updateWorkflow) {
-          throw new Error("Cosmos client does not support getWorkflow/updateWorkflow.");
-        }
-        const updateWorkflow = client.updateWorkflow.bind(client);
         const workflowId = validateRequiredId(params.workflowId, "workflowId");
         const expectedResourceVersion = requireNonNegativeSafeInt(
           params.expectedResourceVersion,
@@ -1417,7 +1384,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         ) {
           throw new Error("Invalid update_workflow: specify at least one field to update.");
         }
-        const current = await client.getWorkflow(workflowId, signal);
+        const current = await getWorkflow(transport, workflowId, signal);
         if (current.resourceVersion === undefined || current.resourceVersion !== expectedResourceVersion) {
           throw new Error(
             `Workflow ${workflowId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion ?? "missing"}).`,
@@ -1461,7 +1428,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Update Cosmos Workflow", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const updated = await updateWorkflow({
+              const updated = await updateWorkflow(transport, {
                 workflowId,
                 expectedResourceVersion,
                 name,
@@ -1516,7 +1483,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, ctx, _settings, client) => {
+    async (params, signal, _onUpdate, ctx, _settings, transport) => {
       const action = params.action;
       if (action === "set_secret") {
         throw new Error(
@@ -1526,10 +1493,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "create") {
         assertAllowedKeys(params, WEBHOOK_CREATE_ALLOWED_KEYS, "params");
-        if (!client.createWebhook) {
-          throw new Error("Cosmos client does not support createWebhook.");
-        }
-        const createWebhook = client.createWebhook.bind(client);
         const type = validateWebhookType(params.type, true) as CreatableCosmosWebhookType;
         const explicitDescription = readOptionalString(params, "description");
         const description = explicitDescription ?? "";
@@ -1566,7 +1529,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
             }
             let res;
             try {
-              res = await createWebhook({
+              res = await createWebhook(transport, {
                 type,
                 description,
                 capturedHeaders,
@@ -1622,10 +1585,6 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
 
       if (action === "update") {
         assertAllowedKeys(params, WEBHOOK_UPDATE_ALLOWED_KEYS, "params");
-        if (!client.getWebhook || !client.updateWebhook) {
-          throw new Error("Cosmos client does not support getWebhook/updateWebhook.");
-        }
-        const updateWebhook = client.updateWebhook.bind(client);
         const webhookId = validateRequiredId(params.webhookId, "webhookId");
         const description = readOptionalString(params, "description");
         const capturedHeaders = params.capturedHeaders !== undefined
@@ -1637,7 +1596,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         if (description === undefined && capturedHeaders === undefined) {
           throw new Error("Invalid update: specify at least one of description or capturedHeaders.");
         }
-        const current = await client.getWebhook(webhookId, signal);
+        const current = await getWebhook(transport, webhookId, signal);
         const fields: ApprovalPromptField[] = [
           { label: "Action", value: "update", exact: true },
           { label: "Webhook ID", value: current.webhookId, exact: true },
@@ -1659,7 +1618,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           prompt: buildActionApprovalPrompt("Update Cosmos Webhook", fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await updateWebhook({
+              const res = await updateWebhook(transport, {
                 webhookId,
                 description,
                 capturedHeaders,
@@ -1698,11 +1657,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
-      if (!client.listIntegrations || !client.invokeIntegrationAction) {
-        throw new Error("Cosmos client does not support listIntegrations/invokeIntegrationAction.");
-      }
-      const invokeIntegrationAction = client.invokeIntegrationAction.bind(client);
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const integrationId = validateSingleLineInput(params.integrationId, "integrationId", {
         required: true,
         maxLength: MAX_RESOURCE_ID_CHARS,
@@ -1714,7 +1669,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
       if (kind.trim().toLowerCase() === "disconnect") {
         throw new Error("Use cosmos_delete_resource with resourceType: 'integration_disconnect' to disconnect an integration.");
       }
-      const list = await client.listIntegrations(signal);
+      const list = await listIntegrations(transport, signal);
       const { integration, action: advertised } = findAdvertisedIntegrationAction(
         list.integrations,
         integrationId,
@@ -1731,7 +1686,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         prompt: buildActionApprovalPrompt("Invoke Cosmos Integration Action", fields),
         commit: async (_freshSettings, pollSignal) => {
           try {
-            const res = await invokeIntegrationAction({ integrationId, kind, signal: pollSignal });
+            const res = await invokeIntegrationAction(transport, { integrationId, kind, signal: pollSignal });
             const base = {
               untrusted: true as const,
               untrustedContentLabel: UNTRUSTED_INTEGRATION_LABEL,

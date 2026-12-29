@@ -8,10 +8,10 @@ import {
 } from "./guards.ts";
 import { loadCosmosSettings, type CosmosSettingSource, type CosmosSettings } from "./settings.ts";
 import { CosmosSubagentTracker } from "./subagent.ts";
+import type { CosmosTransport } from "./client-core.ts";
 import {
   createCosmosToolCallGuard,
   registerCosmosTools,
-  type CosmosClientLike,
 } from "./tools.ts";
 import type { CosmosAttachmentEntry } from "./types.ts";
 import {
@@ -42,7 +42,7 @@ export interface CosmosExtensionRuntimeOverrides {
     settings: CosmosSettings;
     sources: Record<keyof CosmosSettings, CosmosSettingSource>;
   };
-  clientFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  transportFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   checkAuth?: (ctx: CosmosExtensionContextLike) => Promise<boolean>;
 }
 
@@ -137,7 +137,7 @@ export function createCosmosExtensionRuntime(
   registerCosmosTools(pi, {
     sessionId,
     loadSettings: loadSettingsWithSources,
-    clientFactory: overrides.clientFactory,
+    transportFactory: overrides.transportFactory,
     getAttachment: () => attachedSession,
     getSelectedSpaceId,
     setSelectedSpaceId,
@@ -152,7 +152,7 @@ export function createCosmosExtensionRuntime(
   const uiRuntime: CosmosUiRuntime = {
     sessionId,
     loadSettings: loadSettingsWithSources,
-    clientFactory: overrides.clientFactory,
+    transportFactory: overrides.transportFactory,
     checkAuth: overrides.checkAuth,
     getAttachment: () => attachedSession,
     onAttachment: applyAttachmentUpdate,

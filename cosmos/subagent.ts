@@ -16,7 +16,9 @@ import type {
   ExtensionAgentStarted,
   ExtensionContext,
 } from "@oh-my-pi/pi-coding-agent";
-import { CosmosApiError, sanitizeErrorSnippet } from "./client-core.ts";
+import { CosmosApiError, sanitizeErrorSnippet, type CosmosTransport } from "./client-core.ts";
+import { getMessages, listWorkerSessions, sendMessage } from "./client/agents.ts";
+import { getExpert } from "./client/experts.ts";
 import {
   DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
   cleanOneLine,
@@ -33,7 +35,7 @@ import {
 } from "./guards.ts";
 import { pollAgentUntilSettled } from "./poller.ts";
 import type { CosmosSettings } from "./settings.ts";
-import { combineSignals, formatErrorMessage, neutralizeText, type CosmosClientLike } from "./tools-shared.ts";
+import { combineSignals, formatErrorMessage, neutralizeText } from "./tools-shared.ts";
 import {
   isRecord,
   type CosmosAgent,
@@ -565,7 +567,7 @@ export interface StartCosmosSubagentOptions {
   mode: "launch" | "attach";
   agent: CosmosAgent;
   expertName?: string;
-  client: CosmosClientLike;
+  transport: CosmosTransport;
   settings: CosmosSettings;
   initialMessages?: readonly CosmosMessage[];
   previousMessageIds?: ReadonlySet<string>;
@@ -653,7 +655,7 @@ function wrapSubagentError(err: unknown): unknown {
 async function formatSubagentSummary(
   messages: readonly CosmosMessage[],
   settings: CosmosSettings,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   agentId: string,
   signal: AbortSignal | undefined,
 ): Promise<string> {
@@ -664,11 +666,8 @@ async function formatSubagentSummary(
     includeToolBlocks: true,
   }).formatted;
 
-  if (typeof client.listWorkerSessions !== "function") {
-    return base;
-  }
   try {
-    const workersRes = await client.listWorkerSessions(agentId, { signal });
+    const workersRes = await listWorkerSessions(transport, agentId, { signal });
     const links = workersRes.workers
       .map((worker) => worker.agentId.trim())
       .filter((id) => WORKER_ID_RE.test(id))
@@ -815,7 +814,7 @@ export async function startCosmosSubagent(
       let expert: CosmosExpert | undefined;
       if (currentAgent.expertId && currentAgent.expertId.trim().length > 0) {
         try {
-          expert = await opts.client.getExpert(currentAgent.expertId, sendSignal);
+          expert = await getExpert(opts.transport, currentAgent.expertId, sendSignal);
         } catch (err) {
           if (opts.getSessionEpoch() !== originEpoch || isStaleMidTurn()) {
             throw new Error("turn ended; retry");
@@ -865,7 +864,7 @@ export async function startCosmosSubagent(
 
     let sendTask: Promise<void> | undefined;
     try {
-      sendTask = opts.client.sendMessage({
+      sendTask = sendMessage(opts.transport, {
         agentId: currentAgent.agentId,
         message: incoming.text,
         signal: sendSignal,
@@ -900,7 +899,7 @@ export async function startCosmosSubagent(
     maxIdleWithoutProgressPolls?: number,
   ): Promise<{ earlyExit?: string; shouldClose?: true }> => {
     const pollResult = await pollAgentUntilSettled({
-      client: opts.client,
+      transport: opts.transport,
       agentId: currentAgent.agentId,
       previousMessageIds: baseline,
       pollIntervalMs,
@@ -937,7 +936,7 @@ export async function startCosmosSubagent(
       const summary = await formatSubagentSummary(
         latestMessages,
         opts.settings,
-        opts.client,
+        opts.transport,
         currentAgent.agentId,
         turn.signal,
       );
@@ -1004,7 +1003,7 @@ export async function startCosmosSubagent(
       return await formatSubagentSummary(
         latestMessages,
         opts.settings,
-        opts.client,
+        opts.transport,
         currentAgent.agentId,
         turn.signal,
       );
@@ -1070,7 +1069,7 @@ export async function startCosmosSubagent(
         }
         if (opts.initialMessages === undefined) {
           try {
-            const res = await opts.client.getMessages({
+            const res = await getMessages(opts.transport, {
               agentId: currentAgent.agentId,
               signal: turn.signal,
             });
@@ -1097,7 +1096,7 @@ export async function startCosmosSubagent(
           const summary = await formatSubagentSummary(
             latestMessages,
             opts.settings,
-            opts.client,
+            opts.transport,
             currentAgent.agentId,
             turn.signal,
           );

@@ -5,7 +5,6 @@ import type {
   ExtensionAPI,
   ToolDefinition,
 } from "@oh-my-pi/pi-coding-agent";
-import type { CosmosClient } from "./client.ts";
 import {
   CosmosApiError,
   hasDisallowedDisplayNameChars,
@@ -14,7 +13,10 @@ import {
   scrubSecretStrings,
   SINGLE_LINE_DISALLOWED_RE,
   stripControlChars,
+  type CosmosTransport,
 } from "./client-core.ts";
+import { listExperts } from "./client/experts.ts";
+import { listResidents } from "./client/residents.ts";
 import {
   cleanOneLine,
   clipTextToBudget,
@@ -126,149 +128,6 @@ export interface CosmosToolsApiLike<TSchema = unknown, TObject extends TSchema =
   registerTool: (tool: CosmosToolDefinitionLike<TObject>) => void;
 }
 
-type OptionalCosmosClientMethod =
-  | "getModels"
-  | "updateSessionConfig"
-  | "listWorkerSessions"
-  | "renameAgent"
-  | "archiveAgent"
-  | "unarchiveAgent"
-  | "deleteAgent"
-  | "pinSession"
-  | "unpinSession"
-  | "getPinnedSessions"
-  | "listCloudEnvironments"
-  | "getEnvironment"
-  | "listPoolDaemons"
-  | "createStandaloneAgent"
-  | "createArtifactUpload"
-  | "finalizeHostedArtifact"
-  | "deleteHostedArtifact"
-  | "createExpert"
-  | "deleteExperts"
-  | "restoreExpert"
-  | "patchExpert"
-  | "listExpertVersions"
-  | "getExpertVersion"
-  | "createResident"
-  | "updateResident"
-  | "deleteResidents"
-  | "restoreResident"
-  | "listResidentVersions"
-  | "getResidentVersion"
-  | "listSkills"
-  | "getSkill"
-  | "createSkill"
-  | "previewSkillImport"
-  | "importSkills"
-  | "proposeSkillVersion"
-  | "listEventSources"
-  | "getEventSource"
-  | "createEventSource"
-  | "patchEventSource"
-  | "deleteEventSources"
-  | "listEvents"
-  | "updateSessionTag"
-  | "requestSessionMcpServer"
-  | "refreshGitCredentials"
-  | "fetchVfsChanges"
-  | "fetchVfsContent"
-  | "listVfsVersionedFiles"
-  | "listVfsFileVersions"
-  | "readVfsFileVersion"
-  | "commitVfsChanges"
-  | "ensureVfsFileIdentity"
-  | "resolveVfsFileIdentity"
-  | "listVfsComments"
-  | "appendVfsComment"
-  | "downloadVfsFiles"
-  | "uploadVfsFile"
-  | "getKbManifest"
-  | "fetchKbSyncSnapshot"
-  | "listWorkflows"
-  | "getWorkflow"
-  | "createWorkflow"
-  | "updateWorkflow"
-  | "deleteWorkflows"
-  | "listWebhooks"
-  | "getWebhook"
-  | "getWebhookWithSetup"
-  | "createWebhook"
-  | "updateWebhook"
-  | "deleteWebhooks"
-  | "setWebhookSecret"
-  | "getWebhookSetupInstructions"
-  | "listIntegrations"
-  | "invokeIntegrationAction"
-  | "listSlackChannels"
-  | "createBaseImage"
-  | "startCreateBaseImage"
-  | "updateBaseImage"
-  | "deleteBaseImage"
-  | "duplicateBaseImage"
-  | "restoreBaseImage"
-  | "rebuildBaseImage"
-  | "startRebuildBaseImage"
-  | "refreshBaseImage"
-  | "startRefreshBaseImage"
-  | "updateEnvironmentSnapshot"
-  | "startUpdateEnvironmentSnapshot"
-  | "startReconcileBaseImageRepositories"
-  | "listBaseImageBuilds"
-  | "listBaseImageVersions"
-  | "getBaseImageVersion"
-  | "createPool"
-  | "updatePool"
-  | "deletePool"
-  | "getEnvironmentOperation"
-  | "getActiveEnvironmentOperation"
-  | "cancelEnvironmentOperation"
-  | "openTunnel"
-  | "closeTunnel"
-  | "listTunnels"
-  | "listPrivateNetworks"
-  | "getPrivateNetwork"
-  | "getPrivateNetworkPolicy"
-  | "listPrivateNetworkReplicas"
-  | "listPrivateNetworkActivity"
-  | "listPrivateNetworkInstallTokens"
-  | "listPrivateNetworkRoutes"
-  | "createPrivateNetwork"
-  | "updatePrivateNetwork"
-  | "archivePrivateNetwork"
-  | "setPrivateNetworkSourceCidrs"
-  | "revokePrivateNetworkInstallToken"
-  | "registerPrivateNetworkCa"
-  | "approvePrivateNetworkCa"
-  | "revokePrivateNetworkCa"
-  | "revokePrivateNetworkServerCert"
-  | "createPrivateNetworkFederationRule"
-  | "deletePrivateNetworkFederationRule"
-  | "grantPrivateNetworkRoute"
-  | "setPrivateNetworkDefaultGrants"
-  | "createPrivateNetworkInstallToken"
-  | "createSpace"
-  | "updateSpace"
-  | "deleteSpace"
-  | "listProjects"
-  | "getProject"
-  | "createProject"
-  | "deleteProject"
-  | "addProjectAgent"
-  | "removeProjectAgent"
-  | "listGroups"
-  | "createGroup"
-  | "updateGroup"
-  | "deleteGroup"
-  | "listGroupMembers"
-  | "addGroupMembers"
-  | "removeGroupMembers";
-
-export type CosmosClientLike = Omit<
-  CosmosClient,
-  "getSpace" | "getTransport" | OptionalCosmosClientMethod
-> & Partial<Pick<CosmosClient, OptionalCosmosClientMethod>>;
-
 export interface CosmosSpaceFilterState {
   getSelectedSpaceId?: () => string | undefined;
   setSelectedSpaceId?: (spaceId: string | undefined) => void;
@@ -289,7 +148,7 @@ export function resetSpaceFilterIfActive(
 export interface CosmosToolsRuntime extends CosmosSpaceFilterState {
   sessionId?: string;
   loadSettings?: (ctx?: CosmosExtensionContextLike) => { settings: CosmosSettings };
-  clientFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  transportFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   getAttachment?: () => { agentId: string | null; agentName?: string } | null;
   onAttachment?: (entry: CosmosAttachmentEntry) => void;
   getLifecycleSignal?: () => AbortSignal | undefined;
@@ -299,11 +158,11 @@ export interface CosmosToolsRuntime extends CosmosSpaceFilterState {
   subagentTracker?: CosmosSubagentTracker;
 }
 
-export type CosmosDefaultClientFactory = (
+export type CosmosDefaultTransportFactory = (
   ctx: CosmosExtensionContextLike,
   settings: CosmosSettings,
   sessionId: string,
-) => Promise<CosmosClientLike>;
+) => Promise<CosmosTransport>;
 
 export interface SingleLineValidationOptions {
   maxLength?: number;
@@ -757,14 +616,14 @@ export function reconcileDeletion(
 const MAX_DELETED_LOOKUP_PAGES = 20;
 
 export async function findDeletedExpert(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   expertId: string,
   signal?: AbortSignal,
 ): Promise<{ expert?: CosmosExpert; active?: boolean }> {
   let pageToken: string | undefined;
   const seenTokens = new Set<string>();
   for (let page = 0; page < MAX_DELETED_LOOKUP_PAGES; page++) {
-    const res = await client.listExperts({ includeDeleted: true, pageToken, signal });
+    const res = await listExperts(transport, { includeDeleted: true, pageToken, signal });
     const match = res.experts.find((item) => item.expertId === expertId);
     if (match) return { expert: match, active: !match.deletedAt };
     const next = res.nextPageToken;
@@ -776,11 +635,11 @@ export async function findDeletedExpert(
 }
 
 export async function findDeletedResident(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   residentId: string,
   signal?: AbortSignal,
 ): Promise<{ resident?: CosmosResident; active?: boolean }> {
-  const res = await client.listResidents({ includeDeleted: true, signal });
+  const res = await listResidents(transport, { includeDeleted: true, signal });
   const match = res.residents.find((item) => item.residentId === residentId);
   if (!match) return {};
   return { resident: match, active: !match.deletedAt };
@@ -1361,19 +1220,19 @@ export function trySaveAttachment(
   }
 }
 
-// Requires defaultClientFactory from facades (tools.ts / ui.ts) so this leaf never imports client.ts at runtime.
+// Requires defaultTransportFactory from facades (tools.ts / ui.ts) so this leaf never imports client.ts at runtime.
 export function resolveRuntimeHelpers(
   runtime: CosmosToolsRuntime,
-  defaultClientFactory: CosmosDefaultClientFactory,
+  defaultTransportFactory: CosmosDefaultTransportFactory,
 ) {
   const sessionId = runtime.sessionId ?? randomUUID();
   const loadSettings = (ctx?: CosmosExtensionContextLike): CosmosSettings =>
     (runtime.loadSettings ? runtime.loadSettings(ctx) : loadCosmosSettings({ cwd: ctx?.cwd })).settings;
-  const getClient = async (ctx: CosmosExtensionContextLike, settings: CosmosSettings): Promise<CosmosClientLike> => {
-    if (runtime.clientFactory) {
-      return runtime.clientFactory(ctx, settings);
+  const getTransport = async (ctx: CosmosExtensionContextLike, settings: CosmosSettings): Promise<CosmosTransport> => {
+    if (runtime.transportFactory) {
+      return runtime.transportFactory(ctx, settings);
     }
-    return defaultClientFactory(ctx, settings, sessionId);
+    return defaultTransportFactory(ctx, settings, sessionId);
   };
-  return { loadSettings, getClient };
+  return { loadSettings, getTransport };
 }

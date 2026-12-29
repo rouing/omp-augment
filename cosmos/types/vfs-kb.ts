@@ -1,7 +1,6 @@
-// Leaf VFS and Knowledge Base domain types and limits (Node 26 erasableSyntaxOnly; zero runtime imports).
+// Leaf VFS and Knowledge Base domain types and limits.
 
 export const MAX_VFS_PATH_CHARS = 1_024;
-export const MAX_VFS_FRAME_BYTES = 262_400;
 export const VFS_UPLOAD_CHUNK_BYTES = 256 * 1024;
 export const VFS_TRANSFER_TIMEOUT_MS = 600_000;
 export const MAX_VFS_LLM_READ_CHARS = 32_000;
@@ -169,20 +168,6 @@ export interface CosmosVfsAppendCommentParams {
 export type CosmosVfsFetchContentParams =
   | { fileId: string; signal?: AbortSignal }
   | { filesystemId: string; spaceId?: string; paths: readonly string[]; signal?: AbortSignal };
-
-export type CosmosVfsDownloadSelector =
-  | { path: string; seq?: number; timestamp?: string }
-  | { fileId: string };
-
-export interface CosmosVfsDownloadedFile {
-  fileIndex: number;
-  path?: string;
-  fileId?: string;
-  seq: number;
-  size: number;
-  sha256Hex: string;
-  content: Uint8Array;
-}
 
 export interface CosmosVfsUploadResult {
   fileId: string;

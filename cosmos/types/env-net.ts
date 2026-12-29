@@ -1,5 +1,7 @@
-// Wave 5 domain types for Cloud Environments (Base Images, Pools, Operations), Tunnels & Private Networks.
+// Domain types for Cloud Environments (Base Images, Pools, Operations), Tunnels & Private Networks.
 // Strictly acyclic leaf module; never imports client, tools, or UI modules.
+
+import type { CosmosCloneRepo, CosmosEnvVarUpsert, CosmosResourceVersion } from "./core.ts";
 
 export const COSMOS_NETWORK_REQUEST_TIMEOUT_MS = 15_000;
 export const COSMOS_IMAGE_BUILD_TIMEOUT_MS = 600_000;
@@ -15,10 +17,7 @@ export const IDEMPOTENCY_KEY_RE = /^[!-~]{1,128}$/;
 
 export type CosmosBaseImageVisibility = "tenant" | "user";
 
-export interface CosmosBaseImageRepo {
-  owner: string;
-  name: string;
-  branch?: string;
+export interface CosmosBaseImageRepo extends CosmosCloneRepo {
   host?: string;
   project?: string;
 }
@@ -39,46 +38,34 @@ export interface CosmosSandboxProvider {
   allSpaces: boolean;
 }
 
-// TUI-only secret env-var upsert entry; NEVER exposed on LLM tool schemas or returned by parsers.
-export interface CosmosBaseImageEnvVarUpsert {
-  name: string;
-  value: string;
-}
-
 // Strict names-only projection: envVarNames ONLY, never values, never raw wire objects.
-export interface CosmosBaseImageConfig {
+interface CosmosBaseImageMetadata {
   sandboxProviderId?: string;
   displayName: string;
   description?: string;
   visibility?: string;
   baseImage?: string;
   refreshEnabled?: boolean;
-  repos: CosmosBaseImageRepo[];
   envVarNames: string[];
   spaceId?: string;
   tags: Record<string, string>;
 }
 
-export interface CosmosBaseImage {
+export interface CosmosBaseImageConfig extends CosmosBaseImageMetadata {
+  repos: CosmosBaseImageRepo[];
+}
+
+export interface CosmosBaseImage extends CosmosBaseImageMetadata {
   imageId: string;
-  displayName: string;
-  description?: string;
-  visibility?: string;
-  sandboxProviderId?: string;
   sandboxProvider?: CosmosSandboxProvider;
   currentVersion?: string | number;
   status?: string;
   modalImageId?: string;
   resourceVersion?: string | number;
-  baseImage?: string;
-  refreshEnabled?: boolean;
   repos?: CosmosBaseImageRepo[];
-  envVarNames: string[];
   createdAt?: string;
   updatedAt?: string;
   createdByUserName?: string;
-  spaceId?: string;
-  tags: Record<string, string>;
 }
 
 export interface CosmosBaseImageBuild {
@@ -94,11 +81,9 @@ export interface CosmosBaseImageBuild {
   hasUpdateScript: boolean;
 }
 
-export interface CosmosBaseImageVersion {
-  resourceVersion: string | number;
-  config?: CosmosBaseImageConfig;
+export interface CosmosBaseImageVersion
+  extends Omit<CosmosResourceVersion<CosmosBaseImageConfig, string | number>, "modifiedBy" | "changeType"> {
   modifiedBy: string;
-  modifiedAt?: string;
   changeType: string;
 }
 
@@ -162,20 +147,26 @@ export interface CosmosDaemonPool {
   resourceVersion?: string | number;
 }
 
-export interface CreateBaseImageParams {
-  displayName: string;
+export interface BaseImageMutationFields {
+  sandboxProviderId?: string;
+  displayName?: string;
   description?: string;
   visibility?: CosmosBaseImageVisibility | number;
-  sandboxProviderId?: string;
   baseImage?: string;
   refreshEnabled?: boolean;
   repos?: CosmosBaseImageRepo[];
   // TUI-only secret env-var values; LLM tools must never supply this field.
-  envVarUpserts?: CosmosBaseImageEnvVarUpsert[];
+  envVarUpserts?: CosmosEnvVarUpsert[];
+  // Names-only deletion supported by both TUI and LLM via raw RMW.
+  envVarDeletes?: string[];
   tags?: Record<string, string>;
   spaceId?: string;
-  timeoutMs?: number;
   signal?: AbortSignal;
+}
+
+export interface CreateBaseImageParams extends Omit<BaseImageMutationFields, "displayName" | "envVarDeletes"> {
+  displayName: string;
+  timeoutMs?: number;
 }
 
 export interface StartCreateBaseImageParams extends CreateBaseImageParams {
@@ -189,23 +180,9 @@ export interface StartCreateBaseImageResult {
   idempotencyKey: string;
 }
 
-export interface UpdateBaseImageParams {
+export interface UpdateBaseImageParams extends BaseImageMutationFields {
   imageId: string;
   expectedResourceVersion: string | number;
-  sandboxProviderId?: string;
-  displayName?: string;
-  description?: string;
-  visibility?: CosmosBaseImageVisibility | number;
-  baseImage?: string;
-  refreshEnabled?: boolean;
-  repos?: CosmosBaseImageRepo[];
-  // TUI-only secret env-var values; omitted on non-env edits.
-  envVarUpserts?: CosmosBaseImageEnvVarUpsert[];
-  // Names-only deletion supported by both TUI and LLM via raw RMW.
-  envVarDeletes?: string[];
-  tags?: Record<string, string>;
-  spaceId?: string;
-  signal?: AbortSignal;
 }
 
 export interface DuplicateBaseImageParams {
@@ -261,31 +238,13 @@ export interface UpdateEnvironmentSnapshotResult {
   idempotencyKey: string;
 }
 
-export interface StartUpdateEnvironmentSnapshotParams {
-  environmentId: string;
-  script: string;
-  expectedCurrentVersion: string;
-  idempotencyKey?: string;
-  signal?: AbortSignal;
-}
+export type StartUpdateEnvironmentSnapshotParams = Omit<UpdateEnvironmentSnapshotParams, "timeoutMs">;
 
-export interface StartReconcileBaseImageRepositoriesParams {
+export interface StartReconcileBaseImageRepositoriesParams extends BaseImageMutationFields {
   environmentId: string;
   expectedResourceVersion?: string | number;
   expectedCurrentVersion?: string;
   idempotencyKey?: string;
-  sandboxProviderId?: string;
-  displayName?: string;
-  description?: string;
-  visibility?: CosmosBaseImageVisibility | number;
-  baseImage?: string;
-  refreshEnabled?: boolean;
-  repos?: CosmosBaseImageRepo[];
-  envVarUpserts?: CosmosBaseImageEnvVarUpsert[];
-  envVarDeletes?: string[];
-  tags?: Record<string, string>;
-  spaceId?: string;
-  signal?: AbortSignal;
 }
 
 export interface StartEnvironmentOperationResult {
@@ -337,26 +296,23 @@ export interface UpdatePoolParams {
 
 // --- Cloud Tunnels (Poseidon) ---
 
-export const COSMOS_TUNNEL_STATUS_BY_CODE: Readonly<Record<number, CosmosTunnelStatus>> = Object.freeze({
-  0: "unspecified",
-  1: "pending",
-  2: "active",
-  3: "disconnected",
-  4: "revoked",
-  5: "expired",
-  6: "closed",
-  7: "error",
-});
+// Index order matches the wire tunnel status code (0..7).
+export const COSMOS_TUNNEL_STATUSES = [
+  "unspecified",
+  "pending",
+  "active",
+  "disconnected",
+  "revoked",
+  "expired",
+  "closed",
+  "error",
+] as const;
 
-export type CosmosTunnelStatus =
-  | "unspecified"
-  | "pending"
-  | "active"
-  | "disconnected"
-  | "revoked"
-  | "expired"
-  | "closed"
-  | "error";
+export type CosmosTunnelStatus = (typeof COSMOS_TUNNEL_STATUSES)[number];
+
+export const COSMOS_TUNNEL_STATUS_BY_CODE: Readonly<Record<number, CosmosTunnelStatus>> = Object.freeze(
+  Object.fromEntries(COSMOS_TUNNEL_STATUSES.map((status, code) => [code, status])),
+);
 
 export interface CosmosTunnel {
   tunnelId: string;

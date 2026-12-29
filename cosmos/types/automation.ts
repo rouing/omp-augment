@@ -1,5 +1,7 @@
 // Domain and wire types for Augment Cosmos automation: Workflows, Webhooks, and Integrations.
 
+import type { MaybeUnavailable } from "./core.ts";
+
 // --- Workflows ---
 
 export interface CosmosWorkflow {
@@ -26,10 +28,9 @@ export interface ListWorkflowsParams {
   signal?: AbortSignal;
 }
 
-export interface ListWorkflowsResult {
+export type ListWorkflowsResult = MaybeUnavailable<{
   workflows: CosmosWorkflow[];
-  unavailable?: boolean;
-}
+}>;
 
 export interface CreateWorkflowParams {
   eventSourceId: string;
@@ -72,7 +73,7 @@ export interface DeleteWorkflowsResult {
 
 // --- Webhooks ---
 
-// Complete 57-entry catalog matching auggie-v2.mjs QMe verbatim (55 creatable; vanta & pylon excluded).
+// Complete 57-entry webhook type catalog (55 creatable; vanta & pylon excluded).
 export const COSMOS_WEBHOOK_TYPES = [
   { name: "bearer", proto: "WEBHOOK_TYPE_BEARER", numeric: 1, creatable: true },
   { name: "gitlab", proto: "WEBHOOK_TYPE_GITLAB", numeric: 2, creatable: true },
@@ -134,7 +135,7 @@ export const COSMOS_WEBHOOK_TYPES = [
 ] as const;
 
 export type CosmosWebhookTypeEntry = (typeof COSMOS_WEBHOOK_TYPES)[number];
-export type CosmosWebhookType = CosmosWebhookTypeEntry["name"];
+export type CosmosWebhookType = CosmosWebhookTypeEntry["name"] | "unknown";
 export type CreatableCosmosWebhookType = Extract<CosmosWebhookTypeEntry, { readonly creatable: true }>["name"];
 
 export const CREATABLE_COSMOS_WEBHOOK_TYPES: readonly CreatableCosmosWebhookType[] = Object.freeze(
@@ -143,12 +144,14 @@ export const CREATABLE_COSMOS_WEBHOOK_TYPES: readonly CreatableCosmosWebhookType
   ).map((entry) => entry.name),
 );
 
-export const COSMOS_WEBHOOK_TYPE_TO_PROTO: Readonly<Record<CosmosWebhookType, string>> = Object.freeze(
-  Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.name, entry.proto])) as Record<
-    CosmosWebhookType,
-    string
-  >,
-);
+// Known webhook types only ("unknown" omitted at runtime); guard lookups with Object.hasOwn.
+export const COSMOS_WEBHOOK_TYPE_TO_PROTO: Readonly<Record<Exclude<CosmosWebhookType, "unknown">, string>> =
+  Object.freeze(
+    Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.name, entry.proto])) as Record<
+      Exclude<CosmosWebhookType, "unknown">,
+      string
+    >,
+  );
 
 export const COSMOS_WEBHOOK_TYPE_FROM_PROTO: Readonly<Record<string, CosmosWebhookType>> = Object.freeze({
   WEBHOOK_TYPE_UNSPECIFIED: "bearer",
@@ -188,7 +191,7 @@ export interface CosmosWebhookSetupInstructions {
   secretSource: CosmosWebhookSecretSource;
 }
 
-// Strict allowlisted fields from auggie-v2.mjs Nue; never carries raw or secret.
+// Strict allowlisted webhook fields; never carries raw or secret.
 export interface CosmosWebhook {
   webhookId: string;
   description?: string;
@@ -201,10 +204,9 @@ export interface CosmosWebhook {
   capturedHeaders: string[];
 }
 
-export interface ListWebhooksResult {
+export type ListWebhooksResult = MaybeUnavailable<{
   webhooks: CosmosWebhook[];
-  unavailable?: boolean;
-}
+}>;
 
 export interface CreateWebhookParams {
   type: CreatableCosmosWebhookType;
@@ -280,10 +282,9 @@ export interface CosmosIntegration {
   rejectedActionCount: number;
 }
 
-export interface ListIntegrationsResult {
+export type ListIntegrationsResult = MaybeUnavailable<{
   integrations: CosmosIntegration[];
-  unavailable?: boolean;
-}
+}>;
 
 export interface InvokeIntegrationActionParams {
   integrationId: string;

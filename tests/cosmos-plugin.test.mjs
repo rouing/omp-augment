@@ -20,9 +20,9 @@ import {
   DEFAULT_COSMOS_SETTINGS,
   loadCosmosSettings,
 } from "../cosmos/settings.ts";
+import { createCosmosTransport } from "../cosmos/client.ts";
 import {
   CosmosApiError,
-  CosmosClient,
   normalizeAgentStatus,
   normalizeExecutionEnvironment,
   normalizeScope,
@@ -31,7 +31,42 @@ import {
   parseMessage,
   parseResident,
   sanitizeErrorSnippet,
-} from "../cosmos/client.ts";
+} from "../cosmos/client-core.ts";
+import { listSpaces } from "../cosmos/client/org.ts";
+import {
+  archiveAgent,
+  batchGetMessageCounts,
+  createAgentFromExpert,
+  createArtifactUpload,
+  createStandaloneAgent,
+  deleteAgent,
+  deleteHostedArtifact,
+  finalizeHostedArtifact,
+  getAgent,
+  getMessages,
+  getModels,
+  getPinnedSessions,
+  listAgents,
+  listWorkerSessions,
+  pinSession,
+  renameAgent,
+  sendMessage,
+  unarchiveAgent,
+  unpinSession,
+  updateSessionConfig,
+} from "../cosmos/client/agents.ts";
+import {
+  getEnvironment,
+  listCloudEnvironments,
+  listPoolDaemons,
+} from "../cosmos/client/env.ts";
+import {
+  getResident,
+  listResidents,
+  listResidentSessions,
+  startResident,
+  stopResident,
+} from "../cosmos/client/residents.ts";
 import {
   DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
   MAX_TRANSCRIPT_TOTAL_CHARS,
@@ -53,7 +88,10 @@ import {
   redactCosmosSecretObject,
 } from "../cosmos/format.ts";
 import {
+  getExpert,
   getExpertVersion,
+  listExperts,
+  listExpertsWithUsage,
   listExpertVersions,
   patchExpert,
 } from "../cosmos/client/experts.ts";
@@ -86,6 +124,7 @@ import {
   MUTATING_COSMOS_TOOLS,
   READ_ONLY_COSMOS_TOOLS,
   RESIDENT_LIFECYCLE_TOOLS,
+  makeFakeTransport,
   makeJsonResponse,
   makeMockPi,
   makeSettings,
@@ -93,6 +132,7 @@ import {
   withTempDir,
   writeJson,
 } from "./cosmos/helpers.mjs";
+import { resolveRuntimeHelpers } from "../cosmos/tools-shared.ts";
 import {
   createCosmosToolCallGuard,
   registerCosmosTools,
@@ -181,11 +221,11 @@ function makeExpert(overrides = {}) {
       name: "Synth Expert",
       description: "Synthetic test expert",
       initialMessages: [],
-      builtinCapabilities: ["search"],
-      capabilityNames: ["search"],
+      builtinCapabilities: ["WEB_ACCESS"],
+      capabilityNames: ["WEB_ACCESS"],
       useAllBuiltinCapabilities: false,
       capabilityInstanceIds: ["cap-inst-1"],
-      sessionConfig: { model: "synth-model", systemPrompt: "System prompt", visibility: "tenant" },
+      sessionConfig: { model: "synth-model", systemPrompt: "System prompt", visibility: "CLOUD_EXPERT_SESSION_VISIBILITY_SHARED" },
       vmConfig: {
         baseImageId: "img-synth-001",
         installGitCredentials: false,
@@ -241,7 +281,7 @@ function makeMessage(id, role, text, extraBlocks = []) {
 function makeCommandRuntime(overrides = {}) {
   return {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => makeMockClient(),
+    transportFactory: async () => makeMockClient(),
     getAttachment: () => null,
     onAttachment: () => {},
     getLifecycleSignal: () => new AbortController().signal,
@@ -264,34 +304,558 @@ function sumRemoteStringChars(value) {
   return 0;
 }
 
+function toWireSpaceSummary(s) {
+  if (!s) return undefined;
+  return { space_id: s.spaceId ?? s.space_id ?? "", display_name: s.displayName ?? s.display_name ?? "" };
+}
+
+function toWireSpace(s) {
+  if (!s) return undefined;
+  return {
+    space_id: s.spaceId ?? "",
+    display_name: s.displayName ?? "",
+    normalized_name: s.normalizedName ?? "",
+    slug: s.slug ?? "",
+    created_at: s.createdAt ?? "",
+    updated_at: s.updatedAt ?? "",
+    created_by: s.createdBy ?? "",
+    ...(s.pinnedExpertIds ? { pinned_expert_ids: s.pinnedExpertIds } : {}),
+  };
+}
+
+function toWireVmConfig(vm) {
+  if (!vm) return undefined;
+  return {
+    ...(vm.baseImage !== undefined ? { base_image: vm.baseImage } : {}),
+    ...(vm.baseImageId !== undefined ? { base_image_id: vm.baseImageId } : {}),
+    ...(vm.snapshotId !== undefined ? { snapshot_id: vm.snapshotId } : {}),
+    ...(vm.imageSource !== undefined ? { image_source: vm.imageSource } : {}),
+    ...(vm.cpuCores !== undefined ? { cpu_cores: vm.cpuCores } : {}),
+    ...(vm.memoryMib !== undefined ? { memory_mib: vm.memoryMib } : {}),
+    ...(vm.timeoutSeconds !== undefined ? { timeout_seconds: vm.timeoutSeconds } : {}),
+    ...(vm.idleTimeoutSeconds !== undefined ? { idle_timeout_seconds: vm.idleTimeoutSeconds } : {}),
+    ...(vm.installGitCredentials !== undefined ? { install_git_credentials: vm.installGitCredentials } : {}),
+    ...(vm.installUserSecrets !== undefined ? { install_user_secrets: vm.installUserSecrets } : {}),
+    ...(vm.cloneRepos ? { clone_repos: vm.cloneRepos } : {}),
+    ...(vm.envVarNames ? { environment_variables: vm.envVarNames.map((name) => ({ name })) } : {}),
+  };
+}
+
+function toWireSessionConfig(sc) {
+  if (!sc) return undefined;
+  return {
+    ...(sc.model !== undefined ? { model: sc.model } : {}),
+    ...(sc.reasoningEffort !== undefined ? { reasoning_effort: sc.reasoningEffort } : {}),
+    ...(sc.includeDefaultSystemPrompt !== undefined ? { include_default_system_prompt: sc.includeDefaultSystemPrompt } : {}),
+    ...(sc.systemPrompt !== undefined ? { system_prompt: sc.systemPrompt } : {}),
+    ...(sc.visibility !== undefined ? { visibility: sc.visibility } : {}),
+    ...(sc.autoCleanupOnIdle !== undefined ? { auto_cleanup_on_idle: sc.autoCleanupOnIdle } : {}),
+  };
+}
+
+function toWireExpertConfig(cfg) {
+  if (!cfg) return undefined;
+  return {
+    ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+    ...(cfg.description !== undefined ? { description: cfg.description } : {}),
+    ...(cfg.initialMessages ? { initial_messages: cfg.initialMessages } : {}),
+    ...(cfg.builtinCapabilities ? { builtin_capabilities: cfg.builtinCapabilities } : {}),
+    ...(cfg.capabilityNames ? { capability_names: cfg.capabilityNames } : {}),
+    ...(cfg.useAllBuiltinCapabilities !== undefined ? { use_all_builtin_capabilities: cfg.useAllBuiltinCapabilities } : {}),
+    ...(cfg.capabilityInstanceIds ? { capability_instance_ids: cfg.capabilityInstanceIds } : {}),
+    ...(cfg.sessionConfig ? { session_config: toWireSessionConfig(cfg.sessionConfig) } : {}),
+    ...(cfg.vmConfig ? { vm_config: toWireVmConfig(cfg.vmConfig) } : {}),
+    ...(cfg.poolId || cfg.daemonVmId ? { routing_target: { ...(cfg.poolId ? { pool_id: cfg.poolId } : {}), ...(cfg.daemonVmId ? { daemon_vm_id: cfg.daemonVmId } : {}) } } : {}),
+    ...(cfg.workerExpertIds ? { worker_expert_ids: cfg.workerExpertIds } : {}),
+    ...(cfg.useAllExpertsAsWorkers !== undefined ? { use_all_experts_as_workers: cfg.useAllExpertsAsWorkers } : {}),
+    ...(cfg.userInstructions !== undefined ? { user_instructions: cfg.userInstructions } : {}),
+    ...(cfg.placeholderText !== undefined ? { placeholder_text: cfg.placeholderText } : {}),
+    ...(cfg.mcpConfigIds ? { mcp_config_ids: cfg.mcpConfigIds } : cfg.mcpConfigIdsCount ? { mcp_config_ids: Array.from({ length: cfg.mcpConfigIdsCount }, (_, i) => `mcp-${i}`) } : {}),
+    ...(cfg.skillPins ? { has_skill_pins: true, skill_ids: cfg.skillPins.skillIds ?? [], only_pinned_skills: Boolean(cfg.skillPins.onlyPinned) } : {}),
+    ...(cfg.hidden !== undefined ? { hidden: cfg.hidden } : {}),
+    ...(cfg.tags ? { tags: cfg.tags } : {}),
+  };
+}
+
+function toWireExpert(exp) {
+  if (!exp) return undefined;
+  return {
+    expert_id: exp.expertId ?? "",
+    ...(exp.slug !== undefined ? { slug: exp.slug } : {}),
+    ...(exp.scope !== undefined ? { scope: exp.scope } : {}),
+    ...(exp.config ? { config: toWireExpertConfig(exp.config) } : {}),
+    ...(exp.userId !== undefined ? { user_id: exp.userId } : {}),
+    ...(exp.createdAt !== undefined ? { created_at: exp.createdAt } : {}),
+    ...(exp.updatedAt !== undefined ? { updated_at: exp.updatedAt } : {}),
+    ...(exp.resourceVersion !== undefined ? { resource_version: String(exp.resourceVersion) } : {}),
+    ...(exp.deletedAt !== undefined ? { deleted_at: exp.deletedAt } : {}),
+    ...(exp.effectiveRole !== undefined ? { effective_role: exp.effectiveRole } : {}),
+    ...(exp.spaceSummary ? { space_summary: toWireSpaceSummary(exp.spaceSummary) } : {}),
+  };
+}
+
+function toWireAgent(a, fallbackParentId) {
+  if (!a) return undefined;
+  const parentAgentId = a.parentAgentId ?? fallbackParentId;
+  return {
+    agent_id: a.agentId ?? "",
+    agent_name: a.agentName ?? "",
+    ...(a.status !== undefined ? { status: a.status } : {}),
+    ...(a.capabilities ? { capabilities: a.capabilities } : {}),
+    ...(a.createdAt !== undefined ? { created_at: a.createdAt } : {}),
+    ...(a.updatedAt !== undefined ? { updated_at: a.updatedAt } : {}),
+    ...(a.tags ? { tags: a.tags } : {}),
+    ...(a.expertId !== undefined ? { expert_id: a.expertId } : {}),
+    ...(a.spaceId !== undefined ? { space_id: a.spaceId } : {}),
+    ...(a.workflowId !== undefined ? { workflow_id: a.workflowId } : {}),
+    ...(a.model !== undefined ? { model: a.model } : {}),
+    ...(a.reasoningEffort !== undefined ? { reasoning_effort: a.reasoningEffort } : {}),
+    ...(a.environmentId !== undefined ? { environment_id: a.environmentId } : {}),
+    ...(a.daemonId !== undefined ? { daemon_id: a.daemonId } : {}),
+    ...(a.daemonPoolId !== undefined ? { daemon_pool_id: a.daemonPoolId } : {}),
+    ...(parentAgentId !== undefined ? { parent_agent_id: parentAgentId } : {}),
+    ...(a.archived !== undefined ? { archived: a.archived } : {}),
+    ...(a.executionEnvironment !== undefined ? { execution_environment: a.executionEnvironment } : {}),
+    ...(a.residentId !== undefined ? { resident_id: a.residentId } : {}),
+    ...(a.vmStatus !== undefined ? { vm_status: a.vmStatus } : {}),
+    ...(a.vmErrorMessage !== undefined ? { vm_error_message: a.vmErrorMessage } : {}),
+  };
+}
+
+function toWireBlock(b) {
+  if (typeof b === "string") return b;
+  if (!b || typeof b !== "object") return b;
+  if (b.kind === "text") return { text: { text: b.text ?? "" } };
+  if (b.kind === "tool_use") return { tool_use: { tool_use_id: b.toolUseId ?? "", tool_name: b.toolName ?? "", input_json: b.inputJson ?? "{}" } };
+  if (b.kind === "tool_result") return { tool_result: { tool_use_id: b.toolUseId ?? "", content: b.content ?? "", is_error: Boolean(b.isError) } };
+  if (b.kind === "thinking") return { thinking: { content: b.content ?? "", ...(b.summary !== undefined ? { summary: b.summary } : {}), ...(b.provider !== undefined ? { provider: b.provider } : {}) } };
+  if (b.kind === "external_event") return { external_event: { source: b.source ?? "", event_type: b.eventType ?? "", summary: b.summary ?? "" } };
+  return b;
+}
+
+function toWireMessage(m) {
+  if (!m) return undefined;
+  return {
+    id: m.id ?? "",
+    role: m.role ?? "unknown",
+    ...(m.createdAt !== undefined ? { created_at: m.createdAt } : {}),
+    content: Array.isArray(m.blocks) ? m.blocks.map(toWireBlock) : (m.text !== undefined ? [m.text] : []),
+  };
+}
+
+function toWireResident(r) {
+  if (!r) return undefined;
+  const cfg = r.config;
+  const ov = cfg?.overrides;
+  const env = ov?.environment;
+  return {
+    resident_id: r.residentId ?? "",
+    ...(r.scope !== undefined ? { scope: r.scope } : {}),
+    ...(cfg ? {
+      config: {
+        ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        ...(cfg.description !== undefined ? { description: cfg.description } : {}),
+        ...(cfg.expertId !== undefined ? { expert_id: cfg.expertId } : {}),
+        ...(cfg.initialMessage !== undefined ? { initial_message: cfg.initialMessage } : {}),
+        ...(cfg.runAsUserId !== undefined ? { run_as_user_id: cfg.runAsUserId } : {}),
+        ...(cfg.presence !== undefined ? { presence: cfg.presence } : {}),
+        ...(cfg.icon !== undefined ? { icon: cfg.icon } : {}),
+        ...(cfg.tags ? { tags: cfg.tags } : {}),
+        ...(ov ? {
+          overrides: {
+            ...(ov.model !== undefined ? { model: ov.model } : {}),
+            ...(ov.reasoningEffort !== undefined ? { reasoning_effort: ov.reasoningEffort } : {}),
+            ...(env?.type === "base_image" ? { vm_config: { base_image_id: env.baseImageId, resources: { cpu_cores: env.cpuCores, memory_mib: env.memoryMib } } } : {}),
+            ...(env?.type === "daemon" ? { daemon_vm_id: env.daemonVmId } : {}),
+            ...(env?.type === "pool" ? { daemon_pool_id: env.daemonPoolId } : {}),
+          },
+        } : {}),
+      },
+    } : {}),
+    ...(r.userId !== undefined ? { user_id: r.userId } : {}),
+    ...(r.createdAt !== undefined ? { created_at: r.createdAt } : {}),
+    ...(r.updatedAt !== undefined ? { updated_at: r.updatedAt } : {}),
+    ...(r.resourceVersion !== undefined ? { resource_version: String(r.resourceVersion) } : {}),
+    ...(r.currentAgentId !== undefined ? { current_agent_id: r.currentAgentId } : {}),
+    ...(r.startedAt !== undefined ? { started_at: r.startedAt } : {}),
+    ...(r.effectiveRole !== undefined ? { effective_role: r.effectiveRole } : {}),
+    ...(r.deletedAt !== undefined ? { deleted_at: r.deletedAt } : {}),
+    ...(r.spaceSummary ? { space_summary: toWireSpaceSummary(r.spaceSummary) } : {}),
+    ...(r.presenceError !== undefined ? { presence_status: { slack: { error: r.presenceError } } } : {}),
+  };
+}
+
+function toWireSkill(s) {
+  if (!s) return undefined;
+  return {
+    skill_id: s.skillId ?? "",
+    slug: s.slug ?? "",
+    description: s.description ?? "",
+    ...(s.ownerUserId !== undefined ? { owner_user_id: s.ownerUserId } : {}),
+    ...(s.visibility !== undefined ? { visibility: s.visibility } : {}),
+    ...(s.source !== undefined ? { source: s.source } : {}),
+    ...(s.upstream !== undefined ? { upstream: s.upstream } : {}),
+    ...(s.publishedVersion !== undefined ? { published_version: s.publishedVersion } : {}),
+    ...(s.latestVersion !== undefined ? { latest_version: s.latestVersion } : {}),
+    pending_review_count: s.pendingReviewCount ?? 0,
+    can_edit: Boolean(s.canEdit),
+    ...(s.effectiveRole !== undefined ? { effective_role: s.effectiveRole } : {}),
+    ...(s.spaceIds ? { space_ids: s.spaceIds } : {}),
+    ...(s.manualOnly !== undefined ? { manual_only: s.manualOnly } : {}),
+    ...(s.runtimePath !== undefined ? { runtime_path: s.runtimePath } : {}),
+    ...(s.resourceVersion !== undefined ? { resource_version: s.resourceVersion } : {}),
+    ...(s.updatedAt !== undefined ? { updated_at: s.updatedAt } : {}),
+  };
+}
+
+function toWireSkillVersion(v) {
+  if (!v) return undefined;
+  return {
+    number: v.number ?? 0,
+    state: v.state ?? "unknown",
+    ...(v.changeNote !== undefined ? { change_note: v.changeNote } : {}),
+    checks: Array.isArray(v.checks) ? v.checks : [],
+    file_count: v.fileCount ?? (Array.isArray(v.files) ? v.files.length : 0),
+    files: Array.isArray(v.files) ? v.files : [],
+  };
+}
+
+function toWireEventSource(s) {
+  if (!s) return undefined;
+  const rawCfg = s.config && typeof s.config === "object" ? s.config : {};
+  const hasTypedKey = Object.keys(rawCfg).some((k) => /(_config|Config)$/.test(k));
+  const typeKey = `${s.eventSourceType && s.eventSourceType !== "unknown" ? s.eventSourceType : "webhook"}_config`;
+  return {
+    ...(hasTypedKey ? rawCfg : Object.keys(rawCfg).length > 0 ? { [typeKey]: rawCfg } : {}),
+    event_source_id: s.eventSourceId ?? "",
+    name: s.name ?? "",
+    event_source_type: s.eventSourceType ?? "unknown",
+    active: s.active ?? true,
+    ...(s.resourceVersion !== undefined ? { resource_version: String(s.resourceVersion) } : {}),
+    ...(s.slug !== undefined ? { slug: s.slug } : {}),
+  };
+}
+
+function toWireEnv(e) {
+  if (!e) return undefined;
+  return {
+    id: e.id ?? "",
+    kind: e.kind ?? "base_image",
+    display_name: e.displayName ?? e.id ?? "",
+    ...(e.description !== undefined ? { description: e.description } : {}),
+    ...(e.visibility !== undefined ? { visibility: e.visibility } : {}),
+    ...(e.sandboxProviderId !== undefined ? { sandbox_provider_id: e.sandboxProviderId } : {}),
+    ...(e.currentVersion !== undefined ? { current_version: e.currentVersion } : {}),
+    ...(e.status !== undefined ? { status: e.status } : {}),
+    ...(e.poolStatus ? { pool_status: { daemons_online: e.poolStatus.daemonsOnline, slots_total: e.poolStatus.slotsTotal, slots_in_use: e.poolStatus.slotsInUse } } : {}),
+    ...(e.unpooled ? { unpooled: { vm_id: e.unpooled.vmId, workspace_path: e.unpooled.workspacePath, max_agents: e.unpooled.maxAgents, current_agent_count: e.unpooled.currentAgentCount } } : {}),
+  };
+}
+
+function throwIfUnavailable(res, endpoint) {
+  if (res && typeof res === "object" && res.unavailable === true) {
+    throw new CosmosApiError({ message: "unavailable", status: 404, code: "HTTP_404", retryable: false, endpoint });
+  }
+}
+
 function makeMockClient(overrides = {}) {
   const calls = [];
-  const track = (name, fn) => async (...args) => {
-    calls.push({ name, args });
-    return fn(...args);
+  const handlers = {
+    listSpaces: async () => ({ spaces: [] }),
+    listExperts: async () => ({ experts: [makeExpert()] }),
+    listExpertsWithUsage: async () => ({ recentlyUsed: [], popular: [], other: [] }),
+    getExpert: async () => makeExpert(),
+    createAgentFromExpert: async () => ({ agentId: AGENT_ID, agentName: "Created" }),
+    listAgents: async () => ({ agents: [makeAgent()], hasMore: false }),
+    getAgent: async () => makeAgent(),
+    getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+    batchGetMessageCounts: async () => ({}),
+    sendMessage: async () => {},
+    listResidents: async () => ({ residents: [makeResident()] }),
+    getResident: async () => makeResident(),
+    listResidentSessions: async () => ({ sessions: [] }),
+    startResident: async () => ({ resident: makeResident(), agent: makeAgent() }),
+    stopResident: async () => ({ resident: makeResident() }),
+    ...overrides,
   };
-  const client = {
+  let workerPageCount = 0;
+  let workerTruncatedResult = null;
+  const invoke = async (name, args, endpoint) => {
+    calls.push({ name, args, endpoint });
+    if (typeof handlers[name] !== "function") {
+      throw new Error(`Unmocked Cosmos handler: ${name} (${endpoint})`);
+    }
+    return handlers[name](...args);
+  };
+  const fake = makeFakeTransport(async (endpoint, rawBody, reqOpts) => {
+    const body = rawBody && typeof rawBody === "object" ? rawBody : {};
+    const signal = reqOpts?.signal;
+    switch (endpoint) {
+      case "/cloud-spaces/spaces/list": {
+        const res = await invoke("listSpaces", [signal], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { spaces: (res.spaces ?? []).map(toWireSpace) };
+      }
+      case "/cloud-experts/experts/list": {
+        const res = await invoke("listExperts", [{
+          ...(body.space_id !== undefined ? { spaceId: body.space_id } : {}),
+          ...(body.search_query !== undefined ? { searchQuery: body.search_query } : {}),
+          ...(body.include_deleted !== undefined ? { includeDeleted: body.include_deleted } : {}),
+          ...(body.limit !== undefined ? { limit: body.limit } : {}),
+          ...(signal ? { signal } : {}),
+        }], endpoint);
+        return { experts: (res.experts ?? []).map(toWireExpert), ...(res.nextPageToken ? { next_page_token: res.nextPageToken } : {}) };
+      }
+      case "/cloud-experts/experts/list-with-usage": {
+        const res = await invoke("listExpertsWithUsage", [{ ...(body.space_id !== undefined ? { spaceId: body.space_id } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        const wrap = (arr) => (arr ?? []).map((e) => ({ expert: toWireExpert(e.expert ?? e), last_used_at: e.lastUsedAt, weekly_active_users: e.weeklyActiveUsers }));
+        return { recently_used: wrap(res.recentlyUsed), popular: wrap(res.popular), other: wrap(res.other) };
+      }
+      case "/cloud-experts/experts/get": {
+        const res = await invoke("getExpert", [body.expert_id, signal], endpoint);
+        return { expert: toWireExpert(res) };
+      }
+      case "/cloud-experts/experts/update": {
+        const res = await invoke("patchExpert", [{ expertId: body.expert_id, name: body.config?.name, config: body.config, expectedResourceVersion: body.expected_resource_version, signal }], endpoint);
+        return { expert: toWireExpert(res) };
+      }
+      case "/cloud-experts/experts/versions/list": {
+        const res = await invoke("listExpertVersions", [{ expertId: body.expert_id, ...(body.limit !== undefined ? { limit: body.limit } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        return { versions: (res.versions ?? []).map((v) => ({ resource_version: v.resourceVersion, config: toWireExpertConfig(v.config), scope: v.scope, modified_by: v.modifiedBy, modified_at: v.modifiedAt, change_type: v.changeType })) };
+      }
+      case "/cloud-experts/experts/versions/get": {
+        const v = await invoke("getExpertVersion", [{ expertId: body.expert_id, resourceVersion: body.resource_version, ...(signal ? { signal } : {}) }], endpoint);
+        return { version: v ? { resource_version: v.resourceVersion, config: toWireExpertConfig(v.config), scope: v.scope, modified_by: v.modifiedBy, modified_at: v.modifiedAt, change_type: v.changeType } : null };
+      }
+      case "/cloud-experts/experts/create-agent": {
+        const res = await invoke("createAgentFromExpert", [{
+          expertId: body.expert_id,
+          ...(body.agent_name !== undefined ? { agentName: body.agent_name } : {}),
+          ...(body.initial_message !== undefined ? { initialMessage: body.initial_message } : {}),
+          ...(body.idempotency_key !== undefined ? { idempotencyKey: body.idempotency_key } : {}),
+          ...(body.space_id !== undefined ? { spaceId: body.space_id } : {}),
+          ...(body.routing_target ? { routingTarget: { ...(body.routing_target.pool_id ? { poolId: body.routing_target.pool_id } : {}), ...(body.routing_target.daemon_vm_id ? { daemonVmId: body.routing_target.daemon_vm_id } : {}) } } : {}),
+          ...(signal ? { signal } : {}),
+        }], endpoint);
+        return { agent: { agent_id: res.agentId, agent_name: res.agentName } };
+      }
+      case "/cloud-agents/agents/list": {
+        if (typeof body.parent_agent_id === "string" && body.include_archived === true && typeof handlers.listWorkerSessions === "function") {
+          if (body.page_token && workerTruncatedResult) {
+            workerPageCount += 1;
+            const more = workerPageCount <= 20;
+            if (!more) workerTruncatedResult = null;
+            return { agents: [], has_more: more, next_page_token: more ? `wk-p${workerPageCount}` : "" };
+          }
+          const res = await invoke("listWorkerSessions", [body.parent_agent_id, { limit: body.limit, includeArchived: body.include_archived, signal }], endpoint);
+          if (res.truncated) {
+            workerPageCount = 1;
+            workerTruncatedResult = true;
+            return { agents: (res.workers ?? []).map((w) => toWireAgent(w, body.parent_agent_id)), has_more: true, next_page_token: "wk-p1" };
+          }
+          return { agents: (res.workers ?? []).map((w) => toWireAgent(w, body.parent_agent_id)), has_more: false };
+        }
+        const res = await invoke("listAgents", [{
+          ...(body.limit !== undefined ? { limit: body.limit } : {}),
+          ...(body.parent_agent_id !== undefined ? { parentAgentId: body.parent_agent_id } : {}),
+          ...(body.include_olac_shared !== undefined ? { includeOlacShared: body.include_olac_shared } : {}),
+          ...(body.space_id !== undefined ? { spaceId: body.space_id } : {}),
+          ...(body.search_query !== undefined ? { searchQuery: body.search_query } : {}),
+          ...(body.include_archived !== undefined ? { includeArchived: body.include_archived } : {}),
+          ...(body.expert_id !== undefined ? { expertId: body.expert_id } : {}),
+          ...(body.created_after !== undefined ? { createdAfter: body.created_after } : {}),
+          ...(body.created_before !== undefined ? { createdBefore: body.created_before } : {}),
+          ...(body.include_shared !== undefined ? { includeShared: body.include_shared } : {}),
+          ...(body.page_token !== undefined ? { pageToken: body.page_token } : {}),
+          ...(signal ? { signal } : {}),
+        }], endpoint);
+        return { agents: (res.agents ?? []).map((a) => toWireAgent(a)), has_more: Boolean(res.hasMore), ...(res.nextPageToken ? { next_page_token: res.nextPageToken } : {}) };
+      }
+      case "/cloud-agents/agents/get":
+        return { agent: toWireAgent(await invoke("getAgent", [body.agent_id, signal], endpoint)) };
+      case "/cloud-agents/agents/get-messages": {
+        const res = await invoke("getMessages", [{ agentId: body.agent_id, ...(body.limit !== undefined ? { limit: body.limit } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        return {
+          messages: (res.messages ?? []).map(toWireMessage),
+          ...(res.agentStatus !== undefined ? { agent_status: res.agentStatus } : {}),
+          has_next: Boolean(res.hasNext),
+          has_newer: Boolean(res.hasNewer),
+        };
+      }
+      case "/cloud-agents/agents/batch-get-message-counts":
+        return { counts_by_agent_id: await invoke("batchGetMessageCounts", [body.agent_ids ?? [], signal], endpoint) };
+      case "/cloud-agents/agents/send-message":
+        await invoke("sendMessage", [{ agentId: body.agent_id, message: body.message, ...(signal ? { signal } : {}) }], endpoint);
+        return {};
+      case "/get-models": {
+        const res = await invoke("getModels", [signal], endpoint);
+        const registry = {};
+        for (const m of res.models ?? []) {
+          registry[m.id] = {
+            displayName: m.displayName,
+            ...(m.shortName !== undefined ? { shortName: m.shortName } : {}),
+            ...(m.effortLevels ? { effortLevels: m.effortLevels } : {}),
+            ...(m.defaultEffortLevel !== undefined ? { defaultEffortLevel: m.defaultEffortLevel } : {}),
+          };
+        }
+        return { ...(res.defaultModel !== undefined ? { default_model: res.defaultModel } : {}), feature_flags: { model_info_registry: JSON.stringify(registry) } };
+      }
+      case "/cloud-agents/agents/update-session-config":
+        await invoke("updateSessionConfig", [{ agentId: body.agent_id, model: body.session_config?.model, ...(signal ? { signal } : {}) }], endpoint);
+        return {};
+      case "/cloud-agents/agents/rename":
+        return { agent: toWireAgent(await invoke("renameAgent", [body.agent_id, body.new_name, signal], endpoint)) };
+      case "/cloud-agents/agents/archive":
+        await invoke("archiveAgent", [body.agent_id, signal], endpoint);
+        return {};
+      case "/cloud-agents/agents/unarchive":
+        await invoke("unarchiveAgent", [body.agent_id, signal], endpoint);
+        return {};
+      case "/cloud-agents/agents/delete":
+        await invoke("deleteAgent", [body.agent_id, signal], endpoint);
+        return { success: true };
+      case "/settings/get-poseidon-user-settings": {
+        const res = await invoke("getPinnedSessions", [signal], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { pinned_order: (res.pinned ?? []).map((p) => ({ session_id: p.sessionId, ...(p.projectId ? { project_id: p.projectId } : {}) })) };
+      }
+      case "/settings/pin-poseidon-session":
+        await invoke("pinSession", [body.session_id, signal], endpoint);
+        return {};
+      case "/settings/unpin-poseidon-session":
+        await invoke("unpinSession", [body.session_id, signal], endpoint);
+        return {};
+      case "/cloud-agents/agents/create":
+        return {
+          agent: toWireAgent(await invoke("createStandaloneAgent", [{
+            agentName: body.agent_name,
+            ...(body.session_config?.model !== undefined ? { model: body.session_config.model } : {}),
+            ...(body.initial_message !== undefined ? { initialMessage: body.initial_message } : {}),
+            ...(body.tags ? { tags: body.tags } : {}),
+            ...(signal ? { signal } : {}),
+          }], endpoint)),
+        };
+      case "/cloud-agents/artifacts/create-upload": {
+        const res = await invoke("createArtifactUpload", [{ mediaType: body.media_type, sizeBytes: body.size_bytes, sha256Hex: body.sha256_hex, ...(body.label ? { label: body.label } : {}), ...(body.filename ? { filename: body.filename } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        return { hosted_artifact_id: res.hostedArtifactId, signed_put_url: res.signedPutUrl, required_headers: res.requiredHeaders ?? {}, ...(res.signedUrlExpiresAt ? { signed_url_expires_at: res.signedUrlExpiresAt } : {}) };
+      }
+      case "/cloud-agents/artifacts/finalize": {
+        const res = await invoke("finalizeHostedArtifact", [{ hostedArtifactId: body.hosted_artifact_id, ...(body.filename ? { filename: body.filename } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        return { artifact: { hosted_artifact_id: res.hostedArtifactId, visibility: res.visibility, media_type: res.mediaType, size_bytes: res.sizeBytes, sha256_hex: res.sha256Hex, canonical_url: res.canonicalUrl } };
+      }
+      case "/cloud-agents/artifacts/delete":
+        await invoke("deleteHostedArtifact", [body.canonical_url ?? body.hosted_artifact_id, signal], endpoint);
+        return {};
+      case "/cloud-residents/residents/list": {
+        const res = await invoke("listResidents", [{ ...(body.space_id !== undefined ? { spaceId: body.space_id } : {}), ...(body.search_query !== undefined ? { searchQuery: body.search_query } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { residents: (res.residents ?? []).map(toWireResident) };
+      }
+      case "/cloud-residents/residents/get":
+        return { resident: toWireResident(await invoke("getResident", [body.resident_id, signal], endpoint)) };
+      case "/cloud-residents/residents/sessions/list": {
+        const res = await invoke("listResidentSessions", [body.resident_id, signal], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { sessions: (res.sessions ?? []).map((s) => ({ agent_id: s.agentId, status: s.status, started_at: s.startedAt, ended_at: s.endedAt })) };
+      }
+      case "/cloud-residents/residents/start": {
+        const res = await invoke("startResident", [{ residentId: body.resident_id, ...(signal ? { signal } : {}) }], endpoint);
+        return { resident: toWireResident(res.resident), ...(res.agent ? { agent: toWireAgent(res.agent) } : {}) };
+      }
+      case "/cloud-residents/residents/stop": {
+        const res = await invoke("stopResident", [body.resident_id, signal], endpoint);
+        return { resident: toWireResident(res.resident) };
+      }
+      case "/cloud-environments/environments/list": {
+        const res = await invoke("listCloudEnvironments", [{ ...(body.kinds ? { kinds: body.kinds } : {}), ...(body.space_id ? { spaceId: body.space_id } : {}), ...(signal ? { signal } : {}) }], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { environment_summaries: (res.environments ?? []).map(toWireEnv) };
+      }
+      case "/cloud-environments/pools/daemons/list": {
+        const res = await invoke("listPoolDaemons", [body.pool_id, signal], endpoint);
+        return { daemons: (res.daemons ?? []).map((d) => ({ vm_id: d.vmId, name: d.name, slots_total: d.slotsTotal, slots_in_use: d.slotsInUse, workspace_path: d.workspacePath, connected_at: d.connectedAt, last_heartbeat: d.lastHeartbeat, pool_id: d.poolId, cli_version: d.cliVersion })) };
+      }
+      case "/cloud-agents/skills/list": {
+        const res = await invoke("listSkills", [{ query: body.query, spaceId: body.space_id, ...(signal ? { signal } : {}) }], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { skills: (res.skills ?? []).map(toWireSkill) };
+      }
+      case "/cloud-agents/skills/get": {
+        const res = await invoke("getSkill", [body.skill_id, signal], endpoint);
+        return { skill: toWireSkill(res.skill), ...(res.current ? { current: toWireSkillVersion(res.current) } : {}), versions: (res.versions ?? []).map(toWireSkillVersion) };
+      }
+      case "/cloud-agents/skills/create": {
+        const res = await invoke("createSkill", [{ files: body.files, changeNote: body.change_note, spaceIds: body.space_ids, allSpaces: body.all_spaces, ...(signal ? { signal } : {}) }], endpoint);
+        return { skill: toWireSkill(res.skill), ...(res.version ? { version: toWireSkillVersion(res.version) } : {}) };
+      }
+      case "/cloud-agents/skills/preview-import": {
+        const res = await invoke("previewSkillImport", [body.source, signal], endpoint);
+        return { repo: res.repo, ref: res.ref, commit_sha: res.commitSha, candidates: (res.candidates ?? []).map((c) => ({ path: c.path, name: c.name, description: c.description, file_count: c.fileCount, existing_skill_id: c.existingSkillId, audits: c.audits ?? [] })) };
+      }
+      case "/cloud-agents/skills/import": {
+        const res = await invoke("importSkills", [{ source: body.source, paths: body.paths, spaceIds: body.space_ids, allSpaces: body.all_spaces, ...(signal ? { signal } : {}) }], endpoint);
+        return { skills: (res.skills ?? []).map(toWireSkill), errors: res.errors ?? [] };
+      }
+      case "/cloud-agents/skills/propose-version": {
+        const res = await invoke("proposeSkillVersion", [{ skillId: body.skill_id, files: body.files, changeNote: body.change_note, expectedResourceVersion: body.expected_resource_version, ...(signal ? { signal } : {}) }], endpoint);
+        return { skill: toWireSkill(res.skill), ...(res.version ? { version: toWireSkillVersion(res.version) } : {}) };
+      }
+      case "/cloud-triggers/event-sources/list": {
+        const res = await invoke("listEventSources", [signal], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return { event_sources_json: JSON.stringify((res.eventSources ?? []).map(toWireEventSource)) };
+      }
+      case "/cloud-triggers/event-sources/get": {
+        const res = await invoke("getEventSource", [body.event_source_id, signal], endpoint);
+        return { event_source_json: JSON.stringify(toWireEventSource(res)) };
+      }
+      case "/cloud-triggers/event-sources/create": {
+        const res = await invoke("createEventSource", [{ ...body, signal }], endpoint);
+        return { event_source_json: JSON.stringify(toWireEventSource(res)) };
+      }
+      case "/cloud-triggers/event-sources/update": {
+        const parsed = typeof body.event_source_json === "string" ? JSON.parse(body.event_source_json) : {};
+        const res = await invoke("patchEventSource", [{
+          ...parsed,
+          ...body,
+          eventSourceId: body.event_source_id ?? parsed.event_source_id,
+          ...(body.expected_resource_version !== undefined ? { expectedResourceVersion: body.expected_resource_version } : {}),
+          signal,
+        }], endpoint);
+        return { event_source_json: JSON.stringify(toWireEventSource(res)) };
+      }
+      case "/cloud-triggers/event-sources/delete": {
+        const res = await invoke("deleteEventSources", [body.event_source_ids ?? [], signal], endpoint);
+        return { success: res.success, deleted_ids: res.deletedIds, failed_ids: res.failedIds };
+      }
+      case "/cloud-events/events/list": {
+        const res = await invoke("listEvents", [{
+          ...(body.limit !== undefined ? { limit: body.limit } : {}),
+          ...(body.page_token !== undefined ? { pageToken: body.page_token } : {}),
+          ...(body.source !== undefined ? { source: body.source } : {}),
+          ...(body.event_type !== undefined ? { eventType: body.event_type } : {}),
+          ...(body.since !== undefined ? { since: body.since } : {}),
+          ...(body.until !== undefined ? { until: body.until } : {}),
+          ...(body.filter_payload !== undefined ? { filterPayload: body.filter_payload } : {}),
+          ...(signal ? { signal } : {}),
+        }], endpoint);
+        throwIfUnavailable(res, endpoint);
+        return {
+          events: (res.events ?? []).map((e) => ({ event_id: e.eventId, source: e.source, event_type: e.eventType, payload_json: e.payloadJson, received_at: e.receivedAt, tenant_id: e.tenantId, user_id: e.userId })),
+          ...(res.nextPageToken ? { next_page_token: res.nextPageToken } : {}),
+          ...(res.totalCount !== undefined ? { total_count: res.totalCount } : {}),
+        };
+      }
+      default:
+        throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+    }
+  }, { tenantOrigin: TENANT });
+  return {
+    ...fake.transport,
+    transport: fake.transport,
+    transportFactory: fake.transportFactory,
     calls,
-    listSpaces: track("listSpaces", async () => ({ spaces: [] })),
-    listExperts: track("listExperts", async () => ({ experts: [makeExpert()] })),
-    listExpertsWithUsage: track("listExpertsWithUsage", async () => ({ recentlyUsed: [], popular: [], other: [] })),
-    getExpert: track("getExpert", async () => makeExpert()),
-    createAgentFromExpert: track("createAgentFromExpert", async () => ({ agentId: AGENT_ID, agentName: "Created" })),
-    listAgents: track("listAgents", async () => ({ agents: [makeAgent()], hasMore: false })),
-    getAgent: track("getAgent", async () => makeAgent()),
-    getMessages: track("getMessages", async () => ({ messages: [], hasNext: false, hasNewer: false })),
-    batchGetMessageCounts: track("batchGetMessageCounts", async () => ({})),
-    sendMessage: track("sendMessage", async () => {}),
-    listResidents: track("listResidents", async () => ({ residents: [makeResident()] })),
-    getResident: track("getResident", async () => makeResident()),
-    listResidentSessions: track("listResidentSessions", async () => ({ sessions: [] })),
-    startResident: track("startResident", async () => ({ resident: makeResident(), agent: makeAgent() })),
-    stopResident: track("stopResident", async () => ({ resident: makeResident() })),
   };
-  for (const [k, v] of Object.entries(overrides)) {
-    client[k] = track(k, v);
-  }
-  return client;
 }
 
 function displayWidth(text) {
@@ -478,7 +1042,7 @@ test("cosmos/settings: precedence project (.omp only) > global > env > default, 
 // 3. HTTP Client, Parsers & Secret Stripping (cosmos/client.ts)
 // ---------------------------------------------------------------------------
 
-test("cosmos/client: round-trips all 16 endpoints with redirect:error and required headers", async () => {
+test("cosmos/client: round-trips all 15 endpoints with redirect:error and required headers", async () => {
   const seen = [];
   const fetchImpl = async (url, init) => {
     const pathname = new URL(url).pathname;
@@ -493,7 +1057,6 @@ test("cosmos/client: round-trips all 16 endpoints with redirect:error and requir
 
     const map = {
       "/cloud-spaces/spaces/list": { spaces: [{ space_id: SPACE_ID, display_name: "Space 1" }] },
-      "/cloud-spaces/spaces/get": { space: { space_id: SPACE_ID, display_name: "Space 1" } },
       "/cloud-experts/experts/list": { experts: [{ expert_id: EXPERT_ID, scope: "CLOUD_RESIDENT_SCOPE_TENANT" }] },
       "/cloud-experts/experts/list-with-usage": { recently_used: [{ expert: { expert_id: EXPERT_ID } }], popular: [], other: [] },
       "/cloud-experts/experts/get": { expert: { expert_id: EXPERT_ID, scope: 1 } },
@@ -513,28 +1076,27 @@ test("cosmos/client: round-trips all 16 endpoints with redirect:error and requir
     return makeJsonResponse(map[pathname]);
   };
 
-  const client = new CosmosClient({ credentials: CREDS, fetchImpl, sessionId: "sess-synth-01", retryBaseDelayMs: 1 });
-  assert.equal((await client.listSpaces()).spaces.length, 1);
-  assert.equal((await client.getSpace(SPACE_ID)).spaceId, SPACE_ID);
-  assert.equal((await client.listExperts()).experts.length, 1);
-  assert.equal((await client.listExpertsWithUsage()).recentlyUsed.length, 1);
-  assert.equal((await client.getExpert(EXPERT_ID)).expertId, EXPERT_ID);
-  const created = await client.createAgentFromExpert({ expertId: EXPERT_ID, initialMessage: "go", idempotencyKey: "idem-1" });
+  const transport = createCosmosTransport({ credentials: CREDS, fetchImpl, sessionId: "sess-synth-01", retryBaseDelayMs: 1 });
+  assert.equal((await listSpaces(transport)).spaces.length, 1);
+  assert.equal((await listExperts(transport)).experts.length, 1);
+  assert.equal((await listExpertsWithUsage(transport)).recentlyUsed.length, 1);
+  assert.equal((await getExpert(transport, EXPERT_ID)).expertId, EXPERT_ID);
+  const created = await createAgentFromExpert(transport, { expertId: EXPERT_ID, initialMessage: "go", idempotencyKey: "idem-1" });
   assert.equal(created.agentId, AGENT_ID);
-  assert.equal((await client.listAgents()).agents.length, 1);
-  assert.equal((await client.getAgent(AGENT_ID)).status, "PROCESSING");
-  assert.equal((await client.getMessages({ agentId: AGENT_ID })).messages[0].text, "hi");
-  assert.equal((await client.batchGetMessageCounts([AGENT_ID]))[AGENT_ID], 3);
-  await client.sendMessage({ agentId: AGENT_ID, message: "follow up" });
-  assert.equal((await client.listResidents()).residents[0].scope, "USER");
-  assert.equal((await client.getResident(RESIDENT_ID)).residentId, RESIDENT_ID);
-  assert.equal((await client.listResidentSessions(RESIDENT_ID)).sessions[0].agentId, AGENT_ID);
-  const started = await client.startResident({ residentId: RESIDENT_ID });
+  assert.equal((await listAgents(transport)).agents.length, 1);
+  assert.equal((await getAgent(transport, AGENT_ID)).status, "PROCESSING");
+  assert.equal((await getMessages(transport, { agentId: AGENT_ID })).messages[0].text, "hi");
+  assert.equal((await batchGetMessageCounts(transport, [AGENT_ID]))[AGENT_ID], 3);
+  await sendMessage(transport, { agentId: AGENT_ID, message: "follow up" });
+  assert.equal((await listResidents(transport)).residents[0].scope, "USER");
+  assert.equal((await getResident(transport, RESIDENT_ID)).residentId, RESIDENT_ID);
+  assert.equal((await listResidentSessions(transport, RESIDENT_ID)).sessions[0].agentId, AGENT_ID);
+  const started = await startResident(transport, { residentId: RESIDENT_ID });
   assert.equal(started.agent?.agentId, AGENT_ID);
   assert.equal(started.agent?.status, "STARTING");
-  assert.equal((await client.stopResident(RESIDENT_ID)).resident.residentId, RESIDENT_ID);
+  assert.equal((await stopResident(transport, RESIDENT_ID)).resident.residentId, RESIDENT_ID);
 
-  assert.equal(seen.length, 16);
+  assert.equal(seen.length, 15);
   const createCall = seen.find((c) => c.pathname === "/cloud-experts/experts/create-agent");
   assert.equal(createCall.body.send_initial_messages, false);
   assert.equal(createCall.body.idempotency_key, "idem-1");
@@ -543,7 +1105,7 @@ test("cosmos/client: round-trips all 16 endpoints with redirect:error and requir
 test("cosmos/client: getModels (registry + models[] fallback) and updateSessionConfig (no retry, strict validation)", async () => {
   // Registry (model_info_registry string) + models[] fallback merge.
   const modelsSeen = [];
-  const client = new CosmosClient({
+  const transport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -579,7 +1141,7 @@ test("cosmos/client: getModels (registry + models[] fallback) and updateSessionC
       throw new Error(`Unexpected path: ${pathname}`);
     },
   });
-  const modelsRes = await client.getModels();
+  const modelsRes = await getModels(transport);
   assert.equal(modelsRes.defaultModel, "model-alpha");
   assert.equal(modelsRes.models.length, 2);
   assert.deepEqual(modelsRes.models[0], {
@@ -594,7 +1156,7 @@ test("cosmos/client: getModels (registry + models[] fallback) and updateSessionC
     displayName: "Fallback Model",
   });
 
-  await client.updateSessionConfig({ agentId: AGENT_ID, model: "model-alpha" });
+  await updateSessionConfig(transport, { agentId: AGENT_ID, model: "model-alpha" });
   const cfgCall = modelsSeen.find((c) => c.pathname === "/cloud-agents/agents/update-session-config");
   assert.deepEqual(cfgCall.body, {
     agent_id: AGENT_ID,
@@ -602,7 +1164,7 @@ test("cosmos/client: getModels (registry + models[] fallback) and updateSessionC
   });
 
   // camelCase modelInfoRegistry also parses cleanly.
-  const camelClient = new CosmosClient({
+  const camelTransport = createCosmosTransport({
     credentials: CREDS,
     fetchImpl: async () => makeJsonResponse({
       default_model: "model-beta",
@@ -613,13 +1175,13 @@ test("cosmos/client: getModels (registry + models[] fallback) and updateSessionC
       },
     }),
   });
-  const camelRes = await camelClient.getModels();
+  const camelRes = await getModels(camelTransport);
   assert.equal(camelRes.models[0].id, "model-beta");
   assert.equal(camelRes.models[0].shortName, "Beta");
 
   // updateSessionConfig performs ZERO retries on 503 and rejects blank/control-char inputs.
   let cfgAttempts = 0;
-  const noRetryClient = new CosmosClient({
+  const noRetryTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -628,21 +1190,21 @@ test("cosmos/client: getModels (registry + models[] fallback) and updateSessionC
     },
   });
   await assert.rejects(
-    () => noRetryClient.updateSessionConfig({ agentId: AGENT_ID, model: "model-alpha" }),
+    () => updateSessionConfig(noRetryTransport, { agentId: AGENT_ID, model: "model-alpha" }),
     (err) => err instanceof CosmosApiError && err.status === 503,
   );
   assert.equal(cfgAttempts, 1);
 
   await assert.rejects(
-    () => noRetryClient.updateSessionConfig({ agentId: "   ", model: "model-alpha" }),
+    () => updateSessionConfig(noRetryTransport, { agentId: "   ", model: "model-alpha" }),
     (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
   );
   await assert.rejects(
-    () => noRetryClient.updateSessionConfig({ agentId: AGENT_ID, model: "   " }),
+    () => updateSessionConfig(noRetryTransport, { agentId: AGENT_ID, model: "   " }),
     (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
   );
   await assert.rejects(
-    () => noRetryClient.updateSessionConfig({ agentId: AGENT_ID, model: "bad\nmodel" }),
+    () => updateSessionConfig(noRetryTransport, { agentId: AGENT_ID, model: "bad\nmodel" }),
     (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
   );
   assert.equal(cfgAttempts, 1);
@@ -652,7 +1214,7 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
   // create-agent retries with identical idempotency_key.
   const createKeys = [];
   let createCalls = 0;
-  const createClient = new CosmosClient({
+  const createTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (_url, init) => {
@@ -662,13 +1224,13 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
       return makeJsonResponse({ agent: { agent_id: AGENT_ID, agent_name: "ok" } });
     },
   });
-  await createClient.createAgentFromExpert({ expertId: EXPERT_ID });
+  await createAgentFromExpert(createTransport, { expertId: EXPERT_ID });
   assert.equal(createCalls, 2);
   assert.equal(createKeys[0], createKeys[1]);
 
   // Read-only retries on 429 and 503.
   let readCalls = 0;
-  const readClient = new CosmosClient({
+  const readTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -678,17 +1240,17 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
       return makeJsonResponse({ agents: [], has_more: false });
     },
   });
-  await readClient.listAgents();
+  await listAgents(readTransport);
   assert.equal(readCalls, 3);
 
   // Zero retries on send-message, residents/start, residents/stop.
   for (const [label, callFn] of [
-    ["send", (c) => c.sendMessage({ agentId: AGENT_ID, message: "x" })],
-    ["start", (c) => c.startResident({ residentId: RESIDENT_ID })],
-    ["stop", (c) => c.stopResident(RESIDENT_ID)],
+    ["send", (t) => sendMessage(t, { agentId: AGENT_ID, message: "x" })],
+    ["start", (t) => startResident(t, { residentId: RESIDENT_ID })],
+    ["stop", (t) => stopResident(t, RESIDENT_ID)],
   ]) {
     let count = 0;
-    const noRetry = new CosmosClient({
+    const noRetry = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () => { count++; return makeJsonResponse({}, 503); },
@@ -698,16 +1260,16 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
   }
 
   // Empty 2xx rejected outside send-message.
-  const emptyErrClient = new CosmosClient({
+  const emptyErrTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => new Response("", { status: 200 }),
   });
-  await assert.rejects(() => emptyErrClient.getAgent(AGENT_ID), (err) => err.code === "INVALID_RESPONSE");
+  await assert.rejects(() => getAgent(emptyErrTransport, AGENT_ID), (err) => err.code === "INVALID_RESPONSE");
 
   // Mid-body reset retries read; mid-body caller abort surfaces ABORTED; mid-body timeout surfaces TIMEOUT.
   let resetCount = 0;
-  const resetClient = new CosmosClient({
+  const resetTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -721,11 +1283,11 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
       return makeJsonResponse({ agent: { agent_id: AGENT_ID, status: "IDLE" } });
     },
   });
-  assert.equal((await resetClient.getAgent(AGENT_ID)).agentId, AGENT_ID);
+  assert.equal((await getAgent(resetTransport, AGENT_ID)).agentId, AGENT_ID);
   assert.equal(resetCount, 2);
 
   const ac = new AbortController();
-  const abortClient = new CosmosClient({
+  const abortTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => new Response(
@@ -733,9 +1295,9 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
       { status: 200, headers: { "Content-Type": "application/json" } },
     ),
   });
-  await assert.rejects(() => abortClient.getAgent(AGENT_ID, ac.signal), (err) => err.code === "ABORTED");
+  await assert.rejects(() => getAgent(abortTransport, AGENT_ID, ac.signal), (err) => err.code === "ABORTED");
 
-  const timeoutClient = new CosmosClient({
+  const timeoutTransport = createCosmosTransport({
     credentials: CREDS,
     requestTimeoutMs: 25,
     retryBaseDelayMs: 1,
@@ -753,9 +1315,9 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
       { status: 200, headers: { "Content-Type": "application/json" } },
     ),
   });
-  await assert.rejects(() => timeoutClient.getAgent(AGENT_ID), (err) => err.code === "TIMEOUT");
+  await assert.rejects(() => getAgent(timeoutTransport, AGENT_ID), (err) => err.code === "TIMEOUT");
 
-  const perCallTimeoutClient = new CosmosClient({
+  const perCallTimeoutTransport = createCosmosTransport({
     credentials: CREDS,
     requestTimeoutMs: 30_000,
     retryBaseDelayMs: 1,
@@ -769,25 +1331,25 @@ test("cosmos/client: retry policy, idempotency_key stability, empty 2xx rules, a
     }),
   });
   await assert.rejects(
-    () => perCallTimeoutClient.getTransport().postJson("/cloud-agents/skills/preview-import", {}, { maxRetries: 0, timeoutMs: 20 }),
+    () => perCallTimeoutTransport.postJson("/cloud-agents/skills/preview-import", {}, { maxRetries: 0, timeoutMs: 20 }),
     (err) => err instanceof CosmosApiError && err.code === "TIMEOUT" && err.message.includes("20ms"),
   );
 });
 
 test("cosmos/client: optional 403/404/501 handling, ID validation, proto enums, content blocks, secret stripping, redaction", async () => {
   for (const status of [403, 404, 501]) {
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () => makeJsonResponse({}, status),
     });
-    assert.deepEqual(await client.listSpaces(), { spaces: [], unavailable: true });
-    assert.deepEqual(await client.listResidents(), { residents: [], unavailable: true });
-    assert.deepEqual(await client.listResidentSessions(RESIDENT_ID), { sessions: [], unavailable: true });
+    assert.deepEqual(await listSpaces(transport), { spaces: [], unavailable: true });
+    assert.deepEqual(await listResidents(transport), { residents: [], unavailable: true });
+    assert.deepEqual(await listResidentSessions(transport, RESIDENT_ID), { sessions: [], unavailable: true });
   }
 
   // Required matching nonblank resident_id on start/stop & getter ID match validation.
-  const mismatchClient = new CosmosClient({
+  const mismatchTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url) => {
@@ -796,17 +1358,15 @@ test("cosmos/client: optional 403/404/501 handling, ID validation, proto enums, 
       if (p.endsWith("/residents/stop")) return makeJsonResponse({ resident: { resident_id: "wrong-id" } });
       if (p.endsWith("/agents/get")) return makeJsonResponse({ agent: { agent_id: "wrong-agent" } });
       if (p.endsWith("/experts/get")) return makeJsonResponse({ expert: { expert_id: "wrong-exp" } });
-      if (p.endsWith("/spaces/get")) return makeJsonResponse({ space: { space_id: "wrong-space" } });
       return makeJsonResponse({ resident: { resident_id: "wrong-res" } });
     },
   });
   for (const call of [
-    () => mismatchClient.startResident({ residentId: RESIDENT_ID }),
-    () => mismatchClient.stopResident(RESIDENT_ID),
-    () => mismatchClient.getAgent(AGENT_ID),
-    () => mismatchClient.getExpert(EXPERT_ID),
-    () => mismatchClient.getSpace(SPACE_ID),
-    () => mismatchClient.getResident(RESIDENT_ID),
+    () => startResident(mismatchTransport, { residentId: RESIDENT_ID }),
+    () => stopResident(mismatchTransport, RESIDENT_ID),
+    () => getAgent(mismatchTransport, AGENT_ID),
+    () => getExpert(mismatchTransport, EXPERT_ID),
+    () => getResident(mismatchTransport, RESIDENT_ID),
   ]) {
     await assert.rejects(call, (err) => err.code === "INVALID_RESPONSE");
   }
@@ -913,14 +1473,14 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   const states = ["IDLE", "PROCESSING", "IDLE"];
   let idx = 0;
   const staleRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => makeAgent({ status: states[Math.min(idx++, states.length - 1)] }),
       getMessages: async () => ({
         messages: idx >= 3 ? [makeMessage("m1", "user", "hi"), makeMessage("m2", "assistant", "done")] : [makeMessage("m1", "user", "hi")],
         hasNext: false,
         hasNewer: false,
       }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(["m1"]),
     pollIntervalMs: 1,
@@ -932,7 +1492,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
 
   // Older-window assistant ID excluded via last-baseline-index rule.
   const baselineRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => makeAgent({ status: "IDLE" }),
       getMessages: async () => ({
         messages: [
@@ -943,7 +1503,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
         hasNext: false,
         hasNewer: false,
       }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(["base-user"]),
     pollIntervalMs: 1,
@@ -953,7 +1513,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
 
   // getMessages.agentStatus takes precedence over earlier getAgent status.
   const precedenceRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => makeAgent({ status: "PROCESSING" }),
       getMessages: async () => ({
         messages: [makeMessage("m1", "assistant", "done")],
@@ -961,7 +1521,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
         hasNext: false,
         hasNewer: false,
       }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(),
     pollIntervalMs: 1,
@@ -973,10 +1533,10 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   // UNKNOWN -> IDLE without new assistant message must NOT settle (times out).
   let unkIdx = 0;
   const unkRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => makeAgent({ status: unkIdx++ === 0 ? "UNKNOWN" : "IDLE" }),
       getMessages: async () => ({ messages: [makeMessage("u1", "user", "wait")], hasNext: false, hasNewer: false }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(["u1"]),
     pollIntervalMs: 5,
@@ -987,10 +1547,10 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
 
   // TERMINATED performs bounded best-effort final-message fetch.
   const termRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => makeAgent({ status: "TERMINATED" }),
       getMessages: async () => ({ messages: [makeMessage("fin", "assistant", "bye")], hasNext: false, hasNewer: false }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(),
     pollIntervalMs: 1,
@@ -1004,10 +1564,10 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   for (const status of ["TERMINATED", "IDLE"]) {
     const ac = new AbortController();
     const res = await pollAgentUntilSettled({
-      client: {
+      transport: makeMockClient({
         getAgent: async () => makeAgent({ status }),
         getMessages: async () => ({ messages: [makeMessage("a1", "assistant", "reply")], hasNext: false, hasNewer: false }),
-      },
+      }),
       agentId: AGENT_ID,
       previousMessageIds: new Set(),
       pollIntervalMs: 1,
@@ -1022,14 +1582,14 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   // Delayed visibility settles once new assistant reply arrives.
   let delayStep = 0;
   const delayedRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => makeAgent({ status: delayStep++ < 2 ? "PROCESSING" : "IDLE" }),
       getMessages: async () => ({
         messages: delayStep >= 3 ? [makeMessage("d1", "assistant", "visible")] : [],
         hasNext: false,
         hasNewer: false,
       }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(),
     pollIntervalMs: 1,
@@ -1042,7 +1602,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   let startPoll = 0;
   const startSawProgress = [];
   const startRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => {
         startPoll++;
         if (startPoll === 1) return makeAgent({ status: "STARTING" });
@@ -1054,7 +1614,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
         if (startPoll === 2) return { messages: [], agentStatus: "PROCESSING", hasNext: false, hasNewer: false };
         return { messages: [makeMessage("s-asst", "assistant", "hello")], agentStatus: "IDLE", hasNext: false, hasNewer: false };
       },
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(),
     pollIntervalMs: 1,
@@ -1069,7 +1629,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   // PROCESSING -> IDLE eventual-consistency lag catches delayed assistant reply on grace retry.
   let graceCatchPoll = 0;
   const graceCatchRes = await pollAgentUntilSettled({
-    client: {
+    transport: makeMockClient({
       getAgent: async () => {
         graceCatchPoll++;
         return makeAgent({ status: graceCatchPoll === 1 ? "PROCESSING" : "IDLE" });
@@ -1080,7 +1640,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
         hasNext: false,
         hasNewer: false,
       }),
-    },
+    }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(),
     pollIntervalMs: 1,
@@ -1095,7 +1655,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   for (const [graceOpt, expectedIdlePolls] of [[2, 2], [0, 1]]) {
     let emptyPoll = 0;
     const emptyRes = await pollAgentUntilSettled({
-      client: {
+      transport: makeMockClient({
         getAgent: async () => {
           emptyPoll++;
           return makeAgent({ status: emptyPoll === 1 ? "PROCESSING" : "IDLE" });
@@ -1106,7 +1666,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
           hasNext: false,
           hasNewer: false,
         }),
-      },
+      }),
       agentId: AGENT_ID,
       previousMessageIds: new Set(),
       pollIntervalMs: 1,
@@ -1122,7 +1682,7 @@ test("cosmos/poller: stale IDLE, last-baseline-index, getMessages.agentStatus pr
   const preAborted = new AbortController();
   preAborted.abort();
   const imm = await pollAgentUntilSettled({
-    client: { getAgent: async () => makeAgent(), getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }) },
+    transport: makeMockClient({ getAgent: async () => makeAgent(), getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }) }),
     agentId: AGENT_ID,
     previousMessageIds: new Set(),
     pollIntervalMs: 1,
@@ -1306,7 +1866,7 @@ test("cosmos/guards: subagents & advisors excluded from all tools; RPC/ACP & hea
   const client = makeMockClient();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
-    clientFactory: async () => client,
+    transportFactory: async () => client,
   });
   for (const ctx of [subCtx, advisorCtx]) {
     for (const toolName of ALL_COSMOS_TOOLS) {
@@ -1336,7 +1896,7 @@ test("cosmos/guards: subagents & advisors excluded from all tools; RPC/ACP & hea
   const cmdClient = makeMockClient();
   const cmdHandler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }), sources: makeSources() }),
-    clientFactory: async () => cmdClient,
+    transportFactory: async () => cmdClient,
   }));
   const rpcCmdUi = {
     confirm: confirmSpy,
@@ -1377,7 +1937,7 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: lifecycleEnabled }) }),
-    clientFactory: async () => client,
+    transportFactory: async () => client,
   });
   let receivedPrompt;
   let midSessionApproveCalls = 0;
@@ -1411,7 +1971,7 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
     let approveCalls = 0;
     const c = makeMockClient();
     const m = makeMockPi();
-    registerCosmosTools(m.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => c });
+    registerCosmosTools(m.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => c });
     const res = await m.state.tools.get("cosmos_run_expert").execute(
       "tc",
       { expertId: EXPERT_ID, message: "hello" },
@@ -1438,7 +1998,7 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
     const c = makeMockClient();
     const m = makeMockPi();
     const ac = new AbortController();
-    registerCosmosTools(m.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => c });
+    registerCosmosTools(m.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => c });
     const res = await m.state.tools.get("cosmos_run_expert").execute(
       "tc",
       { expertId: EXPERT_ID, message: "hello" },
@@ -1504,7 +2064,7 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
   assert.throws(() => formatApprovalPrompt({ action: "send_message", agent: makeAgent({ expertId: EXPERT_ID }), message: "hi" }));
   const failClient = makeMockClient({ getExpert: async () => { throw new Error("lookup failed"); } });
   const failMock = makeMockPi();
-  registerCosmosTools(failMock.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => failClient });
+  registerCosmosTools(failMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => failClient });
   const failRes = await failMock.state.tools.get("cosmos_run_expert").execute(
     "tc",
     { expertId: EXPERT_ID, message: "hi" },
@@ -1527,7 +2087,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     });
     const mock = makeMockPi();
     mock.pi.appendEntry = () => { throw new Error(errMsg); };
-    registerCosmosTools(mock.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => client });
+    registerCosmosTools(mock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => client });
     const res = await mock.state.tools.get("cosmos_run_expert").execute(
       "tc",
       { expertId: EXPERT_ID, message: "hi", attach: true, wait: false },
@@ -1545,7 +2105,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
   // wait: false cosmos_send_message skips getMessages.
   const sendClient = makeMockClient();
   const sendMock = makeMockPi();
-  registerCosmosTools(sendMock.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => sendClient });
+  registerCosmosTools(sendMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => sendClient });
   const sendRes = await sendMock.state.tools.get("cosmos_send_message").execute(
     "tc",
     { agentId: AGENT_ID, message: "hi", wait: false },
@@ -1566,7 +2126,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
   const abortMock = makeMockPi();
   registerCosmosTools(abortMock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => abortClient,
+    transportFactory: async () => abortClient,
     getLifecycleSignal: () => ac.signal,
   });
   await abortMock.state.tools.get("cosmos_run_expert").execute("tc", { expertId: EXPERT_ID, message: "hi", attach: true, wait: true }, undefined, undefined, tuiApprove);
@@ -1577,7 +2137,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     getMessages: async () => ({ messages: [makeMessage("m-last", "assistant", "all done")], agentStatus: "COMPLETED", hasNext: false, hasNewer: false }),
   });
   const settleMock = makeMockPi();
-  registerCosmosTools(settleMock.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => settleClient });
+  registerCosmosTools(settleMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => settleClient });
   await settleMock.state.tools.get("cosmos_run_expert").execute("tc", { expertId: EXPERT_ID, message: "hi", attach: true, wait: true }, undefined, undefined, tuiApprove);
   const syncEntry = settleMock.state.entries.find((e) => e.data.action === "sync");
   assert.equal(syncEntry?.data.lastStatus, "COMPLETED");
@@ -1595,7 +2155,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
   const postAbortMock = makeMockPi();
   registerCosmosTools(postAbortMock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => postAbortClient,
+    transportFactory: async () => postAbortClient,
     getLifecycleSignal: () => postAbortAc.signal,
   });
   const postAbortRes = await postAbortMock.state.tools.get("cosmos_run_expert").execute(
@@ -1620,7 +2180,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
   const midApproveMock = makeMockPi();
   registerCosmosTools(midApproveMock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => midApproveClient,
+    transportFactory: async () => midApproveClient,
     getLifecycleSignal: () => midApproveAc.signal,
   });
   let midApproveCalls = 0;
@@ -1652,7 +2212,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     listResidentSessions: async () => ({ sessions: [], unavailable: true }),
   });
   const listMock = makeMockPi();
-  registerCosmosTools(listMock.pi, { loadSettings: () => ({ settings: makeSettings() }), clientFactory: async () => listClient });
+  registerCosmosTools(listMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => listClient });
   const conflict = await listMock.state.tools.get("cosmos_list_experts").execute("tc", { includeUsage: true, pageToken: "p2" }, undefined, undefined, tuiApprove);
   assert.equal(conflict.isError, true);
   const resList = await listMock.state.tools.get("cosmos_list_residents").execute("tc", { includeSessions: true }, undefined, undefined, tuiApprove);
@@ -1741,7 +2301,7 @@ test("cosmos/index: mock-host registers label, v2 tool subset metadata, /cosmos 
   const rtMock = makeMockPi(["read"]);
   const rt = createCosmosExtensionRuntime(rtMock.pi, {
     loadSettings: () => ({ settings: makeSettings({ showStatusBar }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient(),
+    transportFactory: async () => makeMockClient(),
   });
   let getBranchCalled = 0;
   let getEntriesCalled = 0;
@@ -1915,7 +2475,7 @@ test("cosmos/ui: footer-only background launch polling, detach cancel, late laun
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getLifecycleSignal: () => lifecycle.signal,
       abortAndRotateLifecycle: () => {
         lifecycle.abort("detach");
@@ -1959,7 +2519,7 @@ test("cosmos/ui: footer-only background launch polling, detach cancel, late laun
       },
     });
     const handler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getLifecycleSignal: () => lifecycle.signal,
     }));
     await handler("experts", {
@@ -2009,7 +2569,7 @@ test("cosmos/ui: footer-only background launch polling, detach cancel, late laun
         },
       });
       const handler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attachmentA,
       }));
       let selectStep = 0;
@@ -2052,7 +2612,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
     batchGetMessageCounts: async () => ({ [AGENT_ID]: 12 }),
   });
   const handlerBadges = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => clientBadges,
+    transportFactory: async () => clientBadges,
   }));
   const badgeUi = {
     searchSelect: async (_t, src) => {
@@ -2085,7 +2645,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
   });
   let seenExpItems = [];
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => multiExpClient,
+    transportFactory: async () => multiExpClient,
   }))("experts", {
     agent: { kind: "main" },
     hasUI: true,
@@ -2112,7 +2672,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
     },
   });
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => multiSessClient,
+    transportFactory: async () => multiSessClient,
   }))("sessions", {
     agent: { kind: "main" },
     hasUI: true,
@@ -2139,7 +2699,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
     },
   });
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => pagedClient,
+    transportFactory: async () => pagedClient,
   }))("sessions", {
     agent: { kind: "main" },
     hasUI: true,
@@ -2187,7 +2747,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
   let detailSelectTitle = "";
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: false }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient({ listResidents: async () => ({ residents: [bidiRes] }), getResident: async () => bidiRes }),
+    transportFactory: async () => makeMockClient({ listResidents: async () => ({ residents: [bidiRes] }), getResident: async () => bidiRes }),
   }))("residents", {
     agent: { kind: "main" },
     hasUI: true,
@@ -2220,7 +2780,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
   const ambigNotes = [];
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient({ startResident: async () => { throw new Error("socket hang up"); } }),
+    transportFactory: async () => makeMockClient({ startResident: async () => { throw new Error("socket hang up"); } }),
   }))("residents", {
     agent: { kind: "main" },
     hasUI: true,
@@ -2238,7 +2798,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
     let declineApproveCalls = 0;
     const declineClient = makeMockClient();
     await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-      clientFactory: async () => declineClient,
+      transportFactory: async () => declineClient,
     }))("sessions", {
       agent: { kind: "main" },
       hasUI: true,
@@ -2263,7 +2823,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
   const flipClient = makeMockClient();
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: lifecycleEnabled }), sources: makeSources() }),
-    clientFactory: async () => flipClient,
+    transportFactory: async () => flipClient,
   }))("residents", {
     agent: { kind: "main" },
     hasUI: true,
@@ -2288,7 +2848,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
   const rt = createCosmosExtensionRuntime(rtMock.pi, {
     loadSettings: () => ({ settings: makeSettings({ defaultSpaceId: "bad\nspace", defaultWaitForCompletion: true }), sources: makeSources("project") }),
     checkAuth: async () => true,
-    clientFactory: async () => makeMockClient({
+    transportFactory: async () => makeMockClient({
       getAgent: async () => makeAgent({ status: "COMPLETED" }),
       getMessages: async () => ({ messages: [makeMessage("m1", "assistant", "done")], agentStatus: "COMPLETED", hasNext: false, hasNewer: false }),
     }),
@@ -2388,7 +2948,7 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     mock.pi.sendMessage = (msg, opts) => sentChat.push({ msg, opts });
     const rt = createCosmosExtensionRuntime(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: false }), sources: makeSources() }),
-      clientFactory: async () => makeMockClient(),
+      transportFactory: async () => makeMockClient(),
     });
     const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: (m, t) => notes.push([m, t]), setStatus: () => {} } };
     await mock.state.commands.get("cosmos").handler("send hi", ctx);
@@ -2427,7 +2987,7 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     mock.pi.sendMessage = (msg, opts) => sentChat.push({ msg, opts });
     let pollStep = 0;
     const handler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
-      clientFactory: async () => makeMockClient({
+      transportFactory: async () => makeMockClient({
         getAgent: async () => makeAgent({ status: pollStep++ === 0 ? "PROCESSING" : "COMPLETED" }),
         getMessages: async () => ({
           messages: pollStep >= 2 ? [makeMessage("r1", "assistant", "Launch reply!")] : [],
@@ -2475,7 +3035,7 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     const sentChat = [];
     mock.pi.sendMessage = (msg, opts) => sentChat.push({ msg, opts });
     const handler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
-      clientFactory: async () => makeMockClient({
+      transportFactory: async () => makeMockClient({
         getAgent: async () => makeAgent({ model: "model-alpha" }),
         getMessages: async () => ({
           messages: [
@@ -2515,7 +3075,7 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     const errNotes = [];
     mock.pi.sendMessage = (msg, opts) => errChat.push({ msg, opts });
     const errHandler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
-      clientFactory: async () => makeMockClient({
+      transportFactory: async () => makeMockClient({
         getMessages: async () => { throw new Error("history offline"); },
       }),
     }));
@@ -2614,7 +3174,7 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
       updateSessionConfig: async (params) => { updated.push(params); },
     });
     const rt = makeCommandRuntime({
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         attached = entry.action === "sync" && attached ? { ...attached, ...entry } : entry;
@@ -2710,7 +3270,7 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         attached = entry.action === "sync" && attached ? { ...attached, ...entry } : entry;
@@ -2886,7 +3446,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
 
   // Multi-page pagination + unrelated row filtering + deduplication + finished within 20 pages (truncated: false).
   const reqBodies = [];
-  const multiClient = new CosmosClient({
+  const multiTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -2918,7 +3478,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
       assert.fail(`Unexpected page token: ${body.page_token}`);
     },
   });
-  const multiRes = await multiClient.listWorkerSessions(parentId);
+  const multiRes = await listWorkerSessions(multiTransport, parentId);
   assert.equal(reqBodies.length, 2);
   assert.equal(reqBodies[0].parent_agent_id, parentId);
   assert.equal(reqBodies[1].page_token, "tok-2");
@@ -2927,7 +3487,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
 
   // Repeating token breaks cleanly with truncated: false.
   let repeatCalls = 0;
-  const repeatClient = new CosmosClient({
+  const repeatTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -2939,14 +3499,14 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
       });
     },
   });
-  const repeatRes = await repeatClient.listWorkerSessions(parentId);
+  const repeatRes = await listWorkerSessions(repeatTransport, parentId);
   assert.equal(repeatCalls, 2);
   assert.deepEqual(repeatRes.workers.map((w) => w.agentId), ["r-1", "r-2"]);
   assert.equal(repeatRes.truncated, false);
 
   // Exactly 20 pages with has_more: true + non-empty next_page_token returns truncated: true.
   let capCalls = 0;
-  const capClient = new CosmosClient({
+  const capTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -2958,14 +3518,14 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
       });
     },
   });
-  const capRes = await capClient.listWorkerSessions(parentId);
+  const capRes = await listWorkerSessions(capTransport, parentId);
   assert.equal(capCalls, 20);
   assert.equal(capRes.workers.length, 20);
   assert.equal(capRes.truncated, true);
 
   // Exactly 20 pages ending with has_more: false returns truncated: false.
   let exactCalls = 0;
-  const exactClient = new CosmosClient({
+  const exactTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -2977,7 +3537,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
       });
     },
   });
-  const exactRes = await exactClient.listWorkerSessions(parentId);
+  const exactRes = await listWorkerSessions(exactTransport, parentId);
   assert.equal(exactCalls, 20);
   assert.equal(exactRes.workers.length, 20);
   assert.equal(exactRes.truncated, false);
@@ -2986,7 +3546,7 @@ test("cosmos/client-ops: listWorkerSessions filters strictly to parentAgentId, d
 test("cosmos/wave2 rename: single-line validation, maxRetries:0, attached OMP + entry sync only for attached session", async () => {
   // Client validation rejects newlines/control chars/empty/overlong without HTTP call; 500 is NOT retried.
   let renameAttempts = 0;
-  const client = new CosmosClient({
+  const transport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -2997,7 +3557,7 @@ test("cosmos/wave2 rename: single-line validation, maxRetries:0, attached OMP + 
     },
   });
   for (const badName of ["", "   ", "Line1\nLine2", "Tab\tName", "Ctrl\x07Name", "a".repeat(121)]) {
-    await assert.rejects(() => client.renameAgent(AGENT_ID, badName), (err) => {
+    await assert.rejects(() => renameAgent(transport, AGENT_ID, badName), (err) => {
       assert.ok(err instanceof CosmosApiError);
       assert.equal(err.code, "INVALID_INPUT");
       assert.equal(err.retryable, false);
@@ -3005,14 +3565,14 @@ test("cosmos/wave2 rename: single-line validation, maxRetries:0, attached OMP + 
     });
   }
   assert.equal(renameAttempts, 0);
-  await assert.rejects(() => client.renameAgent(AGENT_ID, "Renamed One"), (err) => err instanceof CosmosApiError && err.status === 500);
+  await assert.rejects(() => renameAgent(transport, AGENT_ID, "Renamed One"), (err) => err instanceof CosmosApiError && err.status === 500);
   assert.equal(renameAttempts, 1, "renameAgent must use maxRetries: 0");
 
   // cosmos_rename_session syncs attachment & OMP session name ONLY when renaming the attached session.
   const rtMock = makeMockPi(["read"]);
   const rt = createCosmosExtensionRuntime(rtMock.pi, {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => makeMockClient({
+    transportFactory: async () => makeMockClient({
       getAgent: async (id) => makeAgent({ agentId: id, agentName: "Old Name" }),
       renameAgent: async (id, newName) => makeAgent({ agentId: id, agentName: newName }),
     }),
@@ -3071,7 +3631,7 @@ test("cosmos/wave2 rename: single-line validation, maxRetries:0, attached OMP + 
     renameAgent: async (id, newName) => makeAgent({ agentId: id, agentName: newName }),
   });
   const cmdHandler = createCosmosCommandHandler(cmdMock.pi, makeCommandRuntime({
-    clientFactory: async () => cmdClient,
+    transportFactory: async () => cmdClient,
     getAttachment: () => attached,
     onAttachment: (entry) => {
       attached = entry;
@@ -3108,7 +3668,7 @@ test("cosmos/wave2 rename: single-line validation, maxRetries:0, attached OMP + 
 test("cosmos/wave2 archive & unarchive: maxRetries:0, empty 200, archive toggle, attached fallback", async () => {
   const seen = [];
   let failOnce = false;
-  const client = new CosmosClient({
+  const transport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -3117,17 +3677,17 @@ test("cosmos/wave2 archive & unarchive: maxRetries:0, empty 200, archive toggle,
       return makeJsonResponse("", 200);
     },
   });
-  await client.archiveAgent(AGENT_ID);
-  await client.unarchiveAgent(AGENT_ID_B);
+  await archiveAgent(transport, AGENT_ID);
+  await unarchiveAgent(transport, AGENT_ID_B);
   assert.deepEqual(seen, [
     { path: "/cloud-agents/agents/archive", body: { agent_id: AGENT_ID } },
     { path: "/cloud-agents/agents/unarchive", body: { agent_id: AGENT_ID_B } },
   ]);
   failOnce = true;
   const beforeFail = seen.length;
-  await assert.rejects(() => client.archiveAgent(AGENT_ID), (err) => err instanceof CosmosApiError && err.status === 500);
+  await assert.rejects(() => archiveAgent(transport, AGENT_ID), (err) => err instanceof CosmosApiError && err.status === 500);
   assert.equal(seen.length - beforeFail, 1, "archiveAgent must use maxRetries: 0");
-  await assert.rejects(() => client.unarchiveAgent(AGENT_ID), (err) => err instanceof CosmosApiError && err.status === 500);
+  await assert.rejects(() => unarchiveAgent(transport, AGENT_ID), (err) => err instanceof CosmosApiError && err.status === 500);
   assert.equal(seen.length - beforeFail, 2, "unarchiveAgent must use maxRetries: 0");
 
   // cosmos_archive_session tool: default archive:true and explicit archive:false.
@@ -3138,7 +3698,7 @@ test("cosmos/wave2 archive & unarchive: maxRetries:0, empty 200, archive toggle,
   });
   registerCosmosTools(toolMock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => toolClient,
+    transportFactory: async () => toolClient,
   });
   const tuiCtx = {
     agent: { kind: "main" },
@@ -3160,7 +3720,7 @@ test("cosmos/wave2 archive & unarchive: maxRetries:0, empty 200, archive toggle,
   assert.equal(parseCosmosCommandArgs("unarchive").kind, "invalid");
   const cmdClient = makeMockClient({ archiveAgent: async () => {}, unarchiveAgent: async () => {} });
   const cmdHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => cmdClient,
+    transportFactory: async () => cmdClient,
     getAttachment: () => ({ version: 1, action: "attach", agentId: AGENT_ID, agentName: "Attached", updatedAt: "t1" }),
   }));
   const cmdCtx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: () => {} } };
@@ -3175,7 +3735,7 @@ test("cosmos/wave2 archive & unarchive: maxRetries:0, empty 200, archive toggle,
 test("cosmos/wave2 delete: success:false sanitized error, maxRetries:0, opt-in gate, mid-approval flip, one-shot approve & auto-detach", async () => {
   // success:false throws CosmosApiError with sanitized error_message and maxRetries:0.
   let deleteCalls = 0;
-  const failClient = new CosmosClient({
+  const failTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -3188,7 +3748,7 @@ test("cosmos/wave2 delete: success:false sanitized error, maxRetries:0, opt-in g
       });
     },
   });
-  await assert.rejects(() => failClient.deleteAgent(AGENT_ID), (err) => {
+  await assert.rejects(() => deleteAgent(failTransport, AGENT_ID), (err) => {
     assert.ok(err instanceof CosmosApiError);
     assert.equal(err.code, "DELETE_FAILED");
     assert.equal(err.retryable, false);
@@ -3217,7 +3777,7 @@ test("cosmos/wave2 delete: success:false sanitized error, maxRetries:0, opt-in g
   const toolClient = makeMockClient({ deleteAgent: async () => {} });
   registerCosmosTools(toolMock.pi, {
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: destructiveEnabled }) }),
-    clientFactory: async () => toolClient,
+    transportFactory: async () => toolClient,
     getAttachment: () => attached,
     onAttachment: (entry) => { attached = entry.agentId ? entry : null; },
   });
@@ -3292,7 +3852,7 @@ test("cosmos/wave2 delete: success:false sanitized error, maxRetries:0, opt-in g
   let cmdAttached = { version: 1, action: "attach", agentId: AGENT_ID, agentName: "Target", updatedAt: "t1" };
   const cmdClient = makeMockClient({ deleteAgent: async () => {} });
   const cmdHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => cmdClient,
+    transportFactory: async () => cmdClient,
     getAttachment: () => cmdAttached,
     onAttachment: (entry) => { cmdAttached = entry.agentId ? entry : null; },
   }));
@@ -3328,17 +3888,17 @@ test("cosmos/wave2 delete: success:false sanitized error, maxRetries:0, opt-in g
 
 test("cosmos/wave2 pins: 403/404/501 unavailable, /cosmos sessions pinned badge & sorting, /cosmos pin/unpin attached fallback", async () => {
   for (const status of [403, 404, 501]) {
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () => makeJsonResponse({ error: "unsupported" }, status),
     });
-    const res = await client.getPinnedSessions();
+    const res = await getPinnedSessions(transport);
     assert.deepEqual(res, { pinned: [], unavailable: true });
   }
 
   const seen = [];
-  const pinClient = new CosmosClient({
+  const pinTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -3346,8 +3906,8 @@ test("cosmos/wave2 pins: 403/404/501 unavailable, /cosmos sessions pinned badge 
       return makeJsonResponse("", 200);
     },
   });
-  await pinClient.pinSession(AGENT_ID);
-  await pinClient.unpinSession(AGENT_ID);
+  await pinSession(pinTransport, AGENT_ID);
+  await unpinSession(pinTransport, AGENT_ID);
   assert.deepEqual(seen, [
     { path: "/settings/pin-poseidon-session", body: { session_id: AGENT_ID } },
     { path: "/settings/unpin-poseidon-session", body: { session_id: AGENT_ID } },
@@ -3368,7 +3928,7 @@ test("cosmos/wave2 pins: 403/404/501 unavailable, /cosmos sessions pinned badge 
     unpinSession: async () => {},
   });
   const cmdHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-    clientFactory: async () => cmdClient,
+    transportFactory: async () => cmdClient,
     getAttachment: () => ({ version: 1, action: "attach", agentId: AGENT_ID, agentName: "Regular Session", updatedAt: "t1" }),
   }));
   await cmdHandler("sessions", {
@@ -3401,7 +3961,7 @@ test("cosmos/wave2 pins: 403/404/501 unavailable, /cosmos sessions pinned badge 
 
 test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind filter & error tolerance, pickExecutionTarget & custom target launch", async () => {
   // Parsing base_image, daemon_pool (poolStatus), daemon (unpooled) + getEnvironment + listPoolDaemons.
-  const client = new CosmosClient({
+  const transport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -3439,7 +3999,7 @@ test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind fil
       assert.fail(`Unexpected endpoint: ${p}`);
     },
   });
-  const envRes = await client.listCloudEnvironments();
+  const envRes = await listCloudEnvironments(transport);
   assert.equal(envRes.environments.length, 3);
   assert.equal(envRes.environments[0].kind, "base_image");
   assert.equal(envRes.environments[0].currentVersion, 3);
@@ -3448,23 +4008,23 @@ test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind fil
   assert.equal(envRes.environments[2].kind, "daemon");
   assert.deepEqual(envRes.environments[2].unpooled, { vmId: DAEMON_ID, workspacePath: "/srv/ws", maxAgents: 4, currentAgentCount: 1 });
 
-  const got = await client.getEnvironment({ daemonPoolId: POOL_ID });
+  const got = await getEnvironment(transport, { daemonPoolId: POOL_ID });
   assert.equal(got.summary.id, POOL_ID);
   assert.equal("details" in got, false);
   assert.equal(got.pool?.id, POOL_ID);
   assert.equal(got.pool?.workspaceIsolation, "isolated");
 
-  const poolDaemons = await client.listPoolDaemons(POOL_ID);
+  const poolDaemons = await listPoolDaemons(transport, POOL_ID);
   assert.equal(poolDaemons.daemons.length, 1);
   assert.equal(poolDaemons.daemons[0].vmId, DAEMON_ID);
 
   for (const status of [403, 404, 501]) {
-    const unavailClient = new CosmosClient({
+    const unavailTransport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () => makeJsonResponse({ error: "nope" }, status),
     });
-    assert.deepEqual(await unavailClient.listCloudEnvironments(), { environments: [], unavailable: true });
+    assert.deepEqual(await listCloudEnvironments(unavailTransport), { environments: [], unavailable: true });
   }
 
   // cosmos_list_environments kind filter + includePoolDaemons + per-pool error tolerance.
@@ -3486,7 +4046,7 @@ test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind fil
   });
   registerCosmosTools(toolMock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => toolClient,
+    transportFactory: async () => toolClient,
   });
   const envToolRes = await toolMock.state.tools.get("cosmos_list_environments").execute(
     "tc1",
@@ -3514,8 +4074,7 @@ test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind fil
   const makeFlowDeps = () => ({
     pi: makeMockPi().pi,
     runtime: { getAttachment: () => null, onAttachment: undefined, getLifecycleSignal: () => new AbortController().signal, abortAndRotateLifecycle: () => {} },
-    loadSettings: () => makeSettings(),
-    getClient: async () => pickClient,
+    ...resolveRuntimeHelpers(makeCommandRuntime({ transportFactory: async () => pickClient }), async () => pickClient),
     setFooter: () => {},
     attachSession: async () => {},
     viewTranscript: async () => {},
@@ -3577,7 +4136,7 @@ test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind fil
       return { agentId: AGENT_ID, agentName: "Custom Target Run" };
     },
   });
-  const expHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({ clientFactory: async () => expClient }));
+  const expHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({ transportFactory: async () => expClient }));
   await expHandler("experts", {
     agent: { kind: "main" },
     hasUI: true,
@@ -3604,7 +4163,7 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
   // Strict wire payload (NO routing_target, NO space_id, NO reasoning_effort) and maxRetries:0.
   const payloads = [];
   let shouldFail = false;
-  const client = new CosmosClient({
+  const transport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async (url, init) => {
@@ -3615,7 +4174,7 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
       return makeJsonResponse({ agent: { agent_id: AGENT_ID, agent_name: body.agent_name, status: "STARTING" } });
     },
   });
-  const created = await client.createStandaloneAgent({
+  const created = await createStandaloneAgent(transport, {
     agentName: "Standalone One",
     model: "model-alpha",
     initialMessage: "Hello cloud",
@@ -3633,7 +4192,7 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
   assert.equal("space_id" in payloads[0], false);
   assert.equal("reasoning_effort" in payloads[0], false);
   shouldFail = true;
-  await assert.rejects(() => client.createStandaloneAgent({ agentName: "Fail" }), (err) => err instanceof CosmosApiError && err.status === 500);
+  await assert.rejects(() => createStandaloneAgent(transport, { agentName: "Fail" }), (err) => err instanceof CosmosApiError && err.status === 500);
   assert.equal(payloads.length, 2, "createStandaloneAgent must use maxRetries: 0");
 
   // cosmos_create_session discloses "Runs on the default Cosmos environment."; list_sessions forwards parentAgentId; get_session includeWorkers.
@@ -3652,7 +4211,7 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
   });
   registerCosmosTools(toolMock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => toolClient,
+    transportFactory: async () => toolClient,
   });
   const tuiCtx = {
     agent: { kind: "main" },
@@ -3708,7 +4267,7 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
     createStandaloneAgent: async (params) => makeAgent({ agentId: AGENT_ID, agentName: params.agentName, model: params.model, status: "STARTING" }),
   });
   const launchHandler = createCosmosCommandHandler(launchPi.pi, makeCommandRuntime({
-    clientFactory: async () => launchClient,
+    transportFactory: async () => launchClient,
     getAttachment: () => launchedAttached,
     onAttachment: (entry) => {
       launchedAttached = entry;
@@ -3771,7 +4330,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         if (entry.action === "sync") {
@@ -3835,7 +4394,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
     });
     const handler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         attached = entry.action === "sync"
@@ -3869,7 +4428,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
   // 3. listCloudEnvironments legacy fallback, empty-ID drop, getEnvironment empty summary.id rejection, and createStandaloneAgent empty initial_message omission / name fallback.
   {
     const seenBodies = [];
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async (url, init) => {
@@ -3894,18 +4453,18 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
         assert.fail(`Unexpected endpoint: ${p}`);
       },
     });
-    const envRes = await client.listCloudEnvironments();
+    const envRes = await listCloudEnvironments(transport);
     assert.equal(envRes.environments.length, 1);
     assert.equal(envRes.environments[0].id, "img-legacy-1");
     assert.equal(envRes.environments[0].kind, "base_image");
     assert.equal(envRes.environments[0].displayName, "Legacy Base");
     assert.equal(envRes.environments[0].status, "ACTIVE");
-    await assert.rejects(() => client.getEnvironment({ baseImageId: "img-legacy-1" }), (err) => {
+    await assert.rejects(() => getEnvironment(transport, { baseImageId: "img-legacy-1" }), (err) => {
       assert.ok(err instanceof CosmosApiError);
       assert.equal(err.code, "INVALID_RESPONSE");
       return true;
     });
-    const created = await client.createStandaloneAgent({ agentName: "Fallback Name", initialMessage: "" });
+    const created = await createStandaloneAgent(transport, { agentName: "Fallback Name", initialMessage: "" });
     assert.equal(created.agentName, "Fallback Name");
     const createCall = seenBodies.find((c) => c.p === "/cloud-agents/agents/create");
     assert.equal("initial_message" in createCall.body, false);
@@ -3924,7 +4483,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
     });
     const handler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
       getSelectedSpaceId: () => "space-ui-filter",
-      clientFactory: async () => expClient,
+      transportFactory: async () => expClient,
     }));
     await handler("experts", {
       agent: { kind: "main" },
@@ -3954,7 +4513,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
       let attached = { version: 1, action: "attach", agentId: AGENT_ID, agentName: "Keep", updatedAt: "t1" };
       const client = makeMockClient({ deleteAgent: async () => {} });
       const handler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attached,
         onAttachment: (entry) => { attached = entry.agentId ? entry : null; },
       }));
@@ -3980,7 +4539,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
 
     const nonTuiClient = makeMockClient({ deleteAgent: async () => {} });
     let nonTuiApprove = 0;
-    const nonTuiHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({ clientFactory: async () => nonTuiClient }));
+    const nonTuiHandler = createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({ transportFactory: async () => nonTuiClient }));
     await nonTuiHandler(`delete ${AGENT_ID}`, {
       agent: { kind: "main" },
       hasUI: false,
@@ -4010,7 +4569,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
       });
       registerCosmosTools(mock.pi, {
         loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: true }) }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
       });
       const res = await mock.state.tools.get(tc.tool).execute(
         "tc-deny",
@@ -4034,7 +4593,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
     const disabledClient = makeMockClient({ deleteAgent: async () => {} });
     registerCosmosTools(disabledMock.pi, {
       loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: false }) }),
-      clientFactory: async () => disabledClient,
+      transportFactory: async () => disabledClient,
     });
     const disabledRes = await disabledMock.state.tools.get("cosmos_delete_session").execute(
       "tc-disabled",
@@ -4066,7 +4625,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
     });
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: true }) }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         if (entry.action === "sync") {
@@ -4128,8 +4687,7 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
       {
         pi: makeMockPi().pi,
         runtime: { getAttachment: () => null, onAttachment: undefined, getLifecycleSignal: () => new AbortController().signal, abortAndRotateLifecycle: () => {} },
-        loadSettings: () => makeSettings(),
-        getClient: async () => pickClient,
+        ...resolveRuntimeHelpers(makeCommandRuntime({ transportFactory: async () => pickClient }), async () => pickClient),
         setFooter: () => {},
         attachSession: async () => {},
         viewTranscript: async () => {},
@@ -4278,7 +4836,7 @@ test("cosmos/wave3: getShortcutConflict is never called during load; warns once 
   // Load phase: must NOT throw ExtensionRuntimeNotInitializedError.
   createCosmosExtensionRuntime(mock.pi, {
     loadSettings: () => ({ settings: makeSettings({ hubShortcut: "alt+shift+a" }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient(),
+    transportFactory: async () => makeMockClient(),
     checkAuth: async () => true,
   });
 
@@ -4328,7 +4886,7 @@ test("cosmos/wave3: getShortcutConflict is never called during load; warns once 
   };
   createCosmosExtensionRuntime(disabledMock.pi, {
     loadSettings: () => ({ settings: makeSettings({ hubShortcut: "" }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient(),
+    transportFactory: async () => makeMockClient(),
     checkAuth: async () => true,
   });
   assert.equal(disabledShortcuts.length, 0);
@@ -4373,7 +4931,7 @@ test("cosmos: invalid hubShortcut skips registration, warns once, and reports (i
   };
   createCosmosExtensionRuntime(mock.pi, {
     loadSettings: () => ({ settings: makeSettings({ hubShortcut: "alt+shft+a" }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient(),
+    transportFactory: async () => makeMockClient(),
     checkAuth: async () => true,
   });
   assert.equal(registeredShortcuts.length, 0);
@@ -4410,7 +4968,7 @@ test("cosmos: invalid hubShortcut skips registration, warns once, and reports (i
   hostileMock.pi.registerShortcut = (shortcut, opts) => { hostileRegistered.push({ shortcut, opts }); };
   createCosmosExtensionRuntime(hostileMock.pi, {
     loadSettings: () => ({ settings: makeSettings({ hubShortcut: hostileShortcut }), sources: makeSources() }),
-    clientFactory: async () => makeMockClient(),
+    transportFactory: async () => makeMockClient(),
     checkAuth: async () => true,
   });
   assert.equal(hostileRegistered.length, 0);
@@ -4563,7 +5121,7 @@ test("cosmos/wave3: startCosmosSubagent launch mode streams messages, formats un
   const missingRes = await startCosmosSubagent({
     mode: "launch",
     agent: makeAgent({ status: "PROCESSING" }),
-    client: makeMockClient(),
+    transport: makeMockClient(),
     settings: makeSettings(),
     getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui" }),
     getSessionEpoch: () => 0,
@@ -4575,7 +5133,7 @@ test("cosmos/wave3: startCosmosSubagent launch mode streams messages, formats un
   const rejectRes = await startCosmosSubagent({
     mode: "launch",
     agent: makeAgent({ status: "PROCESSING" }),
-    client: makeMockClient(),
+    transport: makeMockClient(),
     settings: makeSettings(),
     getOwnerContext: () => ({
       agent: { kind: "main" },
@@ -4616,7 +5174,7 @@ test("cosmos/wave3: startCosmosSubagent launch mode streams messages, formats un
     mode: "launch",
     agent: makeAgent({ status: "STARTING", agentName: "Alpha Agent" }),
     expertName: "Synth Expert",
-    client,
+    transport: client,
     settings: makeSettings({ pollIntervalSeconds: 1 }),
     getOwnerContext: () => ownerCtx,
     getSessionEpoch: () => 0,
@@ -4660,7 +5218,7 @@ test("cosmos/wave3: startCosmosSubagent attach mode handles idle and omits onFol
   const idleRes = await startCosmosSubagent({
     mode: "attach",
     agent: makeAgent({ status: "IDLE" }),
-    client: idleClient,
+    transport: idleClient,
     settings: makeSettings(),
     getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: idleHost.startAgent }),
     getSessionEpoch: () => 0,
@@ -4676,7 +5234,7 @@ test("cosmos/wave3: startCosmosSubagent attach mode handles idle and omits onFol
   const termRes = await startCosmosSubagent({
     mode: "attach",
     agent: makeAgent({ status: "TERMINATED" }),
-    client: makeMockClient(),
+    transport: makeMockClient(),
     settings: makeSettings(),
     initialMessages: [makeMessage("a-term", "assistant", "Done forever")],
     getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: termHost.startAgent }),
@@ -4721,7 +5279,7 @@ test("cosmos/wave3: subagent auth gates operator, peer approval/denial/broadcast
   const started = await startCosmosSubagent({
     mode: "attach",
     agent: makeAgent({ status: "IDLE" }),
-    client,
+    transport: client,
     settings: makeSettings({ pollIntervalSeconds: 1 }),
     initialMessages: [makeMessage("a0", "assistant", "Initial")],
     getOwnerContext: () => ownerCtx,
@@ -4836,7 +5394,7 @@ test("cosmos/wave3: subagent auth gates operator, peer approval/denial/broadcast
   await startCosmosSubagent({
     mode: "launch",
     agent: makeAgent({ status: "PROCESSING" }),
-    client: settleClient,
+    transport: settleClient,
     settings: makeSettings({ pollIntervalSeconds: 1 }),
     getOwnerContext: () => settleOwner,
     getSessionEpoch: () => 0,
@@ -4883,7 +5441,7 @@ test("cosmos/wave3: mid-turn operator onMessage serialization (R3-1 a/b/c)", asy
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -4928,7 +5486,7 @@ test("cosmos/wave3: mid-turn operator onMessage serialization (R3-1 a/b/c)", asy
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({
         agent: { kind: "main" },
@@ -4980,7 +5538,7 @@ test("cosmos/wave3: mid-turn operator onMessage serialization (R3-1 a/b/c)", asy
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({
         agent: { kind: "main" },
@@ -5016,7 +5574,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
   {
     let attempts = 0;
     const res = await pollAgentUntilSettled({
-      client: {
+      transport: makeMockClient({
         getAgent: async () => {
           attempts += 1;
           if (attempts <= 3) {
@@ -5040,7 +5598,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
           hasNext: false,
           hasNewer: false,
         }),
-      },
+      }),
       agentId: AGENT_ID,
       previousMessageIds: new Set(),
       pollIntervalMs: 5,
@@ -5057,7 +5615,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
     let attempts = 0;
     await assert.rejects(
       () => pollAgentUntilSettled({
-        client: {
+        transport: makeMockClient({
           getAgent: async () => {
             attempts += 1;
             throw new CosmosApiError({
@@ -5069,7 +5627,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
             });
           },
           getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
-        },
+        }),
         agentId: AGENT_ID,
         previousMessageIds: new Set(),
         pollIntervalMs: 5,
@@ -5104,7 +5662,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
       await startCosmosSubagent({
         mode: "launch",
         agent: makeAgent({ status: "PROCESSING" }),
-        client,
+        transport: client,
         settings: makeSettings({ pollIntervalSeconds: 1, pollTimeoutSeconds: 15 }),
         getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
         getSessionEpoch: () => 0,
@@ -5130,7 +5688,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5155,7 +5713,7 @@ test("cosmos/wave3: poller retryable errors (max 5) recover, non-retryable 401/4
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5198,7 +5756,7 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
     };
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }) }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getOwnerContext: () => ctx,
       getSessionEpoch: () => 0,
       subagentTracker: tracker,
@@ -5232,7 +5790,7 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
     };
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
     });
     const res = await mock.state.tools.get("cosmos_run_expert").execute(
       "tc-bad-combo",
@@ -5266,7 +5824,7 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
     };
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getOwnerContext: () => ctx,
       getSessionEpoch: () => 0,
     });
@@ -5321,7 +5879,7 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
     };
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 1 }) }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
     });
 
     await mock.state.tools.get("cosmos_run_expert").execute(
@@ -5558,7 +6116,7 @@ test("cosmos/wave3: attached composer shape width invariants, syncAttachedCompos
   });
   createCosmosExtensionRuntime(rtMock.pi, {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => rtClient,
+    transportFactory: async () => rtClient,
     checkAuth: async () => true,
   });
   const rtCtx = {
@@ -5590,7 +6148,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     const res = await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5637,7 +6195,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     const res = await startCosmosSubagent({
       mode: "attach",
       agent: makeAgent({ status: "IDLE" }),
-      client,
+      transport: client,
       settings: makeSettings(),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5674,8 +6232,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
         getSessionEpoch: () => 0,
         subagentTracker: tracker,
       },
-      loadSettings: () => makeSettings(),
-      getClient: async () => client,
+      ...resolveRuntimeHelpers(makeCommandRuntime({ transportFactory: async () => client }), async () => client),
       setFooter: () => {},
       attachSession: async () => {},
       viewTranscript: async () => {},
@@ -5692,7 +6249,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
       deps: makeDeps(),
       ctx: keepCtx,
       opSignal: new AbortController().signal,
-      client,
+      transport: client,
     });
     assert.deepEqual(kept, { supported: true, reused: true, id: "old-sub" });
     assert.equal(oldClosed.length, 0);
@@ -5708,7 +6265,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
       deps: makeDeps(),
       ctx: reopenCtx,
       opSignal: new AbortController().signal,
-      client,
+      transport: client,
     });
     assert.equal(reopened.supported, true);
     assert.equal(oldClosed.length, 1);
@@ -5739,7 +6296,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     const res = await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings(),
       getOwnerContext: () => switchingCtx,
       getSessionEpoch: () => epoch,
@@ -5763,8 +6320,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
           getSessionEpoch: () => epoch,
           subagentTracker: tracker,
         },
-        loadSettings: () => makeSettings(),
-        getClient: async () => client,
+        ...resolveRuntimeHelpers(makeCommandRuntime({ transportFactory: async () => client }), async () => client),
         setFooter: () => {},
         attachSession: async () => { attachCalls += 1; },
         viewTranscript: async () => {},
@@ -5822,7 +6378,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5849,7 +6405,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
       mode: "launch",
       agent: makeAgent({ status: "STARTING" }),
       hasInitialMessage: false,
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5876,7 +6432,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -5901,7 +6457,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
         settings: makeSettings({ hubShortcut: settingsStep++ === 0 ? "alt+k" : "alt+override" }),
         sources: makeSources(),
       }),
-      clientFactory: async () => makeMockClient(),
+      transportFactory: async () => makeMockClient(),
       checkAuth: async () => true,
     });
     const ctx = {
@@ -5946,7 +6502,7 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     };
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
     });
     const res = await mock.state.tools.get("cosmos_create_session").execute(
       "tc-create-working",
@@ -5999,7 +6555,7 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
     });
     createCosmosExtensionRuntime(mock.pi, {
       loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       checkAuth: async () => true,
     });
     const ctx = {
@@ -6073,7 +6629,7 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
     const res = await startCosmosSubagent({
       mode: "attach",
       agent: makeAgent({ agentId: AGENT_ID, status: "IDLE" }),
-      client,
+      transport: client,
       settings: makeSettings(),
       getOwnerContext: () => ctx,
       getSessionEpoch: () => 0,
@@ -6132,7 +6688,7 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
     await startCosmosSubagent({
       mode: "launch",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
@@ -6191,7 +6747,7 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
     const res = await startCosmosSubagent({
       mode: "attach",
       agent: makeAgent({ status: "PROCESSING" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       initialMessages: [],
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
@@ -6262,7 +6818,7 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
     const res = await startCosmosSubagent({
       mode: "attach",
       agent: makeAgent({ status: "IDLE" }),
-      client,
+      transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
       initialMessages: [makeMessage("u-init", "user", "init"), makeMessage("a-init", "assistant", "init reply")],
       getOwnerContext: () => ownerCtx,
@@ -6364,7 +6920,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
   // createArtifactUpload sends visibility:1, maxRetries:0, and artifact error bodies never leak capability URLs.
   {
     const requests = [];
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async (url, init) => {
@@ -6388,7 +6944,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
         );
       },
     });
-    const init = await client.createArtifactUpload({
+    const init = await createArtifactUpload(transport, {
       mediaType: "image/png",
       sizeBytes: 42,
       sha256Hex: SYNTH_SHA256,
@@ -6401,7 +6957,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
     assert.equal(requests[0].body.sha256_hex, SYNTH_SHA256);
 
     await assert.rejects(
-      () => client.createArtifactUpload({ mediaType: "image/png", sizeBytes: 42, sha256Hex: SYNTH_SHA256 }),
+      () => createArtifactUpload(transport, { mediaType: "image/png", sizeBytes: 42, sha256Hex: SYNTH_SHA256 }),
       (err) => {
         assert.equal(err.status, 503);
         assert.equal(err.message.includes("signed_put_url"), false);
@@ -6415,7 +6971,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
 
   // Error redaction also applies to 4xx bodies on finalize and delete.
   {
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () =>
@@ -6428,7 +6984,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
         ),
     });
     await assert.rejects(
-      () => client.finalizeHostedArtifact({ hostedArtifactId: "art-1" }),
+      () => finalizeHostedArtifact(transport, { hostedArtifactId: "art-1" }),
       (err) => {
         assert.equal(err.status, 400);
         assert.equal(err.message.includes("secret-4xx"), false);
@@ -6436,7 +6992,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
       },
     );
     await assert.rejects(
-      () => client.deleteHostedArtifact("art-1"),
+      () => deleteHostedArtifact(transport, "art-1"),
       (err) => {
         assert.equal(err.status, 400);
         assert.equal(err.message.includes("secret-4xx"), false);
@@ -6458,7 +7014,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
     ];
     let idx = 0;
     const reqs = [];
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async (_url, init) => {
@@ -6480,7 +7036,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
       },
     });
     for (const [, expected] of cases) {
-      const res = await client.finalizeHostedArtifact({ hostedArtifactId: "art-x" });
+      const res = await finalizeHostedArtifact(transport, { hostedArtifactId: "art-x" });
       assert.equal(res.visibility, expected);
       assert.equal(res.sizeBytes, 123);
     }
@@ -6495,7 +7051,7 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
     ];
     for (const badUrl of badCanonicalUrls) {
       let calls = 0;
-      const badClient = new CosmosClient({
+      const badTransport = createCosmosTransport({
         credentials: CREDS,
         retryBaseDelayMs: 1,
         fetchImpl: async () => {
@@ -6512,12 +7068,12 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
           );
         },
       });
-      await assert.rejects(() => badClient.finalizeHostedArtifact({ hostedArtifactId: "art-bad" }));
+      await assert.rejects(() => finalizeHostedArtifact(badTransport, { hostedArtifactId: "art-bad" }));
       assert.equal(calls, 1, `finalizeHostedArtifact must not retry (${badUrl})`);
     }
 
     let retryCalls = 0;
-    const retryClient = new CosmosClient({
+    const retryTransport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () => {
@@ -6525,14 +7081,14 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
         return new Response("", { status: 500 });
       },
     });
-    await assert.rejects(() => retryClient.finalizeHostedArtifact({ hostedArtifactId: "art-retry" }));
+    await assert.rejects(() => finalizeHostedArtifact(retryTransport, { hostedArtifactId: "art-retry" }));
     assert.equal(retryCalls, 1, "finalizeHostedArtifact must use maxRetries:0");
   }
 
   // deleteHostedArtifact routes https://... to canonical_url, IDs to hosted_artifact_id, maxRetries:0, allowEmptyBody:true.
   {
     const bodies = [];
-    const client = new CosmosClient({
+    const transport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async (url, init) => {
@@ -6542,11 +7098,11 @@ test("cosmos/wave4 client ops: createArtifactUpload, finalizeHostedArtifact, del
         return new Response("", { status: 200 });
       },
     });
-    await client.deleteHostedArtifact("https://artifacts.example.com/item-1");
-    await client.deleteHostedArtifact("art-id-2");
+    await deleteHostedArtifact(transport, "https://artifacts.example.com/item-1");
+    await deleteHostedArtifact(transport, "art-id-2");
     assert.deepEqual(bodies[0], { canonical_url: "https://artifacts.example.com/item-1" });
     assert.deepEqual(bodies[1], { hosted_artifact_id: "art-id-2" });
-    await assert.rejects(() => client.deleteHostedArtifact("art-id-3"));
+    await assert.rejects(() => deleteHostedArtifact(transport, "art-id-3"));
     assert.equal(bodies.length, 3, "deleteHostedArtifact must use maxRetries:0");
   }
 
@@ -6810,7 +7366,7 @@ test("cosmos/wave4 uploads: markdown link sanitization and image attachment deco
     mimeType: "image/png",
   }));
   await assert.rejects(
-    () => uploadAttachedImages({ client: makeUploadArtifactClient(), images: sixImages }),
+    () => uploadAttachedImages({ transport: makeUploadArtifactClient(), images: sixImages }),
     /between 1 and 5/,
   );
 });
@@ -6870,7 +7426,7 @@ test("cosmos/wave4 ui: attached-chat image link uploads, approval/denial, pre-se
     const approvePrompts = [];
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         attached = entry.action === "sync" && attached ? { ...attached, ...entry } : entry;
@@ -7039,7 +7595,12 @@ test("cosmos/wave4 ui: attached-chat image link uploads, approval/denial, pre-se
   {
     const seen = [];
     const failed = await cleanupUploadedArtifacts(
-      { deleteHostedArtifact: async (id, sig) => { seen.push({ id, aborted: sig?.aborted }); } },
+      makeFakeTransport({
+        "/cloud-agents/artifacts/delete": (body, opts) => {
+          seen.push({ id: body.hosted_artifact_id, aborted: opts?.signal?.aborted });
+          return {};
+        },
+      }).transport,
       ["art-cleanup-1"],
     );
     assert.deepEqual(seen, [{ id: "art-cleanup-1", aborted: false }]);
@@ -7089,7 +7650,7 @@ test("cosmos/wave4 ui: /cosmos upload standalone, attached, quoted/spaced paths,
       const transport = makeOkUploadTransport();
       const rt = makeCommandRuntime({
         loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attached,
         uploadTransportOptions: transport.options,
       });
@@ -7181,7 +7742,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
     );
   }
   {
-    const protoClient = new CosmosClient({
+    const protoTransport = createCosmosTransport({
       credentials: CREDS,
       retryBaseDelayMs: 1,
       fetchImpl: async () =>
@@ -7190,7 +7751,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
           { status: 200 },
         ),
     });
-    const init = await protoClient.createArtifactUpload({
+    const init = await createArtifactUpload(protoTransport, {
       mediaType: "image/png",
       sizeBytes: 5,
       sha256Hex: SYNTH_SHA256,
@@ -7239,12 +7800,14 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
   // Cleanup failure reporting: deleteHostedArtifact throws 500 AND absent deleteHostedArtifact.
   {
     const failedThrow = await cleanupUploadedArtifacts(
-      { deleteHostedArtifact: async () => { throw new Error("HTTP 500"); } },
+      makeFakeTransport({
+        "/cloud-agents/artifacts/delete": new Error("HTTP 500"),
+      }).transport,
       ["art-fail-1", "art-fail-2"],
     );
     assert.deepEqual(failedThrow, ["art-fail-1", "art-fail-2"]);
 
-    const failedAbsent = await cleanupUploadedArtifacts({}, ["art-absent-1", "art-absent-2"]);
+    const failedAbsent = await cleanupUploadedArtifacts(makeFakeTransport({}).transport, ["art-absent-1", "art-absent-2"]);
     assert.deepEqual(failedAbsent, ["art-absent-1", "art-absent-2"]);
 
     const failingUploadClient = makeUploadArtifactClient({
@@ -7256,7 +7819,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
     await assert.rejects(
       () =>
         uploadHostedBytes({
-          client: failingUploadClient,
+          transport: failingUploadClient,
           bytes: Buffer.from("hello"),
           mediaType: "text/plain",
           filename: "a.txt",
@@ -7292,7 +7855,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => stalledClient,
+      transportFactory: async () => stalledClient,
       getAttachment: () => attached,
       uploadTransportOptions: {
         lookupImpl: makePublicLookup().lookupImpl,
@@ -7350,7 +7913,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
     });
     const orderRt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => orderClient,
+      transportFactory: async () => orderClient,
       getAttachment: () => attached,
       uploadTransportOptions: okTransport.options,
     });
@@ -7397,7 +7960,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-      clientFactory: async () => driftClient,
+      transportFactory: async () => driftClient,
       getAttachment: () => attached,
       uploadTransportOptions: transport.options,
     });
@@ -7448,7 +8011,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
       });
       const rt = makeCommandRuntime({
         loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attached,
         uploadTransportOptions: transport.options,
       });
@@ -7508,7 +8071,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
       });
       const rt = makeCommandRuntime({
         loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attached,
         uploadTransportOptions: transport.options,
       });
@@ -7555,7 +8118,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
       });
       const rt = makeCommandRuntime({
         loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attached,
         getLifecycleSignal: () => lifecycle.signal,
         abortAndRotateLifecycle: () => {
@@ -7609,7 +8172,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
       });
       const rt = makeCommandRuntime({
         loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => attached,
         getLifecycleSignal: () => lifecycle.signal,
         abortAndRotateLifecycle: () => {
@@ -7643,7 +8206,7 @@ test("cosmos/wave4 round1 fixes: header token/proto, SNI, pre-abort, PUT timeout
       const mock = makeMockPi();
       const rt = makeCommandRuntime({
         loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
-        clientFactory: async () => client,
+        transportFactory: async () => client,
         getAttachment: () => null,
         uploadTransportOptions: transport.options,
       });
@@ -7914,7 +8477,7 @@ test("cosmos/wave5: cloud skills list/get/create/previewImport/import/proposeVer
 
   // 4. previewSkillImport & importSkills use maxRetries: 0 and 190_000ms timeout (no retry on 500!).
   let previewAttempts = 0;
-  const previewClient = new CosmosClient({
+  const previewTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -7923,13 +8486,13 @@ test("cosmos/wave5: cloud skills list/get/create/previewImport/import/proposeVer
     },
   });
   await assert.rejects(
-    () => previewSkillImport(previewClient.getTransport(), "org/repo"),
+    () => previewSkillImport(previewTransport, "org/repo"),
     (err) => err instanceof CosmosApiError && err.status === 500,
   );
   assert.equal(previewAttempts, 1);
 
   let importAttempts = 0;
-  const importClient = new CosmosClient({
+  const importTransport = createCosmosTransport({
     credentials: CREDS,
     retryBaseDelayMs: 1,
     fetchImpl: async () => {
@@ -7938,7 +8501,7 @@ test("cosmos/wave5: cloud skills list/get/create/previewImport/import/proposeVer
     },
   });
   await assert.rejects(
-    () => importSkills(importClient.getTransport(), { source: "org/repo", paths: ["skills/a"], allSpaces: true }),
+    () => importSkills(importTransport, { source: "org/repo", paths: ["skills/a"], allSpaces: true }),
     (err) => err instanceof CosmosApiError && err.status === 500,
   );
   assert.equal(importAttempts, 1);
@@ -8181,14 +8744,14 @@ test("cosmos/wave5: cloud events filtering, redaction, malformed fail-closed, an
 
   // 3. HTTP 400 error bodies on Wave 5 sensitive prefixes omit echoed secrets from CosmosApiError.message.
   const ECHOED_SECRET = "echoed-super-secret-value-7766";
-  const errClient = new CosmosClient({
+  const errTransport = createCosmosTransport({
     credentials: CREDS,
     fetchImpl: async () => new Response(JSON.stringify({ error: ECHOED_SECRET }), { status: 400 }),
   });
   for (const fn of [
-    () => listExpertVersions(errClient.getTransport(), { expertId: EXPERT_ID }),
-    () => listEventSources(errClient.getTransport()),
-    () => listEvents(errClient.getTransport()),
+    () => listExpertVersions(errTransport, { expertId: EXPERT_ID }),
+    () => listEventSources(errTransport),
+    () => listEvents(errTransport),
   ]) {
     await assert.rejects(
       fn,
@@ -8265,7 +8828,7 @@ test("cosmos/wave5: 5 new read-only LLM tools enforce subagent block, untrusted 
   });
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => client,
+    transportFactory: async () => client,
     getAttachment: () => null,
     onAttachment: () => {},
     getLifecycleSignal: () => new AbortController().signal,
@@ -8384,7 +8947,7 @@ test("cosmos/wave5: interactive TUI flows (/cosmos experts edit & versions, skil
     let editorIdx = 0;
     let approveCalls = 0;
     const mock = makeMockPi(["read"]);
-    const rt = makeCommandRuntime({ clientFactory: async () => client });
+    const rt = makeCommandRuntime({ transportFactory: async () => client });
     const cmd = createCosmosCommandHandler(mock.pi, rt);
     const ctx = {
       agent: { kind: "main" },
@@ -8919,7 +9482,7 @@ test("cosmos/wave5r1: tools-ops aggregate budgets cap triggers, events, expert v
   });
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => client,
+    transportFactory: async () => client,
     getAttachment: () => null,
     onAttachment: () => {},
     getLifecycleSignal: () => new AbortController().signal,
@@ -8996,7 +9559,7 @@ test("cosmos/wave5r1: tools-ops aggregate budgets cap triggers, events, expert v
   });
   registerCosmosTools(manyChecksMock.pi, {
     loadSettings: () => ({ settings: makeSettings({ transcriptMaxCharsPerBlock: 20_000 }), sources: makeSources() }),
-    clientFactory: async () => manyChecksClient,
+    transportFactory: async () => manyChecksClient,
     getAttachment: () => null,
     onAttachment: () => {},
     getLifecycleSignal: () => new AbortController().signal,
@@ -9047,7 +9610,7 @@ test("cosmos/wave5r1: multi-file skill proposal preserves siblings, refuses part
     let iIdx = 0;
     let eIdx = 0;
     const mock = makeMockPi(["read"]);
-    const rt = makeCommandRuntime({ clientFactory: async () => client });
+    const rt = makeCommandRuntime({ transportFactory: async () => client });
     const cmd = createCosmosCommandHandler(mock.pi, rt);
     const ctx = {
       agent: { kind: "main" },
@@ -9228,7 +9791,7 @@ test("cosmos/wave5r1: multi-file skill proposal preserves siblings, refuses part
       }),
     });
     registerCosmosTools(mock.pi, {
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       loadSettings: () => ({ settings: makeSettings({ transcriptMaxCharsPerBlock: 20_000 }), sources: makeSources() }),
     });
     const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui" };
@@ -9266,7 +9829,7 @@ test("cosmos/wave5r1: multi-file skill proposal preserves siblings, refuses part
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: false }), sources: makeSources() }),
-      clientFactory: async () => client,
+      transportFactory: async () => client,
       getAttachment: () => attached,
       onAttachment: (entry) => {
         attached = entry.action === "detach" ? null : entry;
@@ -9716,7 +10279,7 @@ test("wave0 P1-2/S3-11: cosmos_list_spaces, cosmos_list_sessions, and cosmos_get
       nextPageToken: "tok\x1b[31m",
     }),
     getAgent: async () => ({
-      agentId: "ag-1\x1b[31m",
+      agentId: AGENT_ID,
       agentName: "Agent\u202E1",
       status: "IDLE",
       vmErrorMessage: `boot failed token=${vmSecret}`,
@@ -9736,7 +10299,7 @@ test("wave0 P1-2/S3-11: cosmos_list_spaces, cosmos_list_sessions, and cosmos_get
   });
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => client,
+    transportFactory: async () => client,
     getAttachment: () => null,
     onAttachment: () => {},
     getLifecycleSignal: () => new AbortController().signal,
@@ -9789,7 +10352,7 @@ test("wave0 A-4: cosmos_get_session keeps newest message and single footer on 20
   });
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    clientFactory: async () => client,
+    transportFactory: async () => client,
     getAttachment: () => null,
     onAttachment: () => {},
     getLifecycleSignal: () => new AbortController().signal,

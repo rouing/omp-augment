@@ -16,11 +16,54 @@ import {
   requireNonNegativeSafeInt,
 } from "../client-core.ts";
 import {
+  cancelEnvironmentOperation,
+  closeTunnel,
+  createBaseImage,
+  createPool,
+  duplicateBaseImage,
+  getActiveEnvironmentOperation,
+  getBaseImageVersion,
+  getEnvironment,
+  getEnvironmentOperation,
+  listBaseImageBuilds,
+  listBaseImageVersions,
+  listTunnels,
+  openTunnel,
+  rebuildBaseImage,
+  refreshBaseImage,
+  restoreBaseImage,
+  startCreateBaseImage,
+  startRebuildBaseImage,
+  startReconcileBaseImageRepositories,
+  startRefreshBaseImage,
+  startUpdateEnvironmentSnapshot,
+  updateBaseImage,
+  updateEnvironmentSnapshot,
+  updatePool,
   validateLoopbackTunnelHost,
   type CosmosEnvironmentRef,
   type GetEnvironmentResult,
 } from "../client/env.ts";
 import {
+  approvePrivateNetworkCa,
+  createPrivateNetwork,
+  createPrivateNetworkFederationRule,
+  deletePrivateNetworkFederationRule,
+  getPrivateNetwork,
+  getPrivateNetworkPolicy,
+  grantPrivateNetworkRoute,
+  listPrivateNetworkActivity,
+  listPrivateNetworkInstallTokens,
+  listPrivateNetworkReplicas,
+  listPrivateNetworkRoutes,
+  listPrivateNetworks,
+  registerPrivateNetworkCa,
+  revokePrivateNetworkCa,
+  revokePrivateNetworkInstallToken,
+  revokePrivateNetworkServerCert,
+  setPrivateNetworkDefaultGrants,
+  setPrivateNetworkSourceCidrs,
+  updatePrivateNetwork,
   validateCertificatePem,
   validateExpectedPositiveInt,
   validateJwksJson,
@@ -1016,7 +1059,7 @@ function summarizeOptionalModalImageId(
 const NET_CERT_FP_ACTIONS: Readonly<Record<
   "approve_ca" | "revoke_ca" | "revoke_server_cert",
   {
-    method: "approvePrivateNetworkCa" | "revokePrivateNetworkCa" | "revokePrivateNetworkServerCert";
+    invoke: typeof approvePrivateNetworkCa;
     title: string;
     fingerprintLabel: string;
     header: string;
@@ -1024,21 +1067,21 @@ const NET_CERT_FP_ACTIONS: Readonly<Record<
   }
 >> = {
   approve_ca: {
-    method: "approvePrivateNetworkCa",
+    invoke: approvePrivateNetworkCa,
     title: "Approve Cosmos Private Network CA",
     fingerprintLabel: "CA Fingerprint",
     header: "NETWORK SECURITY: Approving this CA certificate trusts certificates it signs on this private network.",
     pastState: "the CA may already be approved",
   },
   revoke_ca: {
-    method: "revokePrivateNetworkCa",
+    invoke: revokePrivateNetworkCa,
     title: "Revoke Cosmos Private Network CA",
     fingerprintLabel: "CA Fingerprint",
     header: "NETWORK SECURITY: Revoking this CA distrusts certificates signed by it on this private network.",
     pastState: "the CA may already be revoked",
   },
   revoke_server_cert: {
-    method: "revokePrivateNetworkServerCert",
+    invoke: revokePrivateNetworkServerCert,
     title: "Revoke Cosmos Private Network Server Certificate",
     fingerprintLabel: "Server Cert Fingerprint",
     header: "NETWORK SECURITY: Revoking this server certificate immediately invalidates it for this private network.",
@@ -1248,14 +1291,11 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       const action = readOptionalString(params, "action");
       switch (action) {
         case "get": {
           assertAllowedKeys(params, ENV_GET_KEYS, "get");
-          if (!client.getEnvironment) {
-            throw new Error("Cosmos client does not support getEnvironment.");
-          }
           const baseImageId = validateOptionalId(params.baseImageId, "baseImageId");
           const daemonPoolId = validateOptionalId(params.daemonPoolId, "daemonPoolId");
           const daemonVmId = validateOptionalId(params.daemonVmId, "daemonVmId");
@@ -1266,17 +1306,14 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           if (refs.length !== 1 || !refs[0]) {
             throw new Error("Invalid get: specify exactly one of baseImageId, daemonPoolId, or daemonVmId.");
           }
-          const res = await client.getEnvironment(refs[0], signal);
+          const res = await getEnvironment(transport, refs[0], signal);
           return summarizeEnvironmentGetResult(res);
         }
         case "builds": {
           assertAllowedKeys(params, ENV_BUILDS_KEYS, "builds");
-          if (!client.listBaseImageBuilds) {
-            throw new Error("Cosmos client does not support listBaseImageBuilds.");
-          }
           const imageId = validateRequiredId(params.imageId, "imageId");
           const includeUpdateScripts = readOptionalBoolean(params, "includeUpdateScripts") ?? false;
-          const res = await client.listBaseImageBuilds({ imageId, includeUpdateScripts, signal });
+          const res = await listBaseImageBuilds(transport, { imageId, includeUpdateScripts, signal });
           return budgetedListPayload(
             { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
             "builds",
@@ -1289,12 +1326,9 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "versions": {
           assertAllowedKeys(params, ENV_VERSIONS_KEYS, "versions");
-          if (!client.listBaseImageVersions) {
-            throw new Error("Cosmos client does not support listBaseImageVersions.");
-          }
           const imageId = validateRequiredId(params.imageId, "imageId");
           const limit = parseOptionalPositiveLimit(params.limit, "limit", MAX_ENVIRONMENT_VERSIONS_LIMIT);
-          const res = await client.listBaseImageVersions({ imageId, limit, signal });
+          const res = await listBaseImageVersions(transport, { imageId, limit, signal });
           return budgetedListPayload(
             { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
             "versions",
@@ -1305,12 +1339,9 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "get_version": {
           assertAllowedKeys(params, ENV_GET_VERSION_KEYS, "get_version");
-          if (!client.getBaseImageVersion) {
-            throw new Error("Cosmos client does not support getBaseImageVersion.");
-          }
           const imageId = validateRequiredId(params.imageId, "imageId");
           const resourceVersion = parseResourceVersion(params.resourceVersion, "resourceVersion");
-          const ver = await client.getBaseImageVersion({ imageId, resourceVersion, signal });
+          const ver = await getBaseImageVersion(transport, { imageId, resourceVersion, signal });
           return budgetedItemPayload(
             { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL, imageId },
             "version",
@@ -1321,11 +1352,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "get_operation": {
           assertAllowedKeys(params, ENV_GET_OP_KEYS, "get_operation");
-          if (!client.getEnvironmentOperation) {
-            throw new Error("Cosmos client does not support getEnvironmentOperation.");
-          }
           const operationId = validateRequiredId(params.operationId, "operationId");
-          const op = await client.getEnvironmentOperation(operationId, signal);
+          const op = await getEnvironmentOperation(transport, operationId, signal);
           return budgetedItemPayload(
             { untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL },
             "operation",
@@ -1341,11 +1369,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "active_operation": {
           assertAllowedKeys(params, ENV_ACTIVE_OP_KEYS, "active_operation");
-          if (!client.getActiveEnvironmentOperation) {
-            throw new Error("Cosmos client does not support getActiveEnvironmentOperation.");
-          }
           const environmentId = validateRequiredId(params.environmentId, "environmentId");
-          const op = await client.getActiveEnvironmentOperation(environmentId, signal);
+          const op = await getActiveEnvironmentOperation(transport, environmentId, signal);
           if (op === undefined) {
             return {
               untrusted: true as const,
@@ -1387,12 +1412,9 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
-      if (!client.listTunnels) {
-        throw new Error("Cosmos client does not support listTunnels.");
-      }
+    async (params, signal, _ctx, _settings, transport) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
-      const res = await client.listTunnels(agentId, signal);
+      const res = await listTunnels(transport, agentId, signal);
       return budgetedListPayload(
         { untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL, agentId },
         "tunnels",
@@ -1429,16 +1451,13 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       const action = readOptionalString(params, "action");
       switch (action) {
         case "list": {
           assertAllowedKeys(params, NET_LIST_KEYS, "list");
-          if (!client.listPrivateNetworks) {
-            throw new Error("Cosmos client does not support listPrivateNetworks.");
-          }
           const includeArchived = readOptionalBoolean(params, "includeArchived");
-          const res = await client.listPrivateNetworks({ includeArchived, signal });
+          const res = await listPrivateNetworks(transport, { includeArchived, signal });
           return budgetedListPayload(
             { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL },
             "networks",
@@ -1449,11 +1468,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "get": {
           assertAllowedKeys(params, NET_GET_KEYS, "get");
-          if (!client.getPrivateNetwork) {
-            throw new Error("Cosmos client does not support getPrivateNetwork.");
-          }
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
-          const res = await client.getPrivateNetwork(tunnelId, signal);
+          const res = await getPrivateNetwork(transport, tunnelId, signal);
           // Explicitly omit setupUrl — return ONLY allowlisted fields.
           const payload = renderWithinBudget(MAX_TRANSCRIPT_TOTAL_CHARS, MAX_TRANSCRIPT_TOTAL_CHARS, (budget) => {
             const cas = capArrayByBudget(res.cas.map(summarizeNetworkCa), Math.floor(budget / 4));
@@ -1484,10 +1500,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "policy": {
           assertAllowedKeys(params, NET_POLICY_KEYS, "policy");
-          if (!client.getPrivateNetworkPolicy) {
-            throw new Error("Cosmos client does not support getPrivateNetworkPolicy.");
-          }
-          const policy = await client.getPrivateNetworkPolicy(signal);
+          const policy = await getPrivateNetworkPolicy(transport, signal);
           return {
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
@@ -1496,11 +1509,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "replicas": {
           assertAllowedKeys(params, NET_REPLICAS_KEYS, "replicas");
-          if (!client.listPrivateNetworkReplicas) {
-            throw new Error("Cosmos client does not support listPrivateNetworkReplicas.");
-          }
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
-          const res = await client.listPrivateNetworkReplicas(tunnelId, signal);
+          const res = await listPrivateNetworkReplicas(transport, tunnelId, signal);
           return budgetedListPayload(
             { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
             "replicas",
@@ -1511,13 +1521,10 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "activity": {
           assertAllowedKeys(params, NET_ACTIVITY_KEYS, "activity");
-          if (!client.listPrivateNetworkActivity) {
-            throw new Error("Cosmos client does not support listPrivateNetworkActivity.");
-          }
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const pageSize = parseOptionalPositiveLimit(params.pageSize, "pageSize", MAX_ACTIVITY_PAGE_SIZE);
           const pageToken = validateOptionalId(params.pageToken, "pageToken");
-          const res = await client.listPrivateNetworkActivity({ tunnelId, pageSize, pageToken, signal });
+          const res = await listPrivateNetworkActivity(transport, { tunnelId, pageSize, pageToken, signal });
           return budgetedListPayload(
             {
               untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
@@ -1532,11 +1539,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "install_tokens": {
           assertAllowedKeys(params, NET_INSTALL_TOKENS_KEYS, "install_tokens");
-          if (!client.listPrivateNetworkInstallTokens) {
-            throw new Error("Cosmos client does not support listPrivateNetworkInstallTokens.");
-          }
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
-          const res = await client.listPrivateNetworkInstallTokens(tunnelId, signal);
+          const res = await listPrivateNetworkInstallTokens(transport, tunnelId, signal);
           return budgetedListPayload(
             { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
             "tokens",
@@ -1546,11 +1550,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "routes": {
           assertAllowedKeys(params, NET_ROUTES_KEYS, "routes");
-          if (!client.listPrivateNetworkRoutes) {
-            throw new Error("Cosmos client does not support listPrivateNetworkRoutes.");
-          }
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
-          const res = await client.listPrivateNetworkRoutes(tunnelId, signal);
+          const res = await listPrivateNetworkRoutes(transport, tunnelId, signal);
           return budgetedListPayload(
             { untrustedContentLabel: UNTRUSTED_NETWORK_LABEL, tunnelId },
             "routes",
@@ -1638,7 +1639,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       // Block forbidden env-var value keys & [REDACTED] placeholders before anything else.
       assertNoForbiddenEnvSecrets(params, "params");
       const action = readOptionalString(params, "action");
@@ -1670,11 +1671,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             throw new Error("Invalid create_base_image: idempotencyKey and registryCredentialName are only supported when sync is false.");
           }
           const idempotencyKey = sync ? undefined : (suppliedIdempotencyKey ?? randomUUID());
-          if (sync ? !client.createBaseImage : !client.startCreateBaseImage) {
-            throw new Error(`Cosmos client does not support ${sync ? "createBaseImage" : "startCreateBaseImage"}.`);
-          }
-          const createSync = client.createBaseImage?.bind(client);
-          const createAsync = client.startCreateBaseImage?.bind(client);
           const fields: ApprovalPromptField[] = [
             { label: "Action", value: "create_base_image", exact: true },
             { label: "Mode", value: sync ? "sync" : "async (/start)", exact: true },
@@ -1694,8 +1690,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             prompt: buildActionApprovalPrompt("Create Cosmos Base Image", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                if (sync && createSync) {
-                  const created = await createSync({
+                if (sync) {
+                  const created = await createBaseImage(transport, {
                     displayName,
                     description,
                     visibility,
@@ -1709,8 +1705,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
                   });
                   return makeJsonResult(buildBaseImageResult(created));
                 }
-                if (!createAsync) throw new Error("Cosmos client does not support startCreateBaseImage.");
-                const started = await createAsync({
+                const started = await startCreateBaseImage(transport, {
                   displayName,
                   description,
                   visibility,
@@ -1741,10 +1736,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "update_base_image": {
           assertAllowedKeys(params, MANAGE_ENV_UPDATE_IMAGE_KEYS, "update_base_image");
-          if (!client.getEnvironment || !client.updateBaseImage) {
-            throw new Error("Cosmos client does not support getEnvironment/updateBaseImage.");
-          }
-          const updateBaseImage = client.updateBaseImage.bind(client);
           const imageId = validateRequiredId(params.imageId, "imageId");
           const suppliedRv = parseOptionalResourceVersion(params.expectedResourceVersion, "expectedResourceVersion");
           const sandboxProviderId = validateOptionalId(params.sandboxProviderId, "sandboxProviderId");
@@ -1771,7 +1762,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           ) {
             throw new Error("Invalid update_base_image: specify at least one field to update.");
           }
-          const currentRes = await client.getEnvironment({ baseImageId: imageId }, signal);
+          const currentRes = await getEnvironment(transport, { baseImageId: imageId }, signal);
           const current = currentRes.baseImage;
           const expectedResourceVersion = resolveExpectedResourceVersion(
             suppliedRv,
@@ -1847,7 +1838,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             prompt: buildActionApprovalPrompt("Update Cosmos Base Image", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const updated = await updateBaseImage({
+                const updated = await updateBaseImage(transport, {
                   imageId,
                   expectedResourceVersion,
                   sandboxProviderId,
@@ -1874,10 +1865,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "duplicate_base_image": {
           assertAllowedKeys(params, MANAGE_ENV_DUPLICATE_IMAGE_KEYS, "duplicate_base_image");
-          if (!client.duplicateBaseImage) {
-            throw new Error("Cosmos client does not support duplicateBaseImage.");
-          }
-          const duplicateBaseImage = client.duplicateBaseImage.bind(client);
           const sourceImageId = validateRequiredId(params.sourceImageId, "sourceImageId");
           const newDisplayName = validateSingleLineInput(params.newDisplayName, "newDisplayName", {
             required: true,
@@ -1894,7 +1881,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const dup = await duplicateBaseImage({ sourceImageId, newDisplayName, visibility, signal: pollSignal });
+                const dup = await duplicateBaseImage(transport, { sourceImageId, newDisplayName, visibility, signal: pollSignal });
                 return makeJsonResult(buildBaseImageResult(dup));
               } catch (err) {
                 return makeErrorResult(
@@ -1907,10 +1894,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "restore_base_image": {
           assertAllowedKeys(params, MANAGE_ENV_RESTORE_IMAGE_KEYS, "restore_base_image");
-          if (!client.restoreBaseImage) {
-            throw new Error("Cosmos client does not support restoreBaseImage.");
-          }
-          const restoreBaseImage = client.restoreBaseImage.bind(client);
           const imageId = validateRequiredId(params.imageId, "imageId");
           return {
             prompt: buildActionApprovalPrompt("Restore Cosmos Base Image", [
@@ -1919,7 +1902,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const restored = await restoreBaseImage(imageId, pollSignal);
+                const restored = await restoreBaseImage(transport, imageId, pollSignal);
                 return makeJsonResult(buildBaseImageResult(restored));
               } catch (err) {
                 return makeErrorResult(
@@ -1953,11 +1936,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             throw new Error("Invalid rebuild_base_image: useDefaultScripts is only supported when sync is true.");
           }
           const idempotencyKey = sync ? undefined : (suppliedIdempotencyKey ?? randomUUID());
-          if (sync ? !client.rebuildBaseImage : !client.startRebuildBaseImage) {
-            throw new Error(`Cosmos client does not support ${sync ? "rebuildBaseImage" : "startRebuildBaseImage"}.`);
-          }
-          const rebuildSync = client.rebuildBaseImage?.bind(client);
-          const rebuildAsync = client.startRebuildBaseImage?.bind(client);
           const fields: ApprovalPromptField[] = [
             { label: "Action", value: "rebuild_base_image", exact: true },
             { label: "Mode", value: sync ? "sync" : "async (/start)", exact: true },
@@ -1979,8 +1957,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             }),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                if (sync && rebuildSync) {
-                  const res = await rebuildSync({
+                if (sync) {
+                  const res = await rebuildBaseImage(transport, {
                     imageId,
                     provisionScript,
                     vmStartupScript,
@@ -1995,8 +1973,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
                     ...(res.updatedAt !== undefined ? { updatedAt: cleanMetadata(res.updatedAt) } : {}),
                   });
                 }
-                if (!rebuildAsync) throw new Error("Cosmos client does not support startRebuildBaseImage.");
-                const started = await rebuildAsync({
+                const started = await startRebuildBaseImage(transport, {
                   environmentId: imageId,
                   idempotencyKey,
                   provisionScript,
@@ -2029,11 +2006,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             throw new Error("Invalid refresh_base_image: idempotencyKey is only supported when sync is false.");
           }
           const idempotencyKey = sync ? undefined : (suppliedIdempotencyKey ?? randomUUID());
-          if (sync ? !client.refreshBaseImage : !client.startRefreshBaseImage) {
-            throw new Error(`Cosmos client does not support ${sync ? "refreshBaseImage" : "startRefreshBaseImage"}.`);
-          }
-          const refreshSync = client.refreshBaseImage?.bind(client);
-          const refreshAsync = client.startRefreshBaseImage?.bind(client);
           return {
             prompt: buildActionApprovalPrompt("Refresh Cosmos Base Image", [
               { label: "Action", value: "refresh_base_image", exact: true },
@@ -2043,8 +2015,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                if (sync && refreshSync) {
-                  await refreshSync(imageId, pollSignal);
+                if (sync) {
+                  await refreshBaseImage(transport, imageId, pollSignal);
                   return makeJsonResult({
                     untrusted: true as const,
                     untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
@@ -2052,8 +2024,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
                     refreshed: true as const,
                   });
                 }
-                if (!refreshAsync) throw new Error("Cosmos client does not support startRefreshBaseImage.");
-                const started = await refreshAsync({ environmentId: imageId, idempotencyKey, signal: pollSignal });
+                const started = await startRefreshBaseImage(transport, { environmentId: imageId, idempotencyKey, signal: pollSignal });
                 return makeJsonResult(buildOperationResult(started.operation, started.idempotencyKey));
               } catch (err) {
                 return makeErrorResult(
@@ -2080,13 +2051,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             { required: true, maxLength: MAX_RESOURCE_ID_CHARS },
           ) as string;
           const idempotencyKey = parseOptionalEnvIdempotencyKey(params.idempotencyKey) ?? randomUUID();
-          if (sync ? !client.updateEnvironmentSnapshot : !client.startUpdateEnvironmentSnapshot) {
-            throw new Error(
-              `Cosmos client does not support ${sync ? "updateEnvironmentSnapshot" : "startUpdateEnvironmentSnapshot"}.`,
-            );
-          }
-          const updateSync = client.updateEnvironmentSnapshot?.bind(client);
-          const updateAsync = client.startUpdateEnvironmentSnapshot?.bind(client);
           const fields: ApprovalPromptField[] = [
             { label: "Action", value: "update_snapshot", exact: true },
             { label: "Mode", value: sync ? "sync" : "async (/start)", exact: true },
@@ -2101,8 +2065,8 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             }),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                if (sync && updateSync) {
-                  const res = await updateSync({
+                if (sync) {
+                  const res = await updateEnvironmentSnapshot(transport, {
                     environmentId,
                     script,
                     expectedCurrentVersion,
@@ -2118,8 +2082,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
                     idempotencyKey: res.idempotencyKey,
                   });
                 }
-                if (!updateAsync) throw new Error("Cosmos client does not support startUpdateEnvironmentSnapshot.");
-                const started = await updateAsync({
+                const started = await startUpdateEnvironmentSnapshot(transport, {
                   environmentId,
                   script,
                   expectedCurrentVersion,
@@ -2143,10 +2106,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "reconcile_repositories": {
           assertAllowedKeys(params, MANAGE_ENV_RECONCILE_REPOS_KEYS, "reconcile_repositories");
-          if (!client.getEnvironment || !client.startReconcileBaseImageRepositories) {
-            throw new Error("Cosmos client does not support getEnvironment/startReconcileBaseImageRepositories.");
-          }
-          const reconcile = client.startReconcileBaseImageRepositories.bind(client);
           const environmentId = validateRequiredId(params.environmentId, "environmentId");
           const suppliedRv = parseOptionalResourceVersion(
             params.expectedResourceVersion,
@@ -2168,7 +2127,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const envVarDeletes = parseEnvVarDeletes(params.envVarDeletes);
           const tags = parseTagsMap(params.tags);
           const spaceId = validateOptionalId(params.spaceId, "spaceId");
-          const currentRes = await client.getEnvironment({ baseImageId: environmentId }, signal);
+          const currentRes = await getEnvironment(transport, { baseImageId: environmentId }, signal);
           const current = currentRes.baseImage;
           const expectedResourceVersion = resolveExpectedResourceVersion(
             suppliedRv,
@@ -2202,7 +2161,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             prompt: buildActionApprovalPrompt("Reconcile Cosmos Base Image Repositories", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const started = await reconcile({
+                const started = await startReconcileBaseImageRepositories(transport, {
                   environmentId,
                   expectedResourceVersion,
                   expectedCurrentVersion,
@@ -2237,10 +2196,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "cancel_operation": {
           assertAllowedKeys(params, MANAGE_ENV_CANCEL_OP_KEYS, "cancel_operation");
-          if (!client.cancelEnvironmentOperation) {
-            throw new Error("Cosmos client does not support cancelEnvironmentOperation.");
-          }
-          const cancel = client.cancelEnvironmentOperation.bind(client);
           const operationId = validateRequiredId(params.operationId, "operationId");
           return {
             prompt: buildActionApprovalPrompt("Cancel Cosmos Environment Operation", [
@@ -2249,7 +2204,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ]),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const op = await cancel(operationId, pollSignal);
+                const op = await cancelEnvironmentOperation(transport, operationId, pollSignal);
                 return makeJsonResult(buildOperationResult(op));
               } catch (err) {
                 return makeErrorResult(
@@ -2262,10 +2217,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "create_pool": {
           assertAllowedKeys(params, MANAGE_ENV_CREATE_POOL_KEYS, "create_pool");
-          if (!client.createPool) {
-            throw new Error("Cosmos client does not support createPool.");
-          }
-          const createPool = client.createPool.bind(client);
           const displayName = validateSingleLineInput(params.displayName, "displayName", {
             required: true,
             maxLength: MAX_METADATA_FIELD_CHARS,
@@ -2294,7 +2245,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             prompt: buildActionApprovalPrompt("Create Cosmos Daemon Pool", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const pool = await createPool({
+                const pool = await createPool(transport, {
                   displayName,
                   description,
                   visibility,
@@ -2316,10 +2267,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "update_pool": {
           assertAllowedKeys(params, MANAGE_ENV_UPDATE_POOL_KEYS, "update_pool");
-          if (!client.getEnvironment || !client.updatePool) {
-            throw new Error("Cosmos client does not support getEnvironment/updatePool.");
-          }
-          const updatePool = client.updatePool.bind(client);
           const poolId = validateRequiredId(params.poolId, "poolId");
           const suppliedRv = parseOptionalResourceVersion(params.expectedResourceVersion, "expectedResourceVersion");
           const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS, displayName: true });
@@ -2339,7 +2286,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           ) {
             throw new Error("Invalid update_pool: specify at least one field to update.");
           }
-          const currentRes = await client.getEnvironment({ daemonPoolId: poolId }, signal);
+          const currentRes = await getEnvironment(transport, { daemonPoolId: poolId }, signal);
           const current = currentRes.pool;
           const expectedResourceVersion = resolveExpectedResourceVersion(
             suppliedRv,
@@ -2402,7 +2349,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             prompt: buildActionApprovalPrompt("Update Cosmos Daemon Pool", fields),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const updated = await updatePool({
+                const updated = await updatePool(transport, {
                   poolId,
                   expectedResourceVersion,
                   displayName,
@@ -2452,15 +2399,11 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       },
       { additionalProperties: false },
     ),
-    async (params, _signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, _signal, _onUpdate, _ctx, _settings, transport) => {
       const action = readOptionalString(params, "action");
       switch (action) {
         case "open": {
           assertAllowedKeys(params, TUNNEL_OPEN_KEYS, "open");
-          if (!client.openTunnel) {
-            throw new Error("Cosmos client does not support openTunnel.");
-          }
-          const openTunnel = client.openTunnel.bind(client);
           const agentId = validateRequiredId(params.agentId, "agentId");
           const localPort = parsePort(params.localPort);
           const rawHost = params.localHost !== undefined ? readOptionalString(params, "localHost") : undefined;
@@ -2483,7 +2426,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             }),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const tunnel = await openTunnel({ agentId, localPort, localHost, label, activate, signal: pollSignal });
+                const tunnel = await openTunnel(transport, { agentId, localPort, localHost, label, activate, signal: pollSignal });
                 return makeJsonResult(
                   budgetedItemPayload(
                     { untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL },
@@ -2503,10 +2446,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         }
         case "close": {
           assertAllowedKeys(params, TUNNEL_CLOSE_KEYS, "close");
-          if (!client.closeTunnel) {
-            throw new Error("Cosmos client does not support closeTunnel.");
-          }
-          const closeTunnel = client.closeTunnel.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const reason = validateSingleLineInput(params.reason, "reason", { maxLength: MAX_METADATA_FIELD_CHARS });
           const fields: ApprovalPromptField[] = [
@@ -2520,7 +2459,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             }),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const res = await closeTunnel({ tunnelId, reason, signal: pollSignal });
+                const res = await closeTunnel(transport, { tunnelId, reason, signal: pollSignal });
                 if (!res.tunnel) {
                   return makeJsonResult({
                     untrusted: true as const,
@@ -2599,15 +2538,11 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const action = readOptionalString(params, "action");
       switch (action) {
         case "create": {
           assertAllowedKeys(params, NET_CREATE_KEYS, "create");
-          if (!client.createPrivateNetwork) {
-            throw new Error("Cosmos client does not support createPrivateNetwork.");
-          }
-          const createNet = client.createPrivateNetwork.bind(client);
           const name = validateSingleLineInput(params.name, "name", {
             required: true,
             maxLength: MAX_METADATA_FIELD_CHARS,
@@ -2635,7 +2570,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const res = await createNet({ name, autoApproveCa, idempotencyKey, signal: pollSignal });
+                const res = await createPrivateNetwork(transport, { name, autoApproveCa, idempotencyKey, signal: pollSignal });
                 return makeJsonResult(buildNetworkResult(res.network, res.idempotencyKey));
               } catch (err) {
                 return makeErrorResult(
@@ -2653,10 +2588,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "update": {
           assertAllowedKeys(params, NET_UPDATE_KEYS, "update");
-          if (!client.getPrivateNetwork || !client.updatePrivateNetwork) {
-            throw new Error("Cosmos client does not support getPrivateNetwork/updatePrivateNetwork.");
-          }
-          const updateNet = client.updatePrivateNetwork.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_METADATA_FIELD_CHARS, displayName: true });
           const autoApproveCa = readOptionalBoolean(params, "autoApproveCa");
@@ -2667,7 +2598,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             params.expectedVersion !== undefined
               ? validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", "/cloud-networks/networks/update")
               : undefined;
-          const current = await client.getPrivateNetwork(tunnelId, signal);
+          const current = await getPrivateNetwork(transport, tunnelId, signal);
           const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
           const fields: ApprovalPromptField[] = [
             { label: "Action", value: "update", exact: true },
@@ -2696,7 +2627,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const res = await updateNet({ tunnelId, expectedVersion, name, autoApproveCa, signal: pollSignal });
+                const res = await updatePrivateNetwork(transport, { tunnelId, expectedVersion, name, autoApproveCa, signal: pollSignal });
                 return makeJsonResult(buildNetworkResult(res.network));
               } catch (err) {
                 return makeErrorResult(
@@ -2709,10 +2640,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "set_source_cidrs": {
           assertAllowedKeys(params, NET_SET_CIDRS_KEYS, "set_source_cidrs");
-          if (!client.getPrivateNetwork || !client.setPrivateNetworkSourceCidrs) {
-            throw new Error("Cosmos client does not support getPrivateNetwork/setPrivateNetworkSourceCidrs.");
-          }
-          const setCidrs = client.setPrivateNetworkSourceCidrs.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const endpoint = "/cloud-networks/networks/set-source-cidrs";
           const sourceCidrs = parseSourceCidrs(params.sourceCidrs, endpoint);
@@ -2720,7 +2647,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             params.expectedVersion !== undefined
               ? validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint)
               : undefined;
-          const current = await client.getPrivateNetwork(tunnelId, signal);
+          const current = await getPrivateNetwork(transport, tunnelId, signal);
           const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
           return {
             prompt: buildActionApprovalPrompt(
@@ -2742,7 +2669,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const res = await setCidrs({ tunnelId, sourceCidrs, expectedVersion, signal: pollSignal });
+                const res = await setPrivateNetworkSourceCidrs(transport, { tunnelId, sourceCidrs, expectedVersion, signal: pollSignal });
                 return makeJsonResult(buildNetworkResult(res.network));
               } catch (err) {
                 return makeErrorResult(
@@ -2755,10 +2682,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "revoke_install_token": {
           assertAllowedKeys(params, NET_REVOKE_TOKEN_KEYS, "revoke_install_token");
-          if (!client.revokePrivateNetworkInstallToken) {
-            throw new Error("Cosmos client does not support revokePrivateNetworkInstallToken.");
-          }
-          const revokeToken = client.revokePrivateNetworkInstallToken.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const tokenId = validateRequiredId(params.tokenId, "tokenId");
           return {
@@ -2775,7 +2698,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const ack = await revokeToken({ tunnelId, tokenId, signal: pollSignal });
+                const ack = await revokePrivateNetworkInstallToken(transport, { tunnelId, tokenId, signal: pollSignal });
                 return makeJsonResult(buildNetworkAckResult(ack));
               } catch (err) {
                 return makeErrorResult(
@@ -2788,10 +2711,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "register_ca": {
           assertAllowedKeys(params, NET_REGISTER_CA_KEYS, "register_ca");
-          if (!client.registerPrivateNetworkCa) {
-            throw new Error("Cosmos client does not support registerPrivateNetworkCa.");
-          }
-          const registerCa = client.registerPrivateNetworkCa.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const certificatePem = validateCertificatePem(params.certificatePem, "/cloud-networks/cas/register");
           const pemHash = sha256Hex(certificatePem);
@@ -2811,7 +2730,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const ack = await registerCa({ tunnelId, certificatePem, signal: pollSignal });
+                const ack = await registerPrivateNetworkCa(transport, { tunnelId, certificatePem, signal: pollSignal });
                 return makeJsonResult(buildNetworkAckResult(ack));
               } catch (err) {
                 return makeErrorResult(
@@ -2827,10 +2746,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
         case "revoke_server_cert": {
           assertAllowedKeys(params, NET_CERT_FP_KEYS, action);
           const spec = NET_CERT_FP_ACTIONS[action];
-          const fn = client[spec.method]?.bind(client);
-          if (!fn) {
-            throw new Error(`Cosmos client does not support ${spec.method}.`);
-          }
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const fingerprint = validateRequiredId(params.fingerprint, "fingerprint");
           return {
@@ -2845,7 +2760,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const ack = await fn({ tunnelId, fingerprint, signal: pollSignal });
+                const ack = await spec.invoke(transport, { tunnelId, fingerprint, signal: pollSignal });
                 return makeJsonResult(buildNetworkAckResult(ack));
               } catch (err) {
                 return makeErrorResult(
@@ -2858,10 +2773,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "create_federation_rule": {
           assertAllowedKeys(params, NET_CREATE_FED_RULE_KEYS, "create_federation_rule");
-          if (!client.createPrivateNetworkFederationRule) {
-            throw new Error("Cosmos client does not support createPrivateNetworkFederationRule.");
-          }
-          const createRule = client.createPrivateNetworkFederationRule.bind(client);
           const endpoint = "/cloud-networks/federation-rules/create";
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const issuer = validateOidcIssuerUrl(params.issuer, endpoint);
@@ -2892,7 +2803,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             }),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const res = await createRule({ tunnelId, issuer, subject, jwksJson, idempotencyKey, signal: pollSignal });
+                const res = await createPrivateNetworkFederationRule(transport, { tunnelId, issuer, subject, jwksJson, idempotencyKey, signal: pollSignal });
                 return makeJsonResult(buildNetworkAckResult(res, res.idempotencyKey));
               } catch (err) {
                 return makeErrorResult(
@@ -2910,10 +2821,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "delete_federation_rule": {
           assertAllowedKeys(params, NET_DELETE_FED_RULE_KEYS, "delete_federation_rule");
-          if (!client.deletePrivateNetworkFederationRule) {
-            throw new Error("Cosmos client does not support deletePrivateNetworkFederationRule.");
-          }
-          const deleteRule = client.deletePrivateNetworkFederationRule.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const ruleId = validateRequiredId(params.ruleId, "ruleId");
           return {
@@ -2930,7 +2837,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const ack = await deleteRule({ tunnelId, ruleId, signal: pollSignal });
+                const ack = await deletePrivateNetworkFederationRule(transport, { tunnelId, ruleId, signal: pollSignal });
                 return makeJsonResult(buildNetworkAckResult(ack));
               } catch (err) {
                 return makeErrorResult(
@@ -2943,10 +2850,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "grant_route": {
           assertAllowedKeys(params, NET_GRANT_ROUTE_KEYS, "grant_route");
-          if (!client.listPrivateNetworkRoutes || !client.grantPrivateNetworkRoute) {
-            throw new Error("Cosmos client does not support listPrivateNetworkRoutes/grantPrivateNetworkRoute.");
-          }
-          const grantRoute = client.grantPrivateNetworkRoute.bind(client);
           const endpoint = "/cloud-networks/routes/grant";
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const routeName = validateSingleLineInput(params.route, "route", {
@@ -2962,7 +2865,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             params.expectedRouteGeneration !== undefined
               ? validateExpectedPositiveInt(params.expectedRouteGeneration, "expectedRouteGeneration", endpoint)
               : undefined;
-          const routesRes = await client.listPrivateNetworkRoutes(tunnelId, signal);
+          const routesRes = await listPrivateNetworkRoutes(transport, tunnelId, signal);
           const matched = routesRes.routes.find((r) => r.name === routeName);
           if (!matched) {
             throw new Error(`Route "${cleanOneLine(routeName, routeName, 120)}" was not found on network ${tunnelId}.`);
@@ -2990,7 +2893,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const ack = await grantRoute({
+                const ack = await grantPrivateNetworkRoute(transport, {
                   tunnelId,
                   route: routeName,
                   principal,
@@ -3010,10 +2913,6 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
 
         case "set_default_grants": {
           assertAllowedKeys(params, NET_SET_DEFAULT_GRANTS_KEYS, "set_default_grants");
-          if (!client.getPrivateNetwork || !client.setPrivateNetworkDefaultGrants) {
-            throw new Error("Cosmos client does not support getPrivateNetwork/setPrivateNetworkDefaultGrants.");
-          }
-          const setDefaultGrants = client.setPrivateNetworkDefaultGrants.bind(client);
           const endpoint = "/cloud-networks/routes/default-grant";
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
           const principals = parsePrincipals(params.principals, endpoint);
@@ -3021,7 +2920,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             params.expectedVersion !== undefined
               ? validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint)
               : undefined;
-          const current = await client.getPrivateNetwork(tunnelId, signal);
+          const current = await getPrivateNetwork(transport, tunnelId, signal);
           const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
           const newLabels = principals.map(formatPrincipal);
           const currentLabels = current.defaultGrants.map(formatPrincipal);
@@ -3042,7 +2941,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
             ),
             commit: async (_freshSettings, pollSignal) => {
               try {
-                const ack = await setDefaultGrants({ tunnelId, expectedVersion, principals, signal: pollSignal });
+                const ack = await setPrivateNetworkDefaultGrants(transport, { tunnelId, expectedVersion, principals, signal: pollSignal });
                 return makeJsonResult(buildNetworkAckResult(ack));
               } catch (err) {
                 return makeErrorResult(

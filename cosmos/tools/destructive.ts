@@ -1,8 +1,25 @@
 // Acyclic destructive-admin tool module: single owner of approval-gated cosmos_delete_resource.
 
-import { CosmosApiError } from "../client-core.ts";
-import { findAdvertisedIntegrationAction } from "../client/automation.ts";
+import { CosmosApiError, type CosmosTransport } from "../client-core.ts";
 import {
+  deleteWebhooks,
+  deleteWorkflows,
+  findAdvertisedIntegrationAction,
+  getWebhook,
+  getWorkflow,
+  invokeIntegrationAction,
+  listIntegrations,
+} from "../client/automation.ts";
+import { deleteBaseImage, deletePool, getEnvironment, listPoolDaemons } from "../client/env.ts";
+import { deleteExperts, getExpert } from "../client/experts.ts";
+import { archivePrivateNetwork, getPrivateNetwork } from "../client/networks.ts";
+import { deleteGroup, deleteProject, deleteSpace, getProject, listGroupMembers, listGroups, listSpaces } from "../client/org.ts";
+import { deleteResidents, getResident } from "../client/residents.ts";
+import { deleteEventSources, getEventSource } from "../client/skills-triggers.ts";
+import {
+  appendVfsComment,
+  commitVfsChanges,
+  fetchVfsChanges,
   formatVfsScopeLabel,
   resolveVfsTarget,
   validateVfsPath,
@@ -45,7 +62,6 @@ import {
   validateOptionalId,
   validateRequiredId,
   validateSingleLineInput,
-  type CosmosClientLike,
   type CosmosSpaceFilterState,
   type CosmosToolsApiLike,
 } from "../tools-shared.ts";
@@ -95,7 +111,7 @@ export interface CosmosDestructiveResourceParams {
 
 export type CosmosDestructiveResourceHandler = (
   params: CosmosDestructiveResourceParams,
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   signal: AbortSignal | undefined,
   spaceFilterState: CosmosSpaceFilterState,
 ) => Promise<CosmosMutatingPreflightResult>;
@@ -127,11 +143,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
   CosmosDestructiveResourceType,
   CosmosDestructiveResourceHandler
 > = {
-  vfs_file: async (params, client, signal) => {
-    if (!client.commitVfsChanges) {
-      throw new Error("Cosmos client does not support commitVfsChanges.");
-    }
-    const commitVfsChanges = client.commitVfsChanges.bind(client);
+  vfs_file: async (params, transport, signal) => {
     const scope = validateVfsScope({
       filesystemId: validateRequiredId(params.filesystemId, "filesystemId"),
       spaceId: params.spaceId,
@@ -144,10 +156,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }
       baseSeq = params.baseSeq;
     } else {
-      if (!client.fetchVfsChanges) {
-        throw new Error("Cosmos client does not support fetchVfsChanges (provide explicit baseSeq > 0).");
-      }
-      const fetched = await client.fetchVfsChanges({
+      const fetched = await fetchVfsChanges(transport, {
         filesystemId: scope.filesystemId,
         spaceId: scope.spaceId,
         afterSeq: 0,
@@ -181,7 +190,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await commitVfsChanges({
+          const res = await commitVfsChanges(transport, {
             filesystemId: scope.filesystemId,
             spaceId: scope.spaceId,
             fileChanges: [{ path, deleted: true, baseSeq }],
@@ -202,11 +211,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  vfs_comment: async (params, client) => {
-    if (!client.appendVfsComment) {
-      throw new Error("Cosmos client does not support appendVfsComment.");
-    }
-    const appendVfsComment = client.appendVfsComment.bind(client);
+  vfs_comment: async (params, transport) => {
     const target = resolveVfsTarget({
       fileId: params.fileId,
       filesystemId: params.filesystemId,
@@ -233,7 +238,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await appendVfsComment({
+          const res = await appendVfsComment(transport, {
             ...(target.mode === "file_id"
               ? { fileId: target.fileId }
               : { filesystemId: target.filesystemId, spaceId: target.spaceId, path: target.path }),
@@ -261,12 +266,8 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  expert: async (params, client, signal) => {
-    if (!client.deleteExperts) {
-      throw new Error("Cosmos client does not support deleteExperts.");
-    }
-    const deleteExperts = client.deleteExperts.bind(client);
-    const expert = await client.getExpert(params.id, signal);
+  expert: async (params, transport, signal) => {
+    const expert = await getExpert(transport, params.id, signal);
     const spaceLabel = expert.spaceSummary?.spaceId ?? "(none)";
     const fields: ApprovalPromptField[] = [
       { label: "Resource Type", value: "expert", exact: true },
@@ -282,7 +283,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await deleteExperts({ expertIds: [params.id], signal: pollSignal });
+          const res = await deleteExperts(transport, { expertIds: [params.id], signal: pollSignal });
           const outcome = reconcileDeletion(params.id, res.deletedExpertIds, res.failedExpertIds);
           const payload = budgetedIdLists(
             {
@@ -309,12 +310,8 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  resident: async (params, client, signal) => {
-    if (!client.deleteResidents) {
-      throw new Error("Cosmos client does not support deleteResidents.");
-    }
-    const deleteResidents = client.deleteResidents.bind(client);
-    const resident = await client.getResident(params.id, signal);
+  resident: async (params, transport, signal) => {
+    const resident = await getResident(transport, params.id, signal);
     const isHardDelete = params.hardDelete === true;
     const fields: ApprovalPromptField[] = [
       { label: "Resource Type", value: "resident", exact: true },
@@ -336,7 +333,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await deleteResidents({
+          const res = await deleteResidents(transport, {
             residentIds: [params.id],
             hardDelete: isHardDelete ? true : undefined,
             signal: pollSignal,
@@ -368,12 +365,8 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  event_source: async (params, client, signal) => {
-    if (!client.getEventSource || !client.deleteEventSources) {
-      throw new Error("Cosmos client does not support getEventSource/deleteEventSources.");
-    }
-    const deleteEventSources = client.deleteEventSources.bind(client);
-    const src = await client.getEventSource(params.id, signal);
+  event_source: async (params, transport, signal) => {
+    const src = await getEventSource(transport, params.id, signal);
     const fields: ApprovalPromptField[] = [
       { label: "Resource Type", value: "event_source", exact: true },
       { label: "Event Source ID", value: src.eventSourceId, exact: true },
@@ -388,7 +381,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await deleteEventSources([params.id], pollSignal);
+          const res = await deleteEventSources(transport, [params.id], pollSignal);
           const outcome = res.success
             ? reconcileDeletion(params.id, res.deletedIds, res.failedIds)
             : "failed";
@@ -420,12 +413,8 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  workflow: async (params, client, signal) => {
-    if (!client.getWorkflow || !client.deleteWorkflows) {
-      throw new Error("Cosmos client does not support getWorkflow/deleteWorkflows.");
-    }
-    const deleteWorkflows = client.deleteWorkflows.bind(client);
-    const workflow = await client.getWorkflow(params.id, signal);
+  workflow: async (params, transport, signal) => {
+    const workflow = await getWorkflow(transport, params.id, signal);
     if (
       workflow.resourceVersion === undefined ||
       !Number.isSafeInteger(workflow.resourceVersion) ||
@@ -449,7 +438,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await deleteWorkflows({
+          const res = await deleteWorkflows(transport, {
             workflows: [{ workflowId: params.id, expectedResourceVersion }],
             signal: pollSignal,
           });
@@ -486,12 +475,8 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  webhook: async (params, client, signal) => {
-    if (!client.getWebhook || !client.deleteWebhooks) {
-      throw new Error("Cosmos client does not support getWebhook/deleteWebhooks.");
-    }
-    const deleteWebhooks = client.deleteWebhooks.bind(client);
-    const webhook = await client.getWebhook(params.id, signal);
+  webhook: async (params, transport, signal) => {
+    const webhook = await getWebhook(transport, params.id, signal);
     const fields: ApprovalPromptField[] = [
       { label: "Resource Type", value: "webhook", exact: true },
       { label: "Webhook ID", value: webhook.webhookId, exact: true },
@@ -505,7 +490,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const res = await deleteWebhooks({ webhookIds: [params.id], signal: pollSignal });
+          const res = await deleteWebhooks(transport, { webhookIds: [params.id], signal: pollSignal });
           const outcome = reconcileDeletion(params.id, res.deletedWebhookIds, res.failedWebhookIds);
           const payload = budgetedIdLists(
             {
@@ -532,12 +517,8 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  integration_disconnect: async (params, client, signal) => {
-    if (!client.listIntegrations || !client.invokeIntegrationAction) {
-      throw new Error("Cosmos client does not support listIntegrations/invokeIntegrationAction.");
-    }
-    const invokeIntegrationAction = client.invokeIntegrationAction.bind(client);
-    const res = await client.listIntegrations(signal);
+  integration_disconnect: async (params, transport, signal) => {
+    const res = await listIntegrations(transport, signal);
     const { integration } = findAdvertisedIntegrationAction(res.integrations, params.id, "disconnect");
     const fields: ApprovalPromptField[] = [
       { label: "Resource Type", value: "integration_disconnect", exact: true },
@@ -556,7 +537,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const invoked = await invokeIntegrationAction({
+          const invoked = await invokeIntegrationAction(transport, {
             integrationId: params.id,
             kind: "disconnect",
             signal: pollSignal,
@@ -575,21 +556,15 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  base_image: async (params, client, signal) => {
-    if (!client.deleteBaseImage) {
-      throw new Error("Cosmos client does not support deleteBaseImage.");
-    }
+  base_image: async (params, transport, signal) => {
     rejectUnexpectedParams(params, { allowSpaceId: true });
     const imageId = validateRequiredId(params.id, "id");
-    const deleteBaseImage = client.deleteBaseImage.bind(client);
-    const env = client.getEnvironment
-      ? await client.getEnvironment({ baseImageId: imageId }, signal).catch((err: unknown) => {
-          if (isNotFoundError(err)) {
-            throw new Error(`Base image ${cleanId(imageId) ?? imageId} was not found.`);
-          }
-          throw err;
-        })
-      : undefined;
+    const env = await getEnvironment(transport, { baseImageId: imageId }, signal).catch((err: unknown) => {
+      if (isNotFoundError(err)) {
+        throw new Error(`Base image ${cleanId(imageId) ?? imageId} was not found.`);
+      }
+      throw err;
+    });
     const baseImage = env?.baseImage;
     if (
       (env && env.summary.id !== imageId) ||
@@ -621,7 +596,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          await deleteBaseImage(imageId, pollSignal);
+          await deleteBaseImage(transport, imageId, pollSignal);
           return makeJsonResult({
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
@@ -635,29 +610,21 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  pool: async (params, client, signal) => {
-    if (!client.deletePool) {
-      throw new Error("Cosmos client does not support deletePool.");
-    }
+  pool: async (params, transport, signal) => {
     rejectUnexpectedParams(params, { allowSpaceId: true });
     const poolId = validateRequiredId(params.id, "id");
-    const deletePool = client.deletePool.bind(client);
-    const env = client.getEnvironment
-      ? await client.getEnvironment({ daemonPoolId: poolId }, signal).catch((err: unknown) => {
-          if (isNotFoundError(err)) {
-            throw new Error(`Daemon pool ${cleanId(poolId) ?? poolId} was not found.`);
-          }
-          throw err;
-        })
-      : undefined;
-    let onlineDaemonCount: number | undefined = env?.summary.poolStatus?.daemonsOnline;
-    if (client.listPoolDaemons) {
-      try {
-        const res = await client.listPoolDaemons(poolId, signal);
-        onlineDaemonCount = res.daemons.length;
-      } catch {
-        // Keep summary.poolStatus.daemonsOnline fallback if available.
+    const env = await getEnvironment(transport, { daemonPoolId: poolId }, signal).catch((err: unknown) => {
+      if (isNotFoundError(err)) {
+        throw new Error(`Daemon pool ${cleanId(poolId) ?? poolId} was not found.`);
       }
+      throw err;
+    });
+    let onlineDaemonCount: number | undefined = env?.summary.poolStatus?.daemonsOnline;
+    try {
+      const res = await listPoolDaemons(transport, poolId, signal);
+      onlineDaemonCount = res.daemons.length;
+    } catch {
+      // Keep summary.poolStatus.daemonsOnline fallback if available.
     }
     const pool = env?.pool;
     if (
@@ -685,7 +652,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          await deletePool(poolId, pollSignal);
+          await deletePool(transport, poolId, pollSignal);
           return makeJsonResult({
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
@@ -699,14 +666,10 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  space: async (params, client, signal, spaceFilterState) => {
-    if (!client.deleteSpace) {
-      throw new Error("Cosmos client does not support deleteSpace.");
-    }
+  space: async (params, transport, signal, spaceFilterState) => {
     rejectUnexpectedParams(params);
     const spaceId = validateRequiredId(params.id, "id");
-    const deleteSpace = client.deleteSpace.bind(client);
-    const listed = client.listSpaces ? await client.listSpaces(signal) : undefined;
+    const listed = await listSpaces(transport, signal);
     const space = listed?.unavailable !== true
       ? listed?.spaces.find((item) => item.spaceId === spaceId)
       : undefined;
@@ -725,7 +688,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (freshSettings, pollSignal) => {
         try {
-          const res = await deleteSpace(spaceId, pollSignal);
+          const res = await deleteSpace(transport, spaceId, pollSignal);
           const spaceFilterReset = resetSpaceFilterIfActive(spaceFilterState, freshSettings, spaceId);
           return makeJsonResult({
             untrusted: true as const,
@@ -742,21 +705,15 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  project: async (params, client, signal) => {
-    if (!client.deleteProject) {
-      throw new Error("Cosmos client does not support deleteProject.");
-    }
+  project: async (params, transport, signal) => {
     rejectUnexpectedParams(params);
     const projectId = validateRequiredId(params.id, "id");
-    const deleteProject = client.deleteProject.bind(client);
-    const project = client.getProject
-      ? await client.getProject(projectId, signal).catch((err: unknown) => {
-          if (isNotFoundError(err)) {
-            throw new Error(`Project ${cleanId(projectId) ?? projectId} was not found.`);
-          }
-          throw err;
-        })
-      : undefined;
+    const project = await getProject(transport, projectId, signal).catch((err: unknown) => {
+      if (isNotFoundError(err)) {
+        throw new Error(`Project ${cleanId(projectId) ?? projectId} was not found.`);
+      }
+      throw err;
+    });
     if (project && project.projectId !== projectId) {
       throw new Error(
         `Preflight project ID mismatch for requested ID ${cleanId(projectId) ?? projectId}; aborting.`,
@@ -774,7 +731,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          await deleteProject(projectId, pollSignal);
+          await deleteProject(transport, projectId, pollSignal);
           return makeJsonResult({
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
@@ -788,28 +745,22 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  group: async (params, client, signal) => {
-    if (!client.deleteGroup) {
-      throw new Error("Cosmos client does not support deleteGroup.");
-    }
+  group: async (params, transport, signal) => {
     rejectUnexpectedParams(params);
     const groupId = validateRequiredId(params.id, "id");
-    const deleteGroup = client.deleteGroup.bind(client);
-    const listed = client.listGroups ? await client.listGroups(signal) : undefined;
-    const group = listed?.groups.find((item) => item.groupId === groupId);
-    if (listed && !listed.truncated && !group) {
+    const listed = await listGroups(transport, signal);
+    const group = listed.groups.find((item) => item.groupId === groupId);
+    if (!listed.truncated && !group) {
       throw new Error(`Group ${cleanId(groupId) ?? groupId} was not found.`);
     }
     let memberCountLabel = "(unknown)";
-    if (client.listGroupMembers) {
-      try {
-        const membersRes = await client.listGroupMembers(groupId, signal);
-        memberCountLabel = membersRes.truncated
-          ? `${membersRes.members.length} listed (list incomplete; total unknown)`
-          : String(membersRes.members.length);
-      } catch {
-        // Best-effort member count disclosure only.
-      }
+    try {
+      const membersRes = await listGroupMembers(transport, groupId, signal);
+      memberCountLabel = membersRes.truncated
+        ? `${membersRes.members.length} listed (list incomplete; total unknown)`
+        : String(membersRes.members.length);
+    } catch {
+      // Best-effort member count disclosure only.
     }
     const fields: ApprovalPromptField[] = [
       { label: "Resource Type", value: "group", exact: true },
@@ -823,7 +774,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          await deleteGroup(groupId, pollSignal);
+          await deleteGroup(transport, groupId, pollSignal);
           return makeJsonResult({
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
@@ -837,21 +788,15 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       },
     };
   },
-  network_archive: async (params, client, signal) => {
-    if (!client.archivePrivateNetwork) {
-      throw new Error("Cosmos client does not support archivePrivateNetwork.");
-    }
+  network_archive: async (params, transport, signal) => {
     rejectUnexpectedParams(params);
     const networkId = validateRequiredId(params.id, "id");
-    const archivePrivateNetwork = client.archivePrivateNetwork.bind(client);
-    const fetched = client.getPrivateNetwork
-      ? await client.getPrivateNetwork(networkId, signal).catch((err: unknown) => {
-          if (isNotFoundError(err)) {
-            throw new Error(`Private network ${cleanId(networkId) ?? networkId} was not found.`);
-          }
-          throw err;
-        })
-      : undefined;
+    const fetched = await getPrivateNetwork(transport, networkId, signal).catch((err: unknown) => {
+      if (isNotFoundError(err)) {
+        throw new Error(`Private network ${cleanId(networkId) ?? networkId} was not found.`);
+      }
+      throw err;
+    });
     // Intentionally never read fetched.setupUrl; archive prompts/results must never expose it.
     const network = fetched?.network;
     if (network && network.tunnelId !== networkId) {
@@ -886,7 +831,7 @@ const DESTRUCTIVE_RESOURCE_HANDLERS: Record<
       }),
       commit: async (_freshSettings, pollSignal) => {
         try {
-          const archived = await archivePrivateNetwork(networkId, pollSignal);
+          const archived = await archivePrivateNetwork(transport, networkId, pollSignal);
           return makeJsonResult({
             untrusted: true as const,
             untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
@@ -960,7 +905,7 @@ export function registerCosmosDestructiveTools<TSchema = unknown, TObject extend
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
       const resourceType = parseResourceType(params.resourceType);
       const id = validateSingleLineInput(params.id, "id", {
         required: true,
@@ -986,7 +931,7 @@ export function registerCosmosDestructiveTools<TSchema = unknown, TObject extend
       const preflight = DESTRUCTIVE_RESOURCE_HANDLERS[resourceType];
       return preflight(
         { resourceType, id, spaceId, filesystemId, fileId, vfsPath, baseSeq, commentId, hardDelete },
-        client,
+        transport,
         signal,
         deps,
       );

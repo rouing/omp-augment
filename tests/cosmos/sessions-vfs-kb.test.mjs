@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { CosmosClient } from "../../cosmos/client.ts";
+import { createCosmosTransport } from "../../cosmos/client.ts";
 import { CosmosApiError } from "../../cosmos/client-core.ts";
 import {
   refreshGitCredentials,
@@ -18,8 +18,6 @@ import {
   appendVfsComment,
   applyKbSnapshotToDir,
   commitVfsChanges,
-  decodeVfsDownloadStream,
-  downloadVfsFiles,
   ensureVfsFileIdentity,
   fetchKbSyncSnapshot,
   fetchVfsChanges,
@@ -45,11 +43,9 @@ import {
 import { registerCosmosTools } from "../../cosmos/tools.ts";
 import {
   MAX_VFS_BINARY_READ_BYTES,
-  MAX_VFS_FRAME_BYTES,
   MAX_VFS_PATH_CHARS,
   VFS_COMMENT_KIND,
   VFS_REACTION_OP,
-  VFS_TRANSFER_TIMEOUT_MS,
   VFS_UPLOAD_CHUNK_BYTES,
 } from "../../cosmos/types/vfs-kb.ts";
 import { createCosmosCommandHandler } from "../../cosmos/ui.ts";
@@ -63,6 +59,7 @@ import {
 import {
   SYNTHETIC_CREDS,
   SYNTHETIC_IDS,
+  makeFakeTransport,
   makeMockPi,
   makeRpcCtx,
   makeSettings,
@@ -79,8 +76,58 @@ async function withAsyncTempDir(prefix, fn) {
   }
 }
 
-const VFS_DOWNLOAD_MIME = "application/vnd.augment.vfs-download+protobuf";
 const VFS_UPLOAD_MIME = "application/vnd.augment.vfs-upload";
+
+async function collectBodyBytes(body) {
+  const chunks = [];
+  if (body instanceof ReadableStream) {
+    const reader = body.getReader();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(Buffer.from(value));
+    }
+  } else if (typeof body === "string") {
+    chunks.push(Buffer.from(body, "utf8"));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function decodeUploadPayload(body) {
+  const full = await collectBodyBytes(body);
+  const headerLen = full.readUInt32BE(0);
+  const header = JSON.parse(full.subarray(4, 4 + headerLen).toString("utf8"));
+  const bytes = full.subarray(4 + headerLen);
+  return { header, bytes };
+}
+
+function makeUploadRawResponse(bytes, { fileId = "fid-1", seq = 1, sha256Hex } = {}) {
+  const sha = sha256Hex ?? createHash("sha256").update(bytes).digest("hex");
+  return {
+    status: 200,
+    contentType: "application/json",
+    bytes: Buffer.from(
+      JSON.stringify({
+        file_id: fileId,
+        seq,
+        size: bytes.byteLength,
+        sha256: Buffer.from(sha, "hex").toString("base64"),
+      }),
+      "utf8",
+    ),
+  };
+}
+
+function toRawKbSnapshot(snap) {
+  return {
+    version: snap.version,
+    files: snap.files.map((f) => ({
+      path: f.path,
+      deleted: f.deleted,
+      ...(f.deleted ? {} : { content: Buffer.from(f.content).toString("base64") }),
+    })),
+  };
+}
 
 function makeMockTransport(handlers = {}) {
   const calls = [];
@@ -117,63 +164,6 @@ function makeMockTransport(handlers = {}) {
       },
     },
   };
-}
-
-// Minimal protobuf encoder helpers for binary download-files golden frames.
-function encodeVarint(value) {
-  let n = BigInt(value);
-  const out = [];
-  while (n >= 0x80n) {
-    out.push(Number((n & 0x7fn) | 0x80n));
-    n >>= 7n;
-  }
-  out.push(Number(n));
-  return Buffer.from(out);
-}
-
-function encodeTag(fieldNumber, wireType) {
-  return encodeVarint((BigInt(fieldNumber) << 3n) | BigInt(wireType));
-}
-
-function encodeBytesField(fieldNumber, payload) {
-  const buf = Buffer.from(payload);
-  return Buffer.concat([encodeTag(fieldNumber, 2), encodeVarint(buf.byteLength), buf]);
-}
-
-function encodeVarintField(fieldNumber, value) {
-  return Buffer.concat([encodeTag(fieldNumber, 0), encodeVarint(value)]);
-}
-
-function wrapLengthPrefixedFrame(msg) {
-  const prefix = Buffer.alloc(4);
-  prefix.writeUInt32BE(msg.byteLength, 0);
-  return Buffer.concat([prefix, msg]);
-}
-
-function encodeFileFrame(fileIndex, seq, size) {
-  const header = Buffer.concat([encodeVarintField(1, seq), encodeVarintField(2, size)]);
-  return wrapLengthPrefixedFrame(
-    Buffer.concat([encodeVarintField(1, fileIndex), encodeBytesField(2, header)]),
-  );
-}
-
-function encodeChunkFrame(fileIndex, offset, content) {
-  const chunk = Buffer.concat([encodeVarintField(1, offset), encodeBytesField(2, content)]);
-  return wrapLengthPrefixedFrame(
-    Buffer.concat([encodeVarintField(1, fileIndex), encodeBytesField(3, chunk)]),
-  );
-}
-
-function encodeFileCompleteFrame(fileIndex, sha256Bytes) {
-  const done = encodeBytesField(1, sha256Bytes);
-  return wrapLengthPrefixedFrame(
-    Buffer.concat([encodeVarintField(1, fileIndex), encodeBytesField(4, done)]),
-  );
-}
-
-function encodeBatchCompleteFrame(fileCount) {
-  const done = encodeVarintField(1, fileCount);
-  return wrapLengthPrefixedFrame(encodeBytesField(5, done));
 }
 
 function sha256Buf(data) {
@@ -278,24 +268,24 @@ test("sessions extras: requestSessionMcpServer and refreshGitCredentials invaria
   assert.equal(calls[1].opts.timeoutMs, 15_000);
   assert.equal(calls[1].opts.maxRetries, 0);
 
-  // Real CosmosClient: refresh succeeds on empty, plain-text, and JSON 2xx bodies.
+  // Real transport: refresh succeeds on empty, plain-text, and JSON 2xx bodies.
   for (const [body, contentType] of [
     ["", "text/plain"],
     ["ok", "text/plain"],
     ['{"status":"ok"}', "application/json"],
   ]) {
-    const realClient = new CosmosClient({
+    const realTransport = createCosmosTransport({
       credentials: SYNTHETIC_CREDS,
       fetchImpl: async () => new Response(body, { status: 200, headers: { "Content-Type": contentType } }),
     });
-    const okRes = await refreshGitCredentials(realClient.getTransport(), {
+    const okRes = await refreshGitCredentials(realTransport, {
       agentId: SYNTHETIC_IDS.agent,
       requestId: "req-git-real",
     });
     assert.deepEqual(okRes, { ok: true, requestId: "req-git-real" });
   }
 
-  // Real CosmosClient cancels a large 2xx stream without pulling any bytes (highWaterMark: 0).
+  // Real transport cancels a large 2xx stream without pulling any bytes (highWaterMark: 0).
   let pullCount = 0;
   let cancelCount = 0;
   const oversizedStream = new ReadableStream(
@@ -311,11 +301,11 @@ test("sessions extras: requestSessionMcpServer and refreshGitCredentials invaria
     },
     { highWaterMark: 0 },
   );
-  const streamClient = new CosmosClient({
+  const streamTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl: async () => new Response(oversizedStream, { status: 200, headers: { "Content-Type": "text/plain" } }),
   });
-  const streamRes = await refreshGitCredentials(streamClient.getTransport(), {
+  const streamRes = await refreshGitCredentials(streamTransport, {
     agentId: SYNTHETIC_IDS.agent,
     requestId: "req-git-stream",
   });
@@ -350,28 +340,40 @@ test("cosmos_session_ops: all 7 actions, no unarchive, no host param, attachment
   const mock = makeMockPi();
   let attached = { agentId: SYNTHETIC_IDS.agent, agentName: "Synth Session" };
 
-  const client = {
-    getAgent: async () => ({ agentId: SYNTHETIC_IDS.agent, agentName: "Synth Session", status: "IDLE" }),
-    pinSession: async (id) => { opsCalls.push(["pin", id]); },
-    unpinSession: async (id) => { opsCalls.push(["unpin", id]); },
-    updateSessionConfig: async (p) => { opsCalls.push(["set_model", p.agentId, p.model]); },
-    updateSessionTag: async (p) => {
-      opsCalls.push(["tag", p.agentId, p.key, p.value, p.delete]);
-      return { agentId: p.agentId, agentName: "Synth Session", status: "IDLE" };
+  const fake = makeFakeTransport({
+    "/cloud-agents/agents/get": {
+      agent: { agent_id: SYNTHETIC_IDS.agent, agent_name: "Synth Session", status: "IDLE" },
     },
-    requestSessionMcpServer: async (p) => {
-      opsCalls.push(["mcp", p.agentId, p.mcpConfigId, p.requestId]);
-      return { status: "queued", requestId: p.requestId ?? "gen-1" };
+    "/settings/pin-poseidon-session": (body) => {
+      opsCalls.push(["pin", body.session_id]);
+      return {};
     },
-    refreshGitCredentials: async (p) => {
-      opsCalls.push(["git", p.agentId, p.daemonVmId, p.owner, p.skipCache]);
-      return { ok: true, requestId: p.requestId ?? "gen-2" };
+    "/settings/unpin-poseidon-session": (body) => {
+      opsCalls.push(["unpin", body.session_id]);
+      return {};
     },
-  };
+    "/cloud-agents/agents/update-session-config": (body) => {
+      opsCalls.push(["set_model", body.agent_id, body.session_config?.model]);
+      return {};
+    },
+    "/cloud-agents/agents/update-session-tags": (body) => {
+      opsCalls.push(["tag", body.agent_id, body.key, body.value, body.delete]);
+      return { agent: { agent_id: body.agent_id, agent_name: "Synth Session", status: "IDLE" } };
+    },
+    "/cloud-agents/agents/request-mcp-server": (body) => {
+      opsCalls.push(["mcp", body.agent_id, body.mcp_config_id, body.request_id]);
+      return { status: "queued", request_id: body.request_id ?? "gen-1" };
+    },
+    "/cloud-agents/agents/refresh-git-credentials": (rawBody) => {
+      const body = JSON.parse(typeof rawBody === "string" ? rawBody : "{}");
+      opsCalls.push(["git", body.agent_id, body.daemon_vm_id, body.github?.owner, body.skip_cache]);
+      return { ok: true, request_id: body.request_id ?? "gen-2" };
+    },
+  });
 
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => client,
+    transportFactory: fake.transportFactory,
     getAttachment: () => attached,
     onAttachment: (entry) => { syncedEntries.push(entry); },
   });
@@ -406,7 +408,7 @@ test("cosmos_session_ops: all 7 actions, no unarchive, no host param, attachment
   assert.equal((await tool.execute("t4", { action: "set_tag", agentId: SYNTHETIC_IDS.agent, key: "team", value: "core" }, undefined, undefined, ctx)).isError, undefined);
   assert.equal((await tool.execute("t5", { action: "delete_tag", agentId: SYNTHETIC_IDS.agent, key: "team" }, undefined, undefined, ctx)).isError, undefined);
   assert.equal((await tool.execute("t6", { action: "request_mcp_server", agentId: SYNTHETIC_IDS.agent, mcpConfigId: "mcp-1" }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t7", { action: "refresh_git_credentials", daemonVmId: SYNTHETIC_IDS.daemon, skipCache: true }, undefined, undefined, ctx)).isError, undefined);
+  assert.equal((await tool.execute("t7", { action: "refresh_git_credentials", daemonVmId: SYNTHETIC_IDS.daemon, owner: "synth-org", skipCache: true }, undefined, undefined, ctx)).isError, undefined);
 
   assert.equal(syncedEntries.length, 1);
   assert.equal(syncedEntries[0].model, "model-synth-2");
@@ -414,6 +416,7 @@ test("cosmos_session_ops: all 7 actions, no unarchive, no host param, attachment
   assert.match(prompts[0], /Synth Session/);
   assert.match(prompts[6], /github\.com/);
   assert.equal(opsCalls.length, 7);
+  assert.deepEqual(opsCalls[6], ["git", undefined, SYNTHETIC_IDS.daemon, "synth-org", true]);
 
   const badDelete = await tool.execute(
     "t8",
@@ -793,45 +796,61 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
   let readBytes = Buffer.from("secret-body", "utf8");
   let verBytes = Buffer.from("old-body", "utf8");
 
-  const client = {
-    fetchVfsChanges: async () => ({ latestSeq: 7, changes: changeEntries }),
-    fetchVfsContent: async () => ({ files: [{ path: "docs/note.md", content: readBytes, seq: 7 }] }),
-    readVfsFileVersion: async () => ({ content: verBytes, seq: 5, size: verBytes.byteLength, modifiedBy: "user" }),
-    listVfsComments: async () => ({
+  const fake = makeFakeTransport({
+    "/cloud-agents/vfs/fetch-changes": () => ({
+      latest_seq: 7,
+      changes: changeEntries,
+    }),
+    "/cloud-agents/vfs/fetch-content": () => ({
+      files: [{ path: "docs/note.md", content: Buffer.from(readBytes).toString("base64"), seq: 7, size: readBytes.byteLength }],
+    }),
+    "/cloud-agents/vfs/read-file-version": () => ({
+      content: Buffer.from(verBytes).toString("base64"),
+      seq: 5,
+      size: verBytes.byteLength,
+      modified_by: "user",
+    }),
+    "/cloud-agents/vfs/list-comments": () => ({
       events: [{
-        commentId: "c1",
-        fileId: "fid-1",
-        authorId: "auth-99",
-        authorDisplayName: "Bob Reviewer",
-        createdAt: "2026-01-02T03:04:05Z",
+        comment_id: "c1",
+        file_id: "fid-1",
+        author_id: "auth-99",
+        author_display_name: "Bob Reviewer",
+        created_at: "2026-01-02T03:04:05Z",
         kind: 7,
         body: "nice",
-        reactionEmoji: "👍",
-        reactionOp: 1,
+        reaction_emoji: "👍",
+        reaction_op: 1,
       }],
     }),
-    appendVfsComment: async (p) => {
-      sent.push(p);
+    "/cloud-agents/vfs/append-comment": (body) => {
+      sent.push(body);
       return {
         event: {
-          ...p.event,
-          eventId: "ev-ack-1",
-          commentId: p.event.commentId ?? "c-ack-1",
-          createdAt: "2026-01-02T03:04:05Z",
+          ...body.event,
+          event_id: "ev-ack-1",
+          comment_id: body.event.comment_id ?? "c-ack-1",
+          created_at: "2026-01-02T03:04:05Z",
           body: leakBody,
           anchor: leakAnchor,
         },
       };
     },
-    commitVfsChanges: async (p) => {
-      sent.push(p);
-      return { newSeq: 8 };
+    "/cloud-agents/vfs/commit-changes": (body) => {
+      sent.push({
+        fileChanges: (body.file_changes ?? []).map((fc) => ({
+          path: fc.path,
+          deleted: fc.deleted,
+          baseSeq: fc.base_seq,
+        })),
+      });
+      return { new_seq: 8 };
     },
-  };
+  });
 
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
-    clientFactory: async () => client,
+    transportFactory: fake.transportFactory,
   });
 
   const ctx = makeTuiCtx({
@@ -979,186 +998,18 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
   assert.equal(sent.at(-1).fileChanges[0].baseSeq, 7);
 });
 
-// ---------- VFS Binary downloadVfsFiles / decodeVfsDownloadStream ----------
-
-test("vfs binary download: valid multi-file stream, fileId selector, and every framing/integrity rejection", async () => {
-  const f0 = Buffer.from("first-file-bytes", "utf8");
-  const f1 = Buffer.from("second-file-bytes-longer", "utf8");
-  const validStream = Buffer.concat([
-    encodeFileFrame(0, 3, f0.byteLength),
-    encodeChunkFrame(0, 0, f0.subarray(0, 6)),
-    encodeChunkFrame(0, 6, f0.subarray(6)),
-    encodeFileCompleteFrame(0, sha256Buf(f0)),
-    encodeFileFrame(1, 9, f1.byteLength),
-    encodeChunkFrame(1, 0, f1),
-    encodeFileCompleteFrame(1, sha256Buf(f1)),
-    encodeBatchCompleteFrame(2),
-  ]);
-
-  const decoded = decodeVfsDownloadStream(
-    validStream,
-    [{ path: "a.txt", seq: 3 }, { path: "b.txt" }],
-    1024,
-  );
-  assert.equal(decoded.length, 2);
-  assert.deepEqual(Buffer.from(decoded[0].content), f0);
-  assert.deepEqual(Buffer.from(decoded[1].content), f1);
-
-  // fileId selector sends empty outer filesystem_id and space_id and uses 600s transfer timeout.
-  const single = Buffer.concat([
-    encodeFileFrame(0, 1, f0.byteLength),
-    encodeChunkFrame(0, 0, f0),
-    encodeFileCompleteFrame(0, sha256Buf(f0)),
-    encodeBatchCompleteFrame(1),
-  ]);
-  const { calls, transport } = makeMockTransport({
-    postRaw: async () => ({ contentType: VFS_DOWNLOAD_MIME, bytes: single }),
-  });
-  const byId = await downloadVfsFiles(transport, { files: [{ fileId: "fid-99" }] });
-  assert.equal(byId[0].fileId, "fid-99");
-  assert.equal(VFS_TRANSFER_TIMEOUT_MS, 600_000);
-  assert.equal(calls[0].opts.timeoutMs, 600_000);
-  const reqBody = JSON.parse(calls[0].bytes.toString("utf8"));
-  assert.equal(reqBody.filesystem_id, "");
-  assert.equal(reqBody.space_id, "");
-  assert.deepEqual(reqBody.files, [{ file_id: "fid-99" }]);
-
-  // Real CosmosClient with fake fetch: exact-limit file, empty file with maxBytes: 0, MIME exact/param/suffix.
-  const exactClient = new CosmosClient({
-    credentials: SYNTHETIC_CREDS,
-    fetchImpl: async () => new Response(single, { status: 200, headers: { "Content-Type": VFS_DOWNLOAD_MIME } }),
-  });
-  const exactRes = await downloadVfsFiles(exactClient.getTransport(), {
-    files: [{ fileId: "fid-exact" }],
-    maxBytes: f0.byteLength,
-  });
-  assert.deepEqual(Buffer.from(exactRes[0].content), f0);
-
-  const emptyStream = Buffer.concat([
-    encodeFileFrame(0, 1, 0),
-    encodeFileCompleteFrame(0, sha256Buf(Buffer.alloc(0))),
-    encodeBatchCompleteFrame(1),
-  ]);
-  const emptyClient = new CosmosClient({
-    credentials: SYNTHETIC_CREDS,
-    fetchImpl: async () => new Response(emptyStream, { status: 200, headers: { "Content-Type": `${VFS_DOWNLOAD_MIME}; charset=utf-8` } }),
-  });
-  const emptyRes = await downloadVfsFiles(emptyClient.getTransport(), {
-    files: [{ fileId: "fid-empty" }],
-    maxBytes: 0,
-  });
-  assert.equal(emptyRes[0].content.byteLength, 0);
-
-  const suffixMimeClient = new CosmosClient({
-    credentials: SYNTHETIC_CREDS,
-    fetchImpl: async () => new Response(single, { status: 200, headers: { "Content-Type": `${VFS_DOWNLOAD_MIME}-extra` } }),
-  });
-  await assert.rejects(
-    () => downloadVfsFiles(suffixMimeClient.getTransport(), { files: [{ fileId: "fid-99" }] }),
-    /content-type/i,
-  );
-
-  // Frame > MAX_VFS_FRAME_BYTES
-  const hugePrefix = Buffer.alloc(4);
-  hugePrefix.writeUInt32BE(MAX_VFS_FRAME_BYTES + 1, 0);
-  assert.throws(() => decodeVfsDownloadStream(hugePrefix, [{ path: "a.txt" }], 1024), /Invalid frame length/i);
-
-  // seq === 0
-  assert.throws(
-    () => decodeVfsDownloadStream(Buffer.concat([encodeFileFrame(0, 0, 1), encodeBatchCompleteFrame(1)]), [{ path: "a.txt" }], 1024),
-    /Invalid file seq/i,
-  );
-
-  // requested-seq mismatch
-  assert.throws(
-    () => decodeVfsDownloadStream(single, [{ path: "a.txt", seq: 99 }], 1024),
-    /seq mismatch/i,
-  );
-
-  // empty chunk
-  assert.throws(
-    () => decodeVfsDownloadStream(
-      Buffer.concat([encodeFileFrame(0, 1, 0), encodeChunkFrame(0, 0, Buffer.alloc(0)), encodeFileCompleteFrame(0, sha256Buf(Buffer.alloc(0))), encodeBatchCompleteFrame(1)]),
-      [{ path: "a.txt" }],
-      1024,
-    ),
-    /Invalid chunk length/i,
-  );
-
-  // chunk > 256 KiB (frame must fit within MAX_VFS_FRAME_BYTES = 262_400)
-  const oversizedChunk = Buffer.alloc(VFS_UPLOAD_CHUNK_BYTES + 1, 65);
-  assert.throws(
-    () => decodeVfsDownloadStream(
-      Buffer.concat([encodeFileFrame(0, 1, oversizedChunk.byteLength), encodeChunkFrame(0, 0, oversizedChunk)]),
-      [{ path: "a.txt" }],
-      MAX_VFS_FRAME_BYTES * 2,
-    ),
-    /Invalid chunk length/i,
-  );
-
-  // declared-size overflow
-  assert.throws(
-    () => decodeVfsDownloadStream(
-      Buffer.concat([encodeFileFrame(0, 1, 2), encodeChunkFrame(0, 0, Buffer.from("abc"))]),
-      [{ path: "a.txt" }],
-      1024,
-    ),
-    /overflows declared file size/i,
-  );
-
-  // final byte count mismatch
-  assert.throws(
-    () => decodeVfsDownloadStream(
-      Buffer.concat([encodeFileFrame(0, 1, 5), encodeChunkFrame(0, 0, Buffer.from("ab")), encodeFileCompleteFrame(0, sha256Buf(Buffer.from("ab"))), encodeBatchCompleteFrame(1)]),
-      [{ path: "a.txt" }],
-      1024,
-    ),
-    /Incomplete file bytes/i,
-  );
-
-  // SHA-256 mismatch
-  assert.throws(
-    () => decodeVfsDownloadStream(
-      Buffer.concat([encodeFileFrame(0, 1, f0.byteLength), encodeChunkFrame(0, 0, f0), encodeFileCompleteFrame(0, Buffer.alloc(32, 0xaa)), encodeBatchCompleteFrame(1)]),
-      [{ path: "a.txt" }],
-      1024,
-    ),
-    /SHA-256 verification failed/i,
-  );
-
-  // truncated frame
-  assert.throws(
-    () => decodeVfsDownloadStream(single.subarray(0, 10), [{ path: "a.txt" }], 1024),
-    /Truncated frame/i,
-  );
-
-  // trailing bytes after batch_complete
-  assert.throws(
-    () => decodeVfsDownloadStream(Buffer.concat([single, Buffer.from([1, 2])]), [{ path: "a.txt" }], 1024),
-    /trailing bytes/i,
-  );
-
-  // file count mismatch
-  const badCount = Buffer.concat([
-    encodeFileFrame(0, 1, f0.byteLength),
-    encodeChunkFrame(0, 0, f0),
-    encodeFileCompleteFrame(0, sha256Buf(f0)),
-    encodeBatchCompleteFrame(2),
-  ]);
-  assert.throws(() => decodeVfsDownloadStream(badCount, [{ path: "a.txt" }], 1024), /file_count mismatch/i);
-});
-
 // ---------- VFS Chunked uploadVfsFile ----------
 
 test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejected, base64 & byte-array sha256 verified", async () => {
   const payload = Buffer.alloc(VFS_UPLOAD_CHUNK_BYTES + 1234, 0x5a);
   const digest = sha256Buf(payload);
 
-  const b64Transport = makeMockTransport({
-    postRaw: async () => ({
-      contentType: "application/json",
-      bytes: Buffer.from(JSON.stringify({ file_id: "fid-u1", seq: "4", size: String(payload.byteLength), sha256: digest.toString("base64") })),
-    }),
+  let b64RawSent;
+  const b64Transport = makeFakeTransport({
+    "/cloud-agents/vfs/upload-file": async (body) => {
+      b64RawSent = await collectBodyBytes(body);
+      return { file_id: "fid-u1", seq: "4", size: String(payload.byteLength), sha256: digest.toString("base64") };
+    },
   });
   const resB64 = await uploadVfsFile(b64Transport.transport, {
     filesystemId: "user",
@@ -1173,7 +1024,7 @@ test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejecte
   assert.equal(b64Transport.calls[0].opts.duplex, "half");
   assert.equal(b64Transport.calls[0].opts.maxRetries, 0);
   assert.equal(b64Transport.calls[0].opts.timeoutMs, 600_000);
-  const rawSent = b64Transport.calls[0].bytes;
+  const rawSent = b64RawSent;
   const hdrLen = rawSent.readUInt32BE(0);
   const hdr = JSON.parse(rawSent.subarray(4, 4 + hdrLen).toString("utf8"));
   assert.equal(hdr.base_seq, -1);
@@ -1358,9 +1209,9 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     let currentSnap = mixedSnap;
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
-      clientFactory: async () => ({
-        fetchKbSyncSnapshot: async () => currentSnap,
-      }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/kb/sync": () => toRawKbSnapshot(currentSnap),
+      }).transportFactory,
     });
 
     const syncTool = mock.state.tools.get("cosmos_sync_kb");
@@ -1610,18 +1461,26 @@ test("llm local file upload: cwd required, escape/symlink rejected, case-insensi
     const mock = makeMockPi();
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ enableLocalFileUploadTool: true }) }),
-      clientFactory: async () => ({
-        uploadVfsFile: async (p) => {
-          uploadedBytes = Buffer.from(p.bytes);
-          return { fileId: "fid-1", seq: 1, size: p.bytes.byteLength, sha256Hex: createHash("sha256").update(p.bytes).digest("hex") };
+      transportFactory: makeFakeTransport(
+        {
+          "/cloud-agents/artifacts/create-upload": (body) => {
+            throw new Error(`stop-after-init:${body.sha256_hex}:${body.size_bytes}`);
+          },
+          "/cloud-agents/artifacts/finalize": () => {
+            throw new Error("unreachable");
+          },
         },
-        createArtifactUpload: async (p) => {
-          throw new Error(`stop-after-init:${p.sha256Hex}:${p.sizeBytes}`);
+        {
+          postRaw: async (endpoint, body) => {
+            if (endpoint !== "/cloud-agents/vfs/upload-file") {
+              throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+            }
+            const decoded = await decodeUploadPayload(body);
+            uploadedBytes = Buffer.from(decoded.bytes);
+            return makeUploadRawResponse(decoded.bytes, { fileId: "fid-1", seq: 1 });
+          },
         },
-        finalizeHostedArtifact: async () => {
-          throw new Error("unreachable");
-        },
-      }),
+      ).transportFactory,
     });
 
     const uploadTool = mock.state.tools.get("cosmos_upload_local_file");
@@ -1699,10 +1558,22 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => ({
-      uploadVfsFile: async (p) => ({ fileId: "fid-1", seq: 1, size: p.bytes.byteLength, sha256Hex: createHash("sha256").update(p.bytes).digest("hex") }),
-      appendVfsComment: async (p) => ({ event: { kind: p.event.kind, eventId: "e1", commentId: "c1" } }),
-    }),
+    transportFactory: makeFakeTransport(
+      {
+        "/cloud-agents/vfs/append-comment": (body) => ({
+          event: { kind: body.event.kind, event_id: "e1", comment_id: "c1" },
+        }),
+      },
+      {
+        postRaw: async (endpoint, body) => {
+          if (endpoint !== "/cloud-agents/vfs/upload-file") {
+            throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+          }
+          const decoded = await decodeUploadPayload(body);
+          return makeUploadRawResponse(decoded.bytes, { fileId: "fid-1", seq: 1 });
+        },
+      },
+    ).transportFactory,
   });
   const ctx = makeTuiCtx({
     ui: {
@@ -1831,7 +1702,7 @@ test("B-1: malformed remote responses omit synthetic canaries from registered to
     const mock = makeMockPi();
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings() }),
-      clientFactory: async () => new CosmosClient({
+      transportFactory: async () => createCosmosTransport({
         credentials: SYNTHETIC_CREDS,
         fetchImpl: async () => new Response(JSON.stringify(tc.responseBody), {
           status: 200,
@@ -1883,7 +1754,7 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
     const flows = createVfsKbFlows({
       runtime,
       loadSettings: () => makeSettings(),
-      getClient: async () => client,
+      getTransport: async () => client,
     });
     return {
       flows,
@@ -1895,12 +1766,14 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   // Non-TUI refusal on /cosmos kb sync.
   let kbFetches = 0;
   const rpcNotes = [];
-  const rpcHarness = makeFlows({
-    fetchKbSyncSnapshot: async () => {
-      kbFetches += 1;
-      return { version: "v1", files: [], nonDeletedCount: 0, totalBytes: 0 };
-    },
-  });
+  const rpcHarness = makeFlows(
+    makeFakeTransport({
+      "/cloud-agents/kb/sync": () => {
+        kbFetches += 1;
+        return { version: "v1", files: [] };
+      },
+    }).transport,
+  );
   const rpcCtx = makeRpcCtx({ ui: { notify: (m) => rpcNotes.push(m) } });
   rpcHarness.setOwner(rpcCtx);
   await rpcHarness.flows.browseKb(rpcCtx, undefined, "sync");
@@ -1910,16 +1783,18 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   // Epoch change during approval sends zero commitVfsChanges requests.
   let commitCalls = 0;
   const epochNotes = [];
-  const epochHarness = makeFlows({
-    fetchVfsChanges: async () => ({
-      latestSeq: 5,
-      changes: [{ path: "docs/del.md", seq: 5, size: 10, deleted: false }],
-    }),
-    commitVfsChanges: async () => {
-      commitCalls += 1;
-      return { newSeq: 6 };
-    },
-  });
+  const epochHarness = makeFlows(
+    makeFakeTransport({
+      "/cloud-agents/vfs/fetch-changes": {
+        latest_seq: 5,
+        changes: [{ path: "docs/del.md", seq: 5, size: 10, deleted: false }],
+      },
+      "/cloud-agents/vfs/commit-changes": () => {
+        commitCalls += 1;
+        return { new_seq: 6 };
+      },
+    }).transport,
+  );
   const epochQueue = ["Delete file by path"];
   const epochCtx = makeTuiCtx({
     ui: {
@@ -1939,16 +1814,24 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
 
   // One successful TUI VFS delete.
   const delCommits = [];
-  const delHarness = makeFlows({
-    fetchVfsChanges: async () => ({
-      latestSeq: 9,
-      changes: [{ path: "docs/del.md", seq: 9, size: 4, deleted: false }],
-    }),
-    commitVfsChanges: async (p) => {
-      delCommits.push(p);
-      return { newSeq: 10 };
-    },
-  });
+  const delHarness = makeFlows(
+    makeFakeTransport({
+      "/cloud-agents/vfs/fetch-changes": {
+        latest_seq: 9,
+        changes: [{ path: "docs/del.md", seq: 9, size: 4, deleted: false }],
+      },
+      "/cloud-agents/vfs/commit-changes": (body) => {
+        delCommits.push({
+          fileChanges: (body.file_changes ?? []).map((fc) => ({
+            path: fc.path,
+            deleted: fc.deleted,
+            baseSeq: fc.base_seq,
+          })),
+        });
+        return { new_seq: 10 };
+      },
+    }).transport,
+  );
   const delQueue = ["Delete file by path"];
   const delCtx = makeTuiCtx({
     ui: {
@@ -1966,21 +1849,23 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   const seenItems = [];
   const pageNotes = [];
   const pageTokens = [];
-  const pageHarness = makeFlows({
-    listVfsVersionedFiles: async (p) => {
-      pageTokens.push(p.pageToken ?? "<first>");
-      if (!p.pageToken) {
+  const pageHarness = makeFlows(
+    makeFakeTransport({
+      "/cloud-agents/vfs/list-versioned-files": (body) => {
+        pageTokens.push(body.page_token ?? "<first>");
+        if (!body.page_token) {
+          return {
+            files: [{ path: "p1.md", version_count: 1, latest_timestamp: "t1", deleted: false }],
+            next_page_token: "tok-2",
+          };
+        }
         return {
-          files: [{ path: "p1.md", versionCount: 1, latestTimestamp: "t1", deleted: false }],
-          nextPageToken: "tok-2",
+          files: [{ path: "p2.md", version_count: 1, latest_timestamp: "t2", deleted: true }],
+          next_page_token: "tok-2",
         };
-      }
-      return {
-        files: [{ path: "p2.md", versionCount: 1, latestTimestamp: "t2", deleted: true }],
-        nextPageToken: "tok-2",
-      };
-    },
-  });
+      },
+    }).transport,
+  );
   const pageQueue = ["Browse versioned files"];
   const pageCtx = makeTuiCtx({
     ui: {
@@ -2003,12 +1888,14 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   // Deleted files hide the Delete action.
   const actionLabels = [];
   const hiddenQueue = ["Browse files", "gone.md [deleted]"];
-  const hiddenHarness = makeFlows({
-    fetchVfsChanges: async () => ({
-      latestSeq: 3,
-      changes: [{ path: "gone.md", seq: 3, size: 1, deleted: true }],
-    }),
-  });
+  const hiddenHarness = makeFlows(
+    makeFakeTransport({
+      "/cloud-agents/vfs/fetch-changes": {
+        latest_seq: 3,
+        changes: [{ path: "gone.md", seq: 3, size: 1, deleted: true }],
+      },
+    }).transport,
+  );
   const hiddenCtx = makeTuiCtx({
     ui: {
       select: async (_title, items) => {
@@ -2024,7 +1911,7 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   assert.equal(actionLabels.some((l) => /delete/i.test(l)), false, "deleted file must hide Delete action");
 
   // /cosmos command handler: all 5 new commands through createCosmosCommandHandler.
-  const makeCommandHarness = (client, initialCtx) => {
+  const makeCommandHarness = (transportFactory, initialCtx) => {
     let ownerCtx = initialCtx;
     const mock = makeMockPi();
     const runtime = {
@@ -2035,7 +1922,7 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
       getOwnerContext: () => ownerCtx,
       getSessionEpoch: () => 1,
       loadSettings: () => ({ settings: makeSettings() }),
-      clientFactory: async () => client,
+      transportFactory,
     };
     const handler = createCosmosCommandHandler(mock.pi, runtime);
     return { handler, setOwner: (c) => { ownerCtx = c; } };
@@ -2045,13 +1932,20 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   const exactTagValue = `a  b-${"v".repeat(180)}`;
   const tagCalls = [];
   const tagPrompts = [];
-  const tagClient = {
-    getAgent: async () => ({ agentId: SYNTHETIC_IDS.agent, tags: [] }),
-    updateSessionTag: async (p) => {
-      tagCalls.push(p);
-      return { ok: true };
+  const tagClient = makeFakeTransport({
+    "/cloud-agents/agents/get": {
+      agent: { agent_id: SYNTHETIC_IDS.agent, tags: {} },
     },
-  };
+    "/cloud-agents/agents/update-session-tags": (body) => {
+      tagCalls.push({
+        agentId: body.agent_id,
+        key: body.key,
+        value: body.value,
+        delete: body.delete,
+      });
+      return { agent: { agent_id: body.agent_id, status: "IDLE" } };
+    },
+  }).transportFactory;
   const tagTuiCtx = makeTuiCtx({
     ui: {
       select: async () => "Set tag (key=value)",
@@ -2096,12 +1990,16 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
 
   // mcp-request: approval, denial, and non-TUI refusal.
   const mcpCalls = [];
-  const mcpClient = {
-    requestSessionMcpServer: async (p) => {
-      mcpCalls.push(p);
-      return { status: "queued" };
+  const mcpClient = makeFakeTransport({
+    "/cloud-agents/agents/request-mcp-server": (body) => {
+      mcpCalls.push({
+        agentId: body.agent_id,
+        mcpConfigId: body.mcp_config_id,
+        requestId: body.request_id,
+      });
+      return { status: "queued", request_id: body.request_id };
     },
-  };
+  }).transportFactory;
   const mcpApproveCtx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const mcpHarness = makeCommandHarness(mcpClient, mcpApproveCtx);
   await mcpHarness.handler(`mcp-request ${SYNTHETIC_IDS.agent} cfg-synth-9`, mcpApproveCtx);
@@ -2131,12 +2029,28 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
 
   // refresh-git: approval, denial, and non-TUI refusal.
   const gitCalls = [];
-  const gitClient = {
-    refreshGitCredentials: async (p) => {
-      gitCalls.push(p);
-      return { ok: true, requestId: "req-1" };
+  const gitClient = makeFakeTransport(
+    {},
+    {
+      postRaw: async (endpoint, rawBody) => {
+        if (endpoint !== "/cloud-agents/agents/refresh-git-credentials") {
+          throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+        }
+        const body = JSON.parse(await collectBodyBytes(rawBody).then((b) => b.toString("utf8")));
+        gitCalls.push({
+          agentId: body.agent_id,
+          daemonVmId: body.daemon_vm_id,
+          owner: body.github?.owner,
+          skipCache: body.skip_cache,
+        });
+        return {
+          status: 200,
+          contentType: "application/json",
+          bytes: Buffer.from(JSON.stringify({ ok: true, request_id: body.request_id ?? "req-1" }), "utf8"),
+        };
+      },
     },
-  };
+  ).transportFactory;
   const gitApproveCtx = makeTuiCtx({
     ui: {
       input: async () => "example-org",
@@ -2175,12 +2089,12 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
 
   // vfs: /cosmos vfs user calls fetchVfsChanges with scope.
   const vfsCalls = [];
-  const vfsClient = {
-    fetchVfsChanges: async (p) => {
-      vfsCalls.push(p);
-      return { latestSeq: 1, changes: [] };
+  const vfsClient = makeFakeTransport({
+    "/cloud-agents/vfs/fetch-changes": (body) => {
+      vfsCalls.push({ filesystemId: body.filesystem_id, spaceId: body.space_id });
+      return { latest_seq: 1, changes: [] };
     },
-  };
+  }).transportFactory;
   const vfsCtx = makeTuiCtx({ ui: { select: async () => "Browse files" } });
   const vfsHarness = makeCommandHarness(vfsClient, vfsCtx);
   await vfsHarness.handler("vfs user", vfsCtx);
@@ -2190,12 +2104,12 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
 
   // kb: /cosmos kb manifest calls getKbManifest.
   let kbManifestCalls = 0;
-  const kbCmdClient = {
-    getKbManifest: async () => {
+  const kbCmdClient = makeFakeTransport({
+    "/cloud-agents/kb/manifest": () => {
       kbManifestCalls += 1;
-      return { version: "v9", sha256: "deadbeef" };
+      return { manifest: { version: "v9", sha256: "deadbeef" } };
     },
-  };
+  }).transportFactory;
   const kbCmdCtx = makeTuiCtx({ ui: { select: async () => undefined } });
   const kbCmdHarness = makeCommandHarness(kbCmdClient, kbCmdCtx);
   await kbCmdHarness.handler("kb manifest", kbCmdCtx);
@@ -2207,14 +2121,14 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
     const targetKb = path.join(kbCwd, "local-kb");
     fs.mkdirSync(targetKb, { recursive: true });
     fs.writeFileSync(path.join(targetKb, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
-    const kbHarness = makeFlows({
-      fetchKbSyncSnapshot: async () => ({
-        version: "v1",
-        files: [{ path: "synced.md", deleted: false, content: Buffer.from("from-tui"), sizeBytes: 8 }],
-        nonDeletedCount: 1,
-        totalBytes: 8,
-      }),
-    });
+    const kbHarness = makeFlows(
+      makeFakeTransport({
+        "/cloud-agents/kb/sync": {
+          version: "v1",
+          files: [{ path: "synced.md", deleted: false, content: Buffer.from("from-tui").toString("base64") }],
+        },
+      }).transport,
+    );
     const kbCtx = makeTuiCtx({
       cwd: kbCwd,
       ui: {
@@ -2249,9 +2163,9 @@ test("3-layer gating: all 6 new Wave 2 tools + cosmos_delete_resource enforce ti
   let clientCalls = 0;
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: defaultSettings }),
-    clientFactory: async () => {
+    transportFactory: async () => {
       clientCalls += 1;
-      return {};
+      return makeFakeTransport({}).transport;
     },
   });
 
@@ -2388,57 +2302,52 @@ test("wave0 S3-1/S3-11: cosmos_vfs_read and cosmos_kb_inspect frame untrusted ou
     const mock = makeMockPi();
     registerCosmosTools(mock.pi, {
       loadSettings: () => ({ settings: makeSettings({ enableLocalFileUploadTool: true, enableInfraNetworkTools: true }) }),
-      clientFactory: async () => ({
-        resolveVfsFileIdentity: async () => ({
-          filesystemId: "user\x1b[31m",
-          spaceId: "sp\x1b[31m",
-          ownerUserId: "u\x1b[31m",
-          currentPath: dirtyPath,
-          deleted: false,
-          callerUserId: "c\x1b[31m",
-        }),
-        listVfsVersionedFiles: async () => ({
-          files: [{ path: dirtyPath, versionCount: 2, latestTimestamp: "2026-12-28T00:00:00Z\x1b[31m", deleted: false }],
-          nextPageToken: dirtyToken,
-        }),
-        listVfsFileVersions: async () => ({
-          versions: [{ timestamp: "2026-12-28T00:00:00Z\x1b[31m", seq: 1, size: 5, modifiedBy: "alice\x1b[31m", modifiedByUserId: "u1\x1b[31m", modifiedByUserName: "Alice\x1b[31m", agentId: "ag1\x1b[31m" }],
-          nextPageToken: dirtyToken,
-        }),
-        fetchVfsContent: async () => ({
-          files: [{ path: dirtyPath, fileId: dirtyFileId, seq: 1, size: 5, content: new TextEncoder().encode("hello") }],
-        }),
-        getKbManifest: async () => ({
-          version: "v1\x1b[31m",
-          fileCount: 1,
-          totalBytes: 5,
-          sha256: "abc\x1b[31m",
-        }),
-        fetchKbSyncSnapshot: async () => ({
-          version: "v1\x1b[31m",
-          files: [{ path: "notes/a.md", content: new TextEncoder().encode("hi"), sizeBytes: 2, deleted: false }],
-          nonDeletedCount: 1,
-          totalBytes: 2,
-        }),
-        uploadVfsFile: async (p) => ({
-          fileId: dirtyFileId,
-          seq: 2,
-          size: p.bytes.byteLength,
-          sha256Hex: "deadbeef\x1b[31m",
-        }),
-        ensureVfsFileIdentity: async () => ({
-          fileId: dirtyFileId,
-          currentPath: dirtyPath,
-          webAppBaseUrl: dirtyUrl,
-          appPathPrefix: "/app\x1b[31m",
-        }),
-        syncKbToDir: async () => ({
-          version: "v2\x1b[31m",
-          targetDir: `${root}\x1b[31m`,
-          filesWritten: 1,
-          localFilesRemoved: 0,
-        }),
-      }),
+      transportFactory: makeFakeTransport(
+        {
+          "/cloud-agents/vfs/resolve-file-identity": {
+            identity: {
+              filesystem_id: "user\x1b[31m",
+              space_id: "sp\x1b[31m",
+              owner_user_id: "u\x1b[31m",
+              current_path: dirtyPath,
+              deleted: false,
+            },
+            caller_user_id: "c\x1b[31m",
+          },
+          "/cloud-agents/vfs/list-versioned-files": {
+            files: [{ path: dirtyPath, version_count: 2, latest_timestamp: "2026-12-28T00:00:00Z\x1b[31m", deleted: false }],
+            next_page_token: dirtyToken,
+          },
+          "/cloud-agents/vfs/list-file-versions": {
+            versions: [{ timestamp: "2026-12-28T00:00:00Z\x1b[31m", seq: 1, size: 5, modified_by: "alice\x1b[31m", modified_by_user_id: "u1\x1b[31m", modified_by_user_name: "Alice\x1b[31m", agent_id: "ag1\x1b[31m" }],
+            next_page_token: dirtyToken,
+          },
+          "/cloud-agents/vfs/fetch-content": {
+            files: [{ path: dirtyPath, file_id: dirtyFileId, seq: 1, size: 5, content: Buffer.from("hello").toString("base64") }],
+          },
+          "/cloud-agents/kb/manifest": {
+            manifest: { version: "v1\x1b[31m", sha256: "abc\x1b[31m" },
+          },
+          "/cloud-agents/kb/sync": {
+            version: "v1\x1b[31m",
+            files: [{ path: "notes/a.md", content: Buffer.from("hi").toString("base64"), deleted: false }],
+          },
+          "/cloud-agents/vfs/ensure-file-identity": {
+            identity: { file_id: dirtyFileId, current_path: dirtyPath },
+            web_app_base_url: dirtyUrl,
+            app_path_prefix: "/app\x1b[31m",
+          },
+        },
+        {
+          postRaw: async (endpoint, body) => {
+            if (endpoint !== "/cloud-agents/vfs/upload-file") {
+              throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+            }
+            const decoded = await decodeUploadPayload(body);
+            return makeUploadRawResponse(decoded.bytes, { fileId: dirtyFileId, seq: 2 });
+          },
+        },
+      ).transportFactory,
     });
     const ctx = makeTuiCtx({ cwd: root, ui: { approve: async () => "once" } });
     const vfsRead = mock.state.tools.get("cosmos_vfs_read");
@@ -2507,16 +2416,24 @@ test("wave0 S3-2: cosmos_vfs_write renders full payload (no 200-char clip) and e
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => ({
-      uploadVfsFile: async (p) => {
-        writeCalls += 1;
-        return { fileId: "fid-cap", seq: 1, size: p.bytes.byteLength, sha256Hex: "0".repeat(64) };
+    transportFactory: makeFakeTransport(
+      {
+        "/cloud-agents/vfs/append-comment": (body) => {
+          commentCalls += 1;
+          return { event: { kind: body.event.kind, event_id: "e1", comment_id: "c1" } };
+        },
       },
-      appendVfsComment: async (p) => {
-        commentCalls += 1;
-        return { event: { kind: p.event.kind, eventId: "e1", commentId: "c1" } };
+      {
+        postRaw: async (endpoint, body) => {
+          if (endpoint !== "/cloud-agents/vfs/upload-file") {
+            throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+          }
+          writeCalls += 1;
+          const decoded = await decodeUploadPayload(body);
+          return makeUploadRawResponse(decoded.bytes, { fileId: "fid-cap", seq: 1 });
+        },
       },
-    }),
+    ).transportFactory,
   });
   const ctx = makeTuiCtx({
     ui: {
@@ -2562,14 +2479,18 @@ test("wave0 A-7: cosmos_vfs_write keeps confirmed write successful when remote f
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => ({
-      uploadVfsFile: async (p) => ({
-        fileId: "f".repeat(50_000),
-        seq: 7,
-        size: p.bytes.byteLength,
-        sha256Hex: "a".repeat(64),
-      }),
-    }),
+    transportFactory: makeFakeTransport(
+      {},
+      {
+        postRaw: async (endpoint, body) => {
+          if (endpoint !== "/cloud-agents/vfs/upload-file") {
+            throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+          }
+          const decoded = await decodeUploadPayload(body);
+          return makeUploadRawResponse(decoded.bytes, { fileId: "f".repeat(50_000), seq: 7 });
+        },
+      },
+    ).transportFactory,
   });
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
@@ -2589,17 +2510,18 @@ test("wave0 A-7: cosmos_vfs_write keeps confirmed write successful when remote f
 
 test("wave2 D-1: tool and TUI allow displayName variation selector while rejecting ZWJ in identifier fields", async () => {
   const renamed = [];
-  const client = {
-    getAgent: async (agentId) => ({ agentId, agentName: "Old", status: "IDLE" }),
-    renameAgent: async (agentId, newName) => {
-      renamed.push({ agentId, newName });
-      return { agentId, agentName: newName, status: "IDLE" };
-    },
-  };
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
-    clientFactory: async () => client,
+    transportFactory: makeFakeTransport({
+      "/cloud-agents/agents/get": (body) => ({
+        agent: { agent_id: body.agent_id, agent_name: "Old", status: "IDLE" },
+      }),
+      "/cloud-agents/agents/rename": (body) => {
+        renamed.push({ agentId: body.agent_id, newName: body.new_name });
+        return { agent: { agent_id: body.agent_id, agent_name: body.new_name, status: "IDLE" } };
+      },
+    }).transportFactory,
   });
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const renameTool = mock.state.tools.get("cosmos_rename_session");
@@ -2626,7 +2548,16 @@ test("wave2 D-1: tool and TUI allow displayName variation selector while rejecti
 
   const deps = {
     loadSettings: () => makeSettings(),
-    getClient: async () => client,
+    getTransport: async () =>
+      makeFakeTransport({
+        "/cloud-agents/agents/get": (body) => ({
+          agent: { agent_id: body.agent_id, agent_name: "Old", status: "IDLE" },
+        }),
+        "/cloud-agents/agents/rename": (body) => {
+          renamed.push({ agentId: body.agent_id, newName: body.new_name });
+          return { agent: { agent_id: body.agent_id, agent_name: body.new_name, status: "IDLE" } };
+        },
+      }).transport,
     runtime: {
       getAttachment: () => undefined,
       setAttachment: () => {},

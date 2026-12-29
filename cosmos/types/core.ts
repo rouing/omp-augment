@@ -1,4 +1,4 @@
-// Normalized core domain and wire types for Augment Cosmos (Node 26 erasableSyntaxOnly).
+// Normalized core domain and wire types for Augment Cosmos.
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -57,10 +57,25 @@ export interface CosmosSpace {
   pinnedExpertIds: string[];
 }
 
-export interface CosmosListSpacesResult {
-  spaces: CosmosSpace[];
-  unavailable?: true;
+export type MaybeUnavailable<T> = T & { readonly unavailable?: true };
+
+// Secret env-var upsert entry; never exposed on LLM tool schemas or returned by parsers.
+export interface CosmosEnvVarUpsert {
+  name: string;
+  value: string;
 }
+
+export interface CosmosResourceVersion<TConfig, TVersion extends string | number = number> {
+  resourceVersion: TVersion;
+  config?: TConfig;
+  modifiedBy?: string;
+  modifiedAt?: string;
+  changeType?: string;
+}
+
+export type CosmosListSpacesResult = MaybeUnavailable<{
+  spaces: CosmosSpace[];
+}>;
 
 export type CosmosRoutingTarget =
   | { poolId: string; daemonVmId?: never }
@@ -264,10 +279,9 @@ export interface CosmosResident {
   presenceError?: string;
 }
 
-export interface CosmosListResidentsResult {
+export type CosmosListResidentsResult = MaybeUnavailable<{
   residents: CosmosResident[];
-  unavailable?: boolean;
-}
+}>;
 
 export interface CosmosResidentSession {
   agentId: string;
@@ -276,10 +290,9 @@ export interface CosmosResidentSession {
   endedAt?: string;
 }
 
-export interface CosmosListResidentSessionsResult {
+export type CosmosListResidentSessionsResult = MaybeUnavailable<{
   sessions: CosmosResidentSession[];
-  unavailable?: true;
-}
+}>;
 
 export interface CosmosStartResidentResult {
   resident: CosmosResident;

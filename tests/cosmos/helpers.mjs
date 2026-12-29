@@ -65,6 +65,61 @@ export function makeJsonResponse(body, status = 200) {
   });
 }
 
+export function makeFakeTransport(routes, opts = {}) {
+  const calls = [];
+  const invoke = async (method, endpoint, body, reqOpts) => {
+    const call = { method, endpoint, body, opts: reqOpts };
+    calls.push(call);
+    opts.onCall?.(call);
+    if (method === "postRaw" && typeof opts.postRaw === "function") {
+      return opts.postRaw(endpoint, body, reqOpts, call);
+    }
+    let result;
+    if (typeof routes === "function") {
+      result = await routes(endpoint, body, reqOpts, call);
+    } else if (routes && typeof routes === "object" && Object.hasOwn(routes, endpoint)) {
+      const entry = routes[endpoint];
+      result = typeof entry === "function" ? await entry(body, reqOpts, call) : entry;
+    } else {
+      throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+    }
+    if (result instanceof Error) throw result;
+    if (method === "postRaw") {
+      if (result && typeof result === "object" && result.bytes instanceof Uint8Array) {
+        return {
+          status: typeof result.status === "number" ? result.status : 200,
+          contentType: typeof result.contentType === "string" ? result.contentType : "application/octet-stream",
+          bytes: result.bytes,
+        };
+      }
+      if (result instanceof Response) {
+        return {
+          status: result.status,
+          contentType: result.headers.get("content-type") ?? "",
+          bytes: new Uint8Array(await result.arrayBuffer()),
+        };
+      }
+      return {
+        status: 200,
+        contentType: "application/json",
+        bytes: new TextEncoder().encode(typeof result === "string" ? result : JSON.stringify(result ?? {})),
+      };
+    }
+    return result;
+  };
+  const transport = {
+    tenantOrigin: opts.tenantOrigin ?? SYNTHETIC_TENANT,
+    postJson: (endpoint, body, reqOpts) => invoke("postJson", endpoint, body, reqOpts),
+    postUnknown: (endpoint, body, reqOpts) => invoke("postUnknown", endpoint, body, reqOpts),
+    postRaw: (endpoint, body, reqOpts) => invoke("postRaw", endpoint, body, reqOpts),
+  };
+  return {
+    transport,
+    calls,
+    transportFactory: async () => transport,
+  };
+}
+
 export function makeSettings(overrides = {}) {
   return {
     ...DEFAULT_COSMOS_SETTINGS,

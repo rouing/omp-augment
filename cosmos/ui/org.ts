@@ -8,7 +8,27 @@ import {
   isPlainObject,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
+  type CosmosTransport,
 } from "../client-core.ts";
+import {
+  addGroupMembers,
+  addProjectAgent,
+  createGroup,
+  createProject,
+  createSpace,
+  deleteGroup,
+  deleteProject,
+  deleteSpace,
+  getProject,
+  listGroupMembers,
+  listGroups,
+  listProjects,
+  listSpaces,
+  removeGroupMembers,
+  removeProjectAgent,
+  updateGroup,
+  updateSpace,
+} from "../client/org.ts";
 import {
   UNTRUSTED_GROUP_LABEL,
   UNTRUSTED_PROJECT_LABEL,
@@ -22,7 +42,6 @@ import {
   resetSpaceFilterIfActive,
   validateRequiredId,
   validateSingleLineInput,
-  type CosmosClientLike,
 } from "../tools-shared.ts";
 import {
   COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
@@ -60,11 +79,6 @@ const ACCESS_CHANGE_REMOVE_MEMBERS_HEADER =
   "ACCESS CHANGE: removes principals from a Cosmos group, revoking group-based access.";
 const DESTRUCTIVE_GROUP_HEADER =
   "DESTRUCTIVE — CANNOT BE UNDONE — ACCESS CHANGE: permanently deletes this Cosmos group and revokes group-based access.";
-
-function notifyUnsupported(ctx: CosmosCommandContextLike, capability: string): undefined {
-  ctx.ui?.notify?.(`Cosmos client does not support ${capability}.`, "warning");
-  return undefined;
-}
 
 async function runOrgMutation<T>(opts: {
   action: string;
@@ -225,8 +239,8 @@ export async function browseSpaces(
   opSignal: AbortSignal,
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  const res = await client.listSpaces(opSignal);
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listSpaces(transport, opSignal);
   if (opSignal.aborted) return;
   if (res.unavailable) {
     ctx.ui?.notify?.("Cosmos Spaces are unavailable on this tenant.", "info");
@@ -253,8 +267,6 @@ export async function browseSpaces(
   }
 
   if (choice.kind === "create") {
-    const createSpace = client.createSpace;
-    if (typeof createSpace !== "function") return notifyUnsupported(ctx, "creating spaces");
     const nameRes = await promptLine(ctx, "New space display name", "displayName", MAX_ORG_NAME_CHARS, opSignal, "Display name…", false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const displayName = nameRes.value;
@@ -262,7 +274,7 @@ export async function browseSpaces(
       action: "create Cosmos space",
       deps, ctx, opSignal,
       prompt: buildActionApprovalPrompt("Create Cosmos space", [{ label: "Display Name", value: displayName, exact: true }]),
-      execute: () => createSpace.call(client, { displayName, signal: opSignal }),
+      execute: () => createSpace(transport, { displayName, signal: opSignal }),
     });
     if (out) ctx.ui?.notify?.(`Created Cosmos space ${cleanOneLine(out.value.spaceId)} ("${cleanOneLine(out.value.displayName, "", 80)}").`, "info");
     return;
@@ -297,8 +309,6 @@ export async function browseSpaces(
   }
 
   if (action === "rename") {
-    const updateSpace = client.updateSpace;
-    if (typeof updateSpace !== "function") return notifyUnsupported(ctx, "renaming spaces");
     const nameRes = await promptLine(ctx, `Rename space (current: ${cleanOneLine(space.displayName, "(unnamed)", 40)})`, "displayName", MAX_ORG_NAME_CHARS, opSignal, space.displayName, false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const nextName = nameRes.value;
@@ -314,15 +324,13 @@ export async function browseSpaces(
         { label: "Current Display Name", value: space.displayName, exact: true },
         { label: "New Display Name", value: nextName, exact: true },
       ]),
-      execute: () => updateSpace.call(client, { spaceId: space.spaceId, displayName: nextName, signal: opSignal }),
+      execute: () => updateSpace(transport, { spaceId: space.spaceId, displayName: nextName, signal: opSignal }),
     });
     if (out) ctx.ui?.notify?.(`Renamed Cosmos space ${cleanOneLine(out.value.spaceId)} to "${cleanOneLine(out.value.displayName, "", 80)}".`, "info");
     return;
   }
 
   if (action === "delete") {
-    const deleteSpace = client.deleteSpace;
-    if (typeof deleteSpace !== "function") return notifyUnsupported(ctx, "deleting spaces");
     const out = await runOrgMutation<DeleteSpaceResult>({
       action: "delete Cosmos space",
       deps, ctx, opSignal,
@@ -332,7 +340,7 @@ export async function browseSpaces(
         { label: "Slug", value: space.slug, exact: true },
         { label: "Pinned Experts", value: String(space.pinnedExpertIds.length) },
       ], { header: DESTRUCTIVE_SPACE_HEADER }),
-      execute: () => deleteSpace.call(client, space.spaceId, opSignal),
+      execute: () => deleteSpace(transport, space.spaceId, opSignal),
     });
     if (!out) return;
     if (out.value.success === true) ctx.ui?.notify?.(`Deleted Cosmos space ${cleanOneLine(space.spaceId)}.`, "info");
@@ -356,9 +364,8 @@ export async function browseProjects(
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const client = await deps.getClient(ctx, deps.loadSettings(ctx));
-  if (typeof client.listProjects !== "function") return notifyUnsupported(ctx, "listing projects");
-  const res = await client.listProjects(opSignal);
+  const transport = await deps.getTransport(ctx, deps.loadSettings(ctx));
+  const res = await listProjects(transport, opSignal);
   if (opSignal.aborted) return;
 
   type Choice = { kind: "project"; project: CosmosProject } | { kind: "create" };
@@ -375,8 +382,6 @@ export async function browseProjects(
   if (!choice || opSignal.aborted) return;
 
   if (choice.kind === "create") {
-    const createProject = client.createProject;
-    if (typeof createProject !== "function") return notifyUnsupported(ctx, "creating projects");
     const nameRes = await promptLine(ctx, "New project name", "name", MAX_ORG_NAME_CHARS, opSignal, "Project name…", false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const name = nameRes.value;
@@ -386,15 +391,13 @@ export async function browseProjects(
       action: "create Cosmos project",
       deps, ctx, opSignal,
       prompt: buildActionApprovalPrompt("Create Cosmos project", createFields("Project Name", name, descRes.value)),
-      execute: () => createProject.call(client, { name, description: descRes.value, signal: opSignal }),
+      execute: () => createProject(transport, { name, description: descRes.value, signal: opSignal }),
     });
     if (out) ctx.ui?.notify?.(`Created Cosmos project ${cleanOneLine(out.value.projectId)} ("${cleanOneLine(out.value.name, "", 80)}").`, "info");
     return;
   }
 
-  const project = typeof client.getProject === "function"
-    ? await client.getProject(choice.project.projectId, opSignal)
-    : choice.project;
+  const project = await getProject(transport, choice.project.projectId, opSignal);
   if (opSignal.aborted) return;
 
   const action = await showDetailCard(ctx, {
@@ -415,10 +418,6 @@ export async function browseProjects(
 
   if (action === "add_agent" || action === "remove_agent") {
     const isAdd = action === "add_agent";
-    const mutateFn = isAdd ? client.addProjectAgent : client.removeProjectAgent;
-    if (typeof mutateFn !== "function") {
-      return notifyUnsupported(ctx, isAdd ? "adding agents to projects" : "removing agents from projects");
-    }
     let agentId: string | undefined;
     if (!isAdd && project.agents.length > 0) {
       const picked = await pickFromList(ctx, "Select agent to remove", [
@@ -442,6 +441,7 @@ export async function browseProjects(
     }
     if (!agentId || opSignal.aborted) return;
     const label = isAdd ? "Add agent to Cosmos project" : "Remove agent from Cosmos project";
+    const mutateFn = isAdd ? addProjectAgent : removeProjectAgent;
     const out = await runOrgMutation<CosmosProject>({
       action: label.toLowerCase(),
       deps, ctx, opSignal,
@@ -450,15 +450,13 @@ export async function browseProjects(
         { label: "Project Name", value: project.name, exact: true },
         { label: "Agent ID", value: agentId, exact: true },
       ]),
-      execute: () => mutateFn.call(client, { projectId: project.projectId, agentId, signal: opSignal }),
+      execute: () => mutateFn(transport, { projectId: project.projectId, agentId, signal: opSignal }),
     });
     if (out) ctx.ui?.notify?.(`${isAdd ? "Added" : "Removed"} agent ${cleanOneLine(agentId)} ${isAdd ? "to" : "from"} Cosmos project ${cleanOneLine(project.projectId)}.`, "info");
     return;
   }
 
   if (action === "delete") {
-    const deleteProject = client.deleteProject;
-    if (typeof deleteProject !== "function") return notifyUnsupported(ctx, "deleting projects");
     const out = await runOrgMutation<void>({
       action: "delete Cosmos project",
       deps, ctx, opSignal,
@@ -467,7 +465,7 @@ export async function browseProjects(
         { label: "Project Name", value: project.name, exact: true },
         { label: "Agent Count", value: String(project.agents.length) },
       ], { header: DESTRUCTIVE_PROJECT_HEADER }),
-      execute: () => deleteProject.call(client, project.projectId, opSignal),
+      execute: () => deleteProject(transport, project.projectId, opSignal),
     });
     if (out) ctx.ui?.notify?.(`Deleted Cosmos project ${cleanOneLine(project.projectId)}.`, "info");
   }
@@ -489,13 +487,12 @@ function formatGroupMemberItem(member: CosmosGroupMember): CosmosListItem<Cosmos
 }
 
 async function loadGroupMembers(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   ctx: CosmosCommandContextLike,
   groupId: string,
   opSignal: AbortSignal,
 ): Promise<CosmosGroupMember[] | undefined> {
-  if (typeof client.listGroupMembers !== "function") return notifyUnsupported(ctx, "listing group members");
-  const membersRes = await client.listGroupMembers(groupId, opSignal);
+  const membersRes = await listGroupMembers(transport, groupId, opSignal);
   if (opSignal.aborted) return undefined;
   if (membersRes.truncated) {
     ctx.ui?.notify?.("Warning: group member list is incomplete/truncated; some members may not be shown.", "warning");
@@ -512,9 +509,8 @@ export async function browseGroups(
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const client = await deps.getClient(ctx, deps.loadSettings(ctx));
-  if (typeof client.listGroups !== "function") return notifyUnsupported(ctx, "listing groups");
-  const res = await client.listGroups(opSignal);
+  const transport = await deps.getTransport(ctx, deps.loadSettings(ctx));
+  const res = await listGroups(transport, opSignal);
   if (opSignal.aborted) return;
   if (res.truncated) {
     ctx.ui?.notify?.("Warning: group list is incomplete/truncated; some groups may not be shown.", "warning");
@@ -537,8 +533,6 @@ export async function browseGroups(
   if (!choice || opSignal.aborted) return;
 
   if (choice.kind === "create") {
-    const createGroup = client.createGroup;
-    if (typeof createGroup !== "function") return notifyUnsupported(ctx, "creating groups");
     const nameRes = await promptLine(ctx, "New group name", "name", MAX_ORG_NAME_CHARS, opSignal, "Group name…", false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const name = nameRes.value;
@@ -548,7 +542,7 @@ export async function browseGroups(
       action: "create Cosmos group",
       deps, ctx, opSignal,
       prompt: buildActionApprovalPrompt("Create Cosmos group", createFields("Group Name", name, descRes.value)),
-      execute: () => createGroup.call(client, { name, description: descRes.value, signal: opSignal }),
+      execute: () => createGroup(transport, { name, description: descRes.value, signal: opSignal }),
     });
     if (out) ctx.ui?.notify?.(`Created Cosmos group ${cleanOneLine(out.value.groupId)} ("${cleanOneLine(out.value.name, "", 80)}").`, "info");
     return;
@@ -576,7 +570,7 @@ export async function browseGroups(
   if (opSignal.aborted || action === "back") return;
 
   if (action === "inspect_members") {
-    const members = await loadGroupMembers(client, ctx, group.groupId, opSignal);
+    const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
     if (!members || opSignal.aborted) return;
     const member = await pickFromList(ctx, `Members of ${cleanOneLine(group.name || group.groupId, group.groupId, 40)}`, members.map(formatGroupMemberItem), {
       noun: "members",
@@ -601,20 +595,15 @@ export async function browseGroups(
 
   if (action === "add_members" || action === "remove_members") {
     const isAdd = action === "add_members";
-    const addFn = client.addGroupMembers;
-    const removeFn = client.removeGroupMembers;
-    if (isAdd ? typeof addFn !== "function" : typeof removeFn !== "function") {
-      return notifyUnsupported(ctx, isAdd ? "adding group members" : "removing group members");
-    }
     let batch: { members: string[]; serviceAccounts: string[] } | undefined;
-    if (!isAdd && typeof client.listGroupMembers === "function") {
+    if (!isAdd) {
       const mode = await pickFromList(ctx, "How would you like to select principals to remove?", [
         { label: "Pick from loaded members", value: "pick" as const },
         { label: "Enter member IDs / service accounts", value: "manual" as const },
       ], { noun: "options", signal: opSignal, filterThreshold: NO_FILTER });
       if (!mode || opSignal.aborted) return;
       if (mode === "pick") {
-        const members = await loadGroupMembers(client, ctx, group.groupId, opSignal);
+        const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
         if (!members || opSignal.aborted) return;
         const picked = await pickFromList(ctx, "Select member to remove", members.map(formatGroupMemberItem), {
           noun: "members",
@@ -626,7 +615,7 @@ export async function browseGroups(
         batch = await promptGroupPrincipalBatch(ctx, "remove", opSignal);
       }
     } else {
-      batch = await promptGroupPrincipalBatch(ctx, isAdd ? "add" : "remove", opSignal);
+      batch = await promptGroupPrincipalBatch(ctx, "add", opSignal);
     }
     if (!batch || opSignal.aborted) return;
     const { members, serviceAccounts } = batch;
@@ -646,29 +635,25 @@ export async function browseGroups(
       ...(serviceAccounts.length > 0 ? { serviceAccounts } : {}),
       signal: opSignal,
     };
-    if (isAdd && typeof addFn === "function") {
+    if (isAdd) {
       const out = await runOrgMutation<AddGroupMembersResult>({
         action: "add Cosmos group members",
         deps, ctx, opSignal, prompt,
-        execute: () => addFn.call(client, params),
+        execute: () => addGroupMembers(transport, params),
       });
       if (out) ctx.ui?.notify?.(`Updated group ${cleanOneLine(group.groupId)}: added ${out.value.addedUserIds.length}, already member ${out.value.alreadyMemberUserIds.length}.`, "info");
       return;
     }
-    if (typeof removeFn === "function") {
-      const out = await runOrgMutation<RemoveGroupMembersResult>({
-        action: "remove Cosmos group members",
-        deps, ctx, opSignal, prompt,
-        execute: () => removeFn.call(client, params),
-      });
-      if (out) ctx.ui?.notify?.(`Updated group ${cleanOneLine(group.groupId)}: removed ${out.value.removedUserIds.length}, not member ${out.value.notMemberUserIds.length}.`, "info");
-    }
+    const out = await runOrgMutation<RemoveGroupMembersResult>({
+      action: "remove Cosmos group members",
+      deps, ctx, opSignal, prompt,
+      execute: () => removeGroupMembers(transport, params),
+    });
+    if (out) ctx.ui?.notify?.(`Updated group ${cleanOneLine(group.groupId)}: removed ${out.value.removedUserIds.length}, not member ${out.value.notMemberUserIds.length}.`, "info");
     return;
   }
 
   if (action === "edit") {
-    const updateGroup = client.updateGroup;
-    if (typeof updateGroup !== "function") return notifyUnsupported(ctx, "editing groups");
     const nameRes = await promptLine(ctx, `New group name (blank keeps "${cleanOneLine(group.name, "(unnamed)", 40)}")`, "name", MAX_ORG_NAME_CHARS, opSignal, group.name, true, true);
     if (nameRes.cancelled) return;
     const descRes = await promptDescription(ctx, "Group description", group.description, opSignal, true);
@@ -693,7 +678,7 @@ export async function browseGroups(
       action: "edit Cosmos group",
       deps, ctx, opSignal,
       prompt: buildActionApprovalPrompt("Edit Cosmos group", fields),
-      execute: () => updateGroup.call(client, {
+      execute: () => updateGroup(transport, {
         groupId: group.groupId,
         ...(nextName !== undefined ? { name: nextName } : {}),
         ...(nextDescription !== undefined ? { description: nextDescription } : {}),
@@ -705,8 +690,6 @@ export async function browseGroups(
   }
 
   if (action === "delete") {
-    const deleteGroup = client.deleteGroup;
-    if (typeof deleteGroup !== "function") return notifyUnsupported(ctx, "deleting groups");
     const out = await runOrgMutation<void>({
       action: "delete Cosmos group",
       deps, ctx, opSignal,
@@ -715,7 +698,7 @@ export async function browseGroups(
         { label: "Group Name", value: group.name, exact: true },
         ...(group.description.length > 0 ? [{ label: "Description", value: group.description, kind: "payload" as const, existingValue: true }] : []),
       ], { header: DESTRUCTIVE_GROUP_HEADER }),
-      execute: () => deleteGroup.call(client, group.groupId, opSignal),
+      execute: () => deleteGroup(transport, group.groupId, opSignal),
     });
     if (out) ctx.ui?.notify?.(`Deleted Cosmos group ${cleanOneLine(group.groupId)}.`, "info");
   }
@@ -730,13 +713,9 @@ export function inspectCosmosProject(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos project", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos project", async (transport) => {
     const validId = validateRequiredId(projectId, "projectId");
-    if (typeof client.getProject !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting projects.", "warning");
-      return undefined;
-    }
-    const rawProject = await client.getProject(validId, opSignal);
+    const rawProject = await getProject(transport, validId, opSignal);
     if (opSignal.aborted) return undefined;
     const redactedProject = redactSecretLeaves(rawProject);
     const project = isPlainObject(redactedProject) ? redactedProject : {};
@@ -768,13 +747,9 @@ export function inspectCosmosGroup(
   deps: CosmosLinkInspectorDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  return runLinkInspection(ctx, deps, opSignal, "a Cosmos group", async (client) => {
+  return runLinkInspection(ctx, deps, opSignal, "a Cosmos group", async (transport) => {
     const validId = validateRequiredId(groupId, "groupId");
-    if (typeof client.listGroups !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support inspecting groups.", "warning");
-      return undefined;
-    }
-    const res = await client.listGroups(opSignal);
+    const res = await listGroups(transport, opSignal);
     if (opSignal.aborted) return undefined;
     const rawGroup = res.groups.find((entry) => entry.groupId === validId);
     if (!rawGroup) {
@@ -799,38 +774,34 @@ export function inspectCosmosGroup(
       `Updated At: ${cleanOneLine(asRawString(group.updatedAt) ?? "", "(unknown)")}`,
     ];
 
-    if (typeof client.listGroupMembers === "function") {
-      try {
-        const rawMembersRes = await client.listGroupMembers(validId, opSignal);
-        if (opSignal.aborted) return undefined;
-        const redactedMembers = redactSecretLeaves(rawMembersRes);
-        const membersRes = isPlainObject(redactedMembers) ? redactedMembers : {};
-        const members = Array.isArray(membersRes.members) ? membersRes.members.filter(isPlainObject) : [];
-        const countLabel = membersRes.truncated === true
-          ? `at least ${members.length}; list truncated`
-          : String(members.length);
-        rawLines.push("", `Members (${countLabel}):`);
-        if (members.length === 0) {
-          rawLines.push("  (none)");
-        } else {
-          for (const member of members.slice(0, MAX_INSPECT_GROUP_MEMBERS)) {
-            const userId = asRawString(member.userId) ?? "";
-            const alias = asRawString(member.serviceName) || asRawString(member.email);
-            const aliasPart = alias && alias !== userId ? ` · ${cleanOneLine(alias, "", 60)}` : "";
-            rawLines.push(
-              `  - ${cleanOneLine(userId, "(unknown)", 80)} [${cleanOneLine(asRawString(member.principalKind) ?? "", "unspecified", 24)}]${aliasPart}`,
-            );
-          }
-          if (members.length > MAX_INSPECT_GROUP_MEMBERS) {
-            rawLines.push(`  … (+${members.length - MAX_INSPECT_GROUP_MEMBERS} more)`);
-          }
+    try {
+      const rawMembersRes = await listGroupMembers(transport, validId, opSignal);
+      if (opSignal.aborted) return undefined;
+      const redactedMembers = redactSecretLeaves(rawMembersRes);
+      const membersRes = isPlainObject(redactedMembers) ? redactedMembers : {};
+      const members = Array.isArray(membersRes.members) ? membersRes.members.filter(isPlainObject) : [];
+      const countLabel = membersRes.truncated === true
+        ? `at least ${members.length}; list truncated`
+        : String(members.length);
+      rawLines.push("", `Members (${countLabel}):`);
+      if (members.length === 0) {
+        rawLines.push("  (none)");
+      } else {
+        for (const member of members.slice(0, MAX_INSPECT_GROUP_MEMBERS)) {
+          const userId = asRawString(member.userId) ?? "";
+          const alias = asRawString(member.serviceName) || asRawString(member.email);
+          const aliasPart = alias && alias !== userId ? ` · ${cleanOneLine(alias, "", 60)}` : "";
+          rawLines.push(
+            `  - ${cleanOneLine(userId, "(unknown)", 80)} [${cleanOneLine(asRawString(member.principalKind) ?? "", "unspecified", 24)}]${aliasPart}`,
+          );
         }
-      } catch (memberErr) {
-        if (opSignal.aborted) return undefined;
-        rawLines.push("", `Members: unavailable (${sanitizeCosmosErrorMessage(memberErr)})`);
+        if (members.length > MAX_INSPECT_GROUP_MEMBERS) {
+          rawLines.push(`  … (+${members.length - MAX_INSPECT_GROUP_MEMBERS} more)`);
+        }
       }
-    } else {
-      rawLines.push("", "Members: (client does not support listing group members)");
+    } catch (memberErr) {
+      if (opSignal.aborted) return undefined;
+      rawLines.push("", `Members: unavailable (${sanitizeCosmosErrorMessage(memberErr)})`);
     }
 
     return {

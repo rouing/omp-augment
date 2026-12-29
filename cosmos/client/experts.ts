@@ -2,6 +2,7 @@
 
 import {
   MAX_READ_RETRIES,
+  asNumber,
   asString,
   asStringArray,
   cloneJsonValue,
@@ -14,6 +15,7 @@ import {
   parseExpert,
   parseExpertConfig,
   parseProtoInt64,
+  parseUsageSection,
   parseVersionField,
   requireEntityRecord,
   requireNonNegativeSafeInt,
@@ -38,6 +40,8 @@ import {
   type CosmosExpertPatch,
   type CosmosExpertVersion,
   type CosmosExpertVmConfigPatch,
+  type CosmosExpertsListResult,
+  type CosmosExpertsWithUsageResult,
   type CosmosSkillPins,
 } from "../types.ts";
 
@@ -648,6 +652,70 @@ function parseExpertVersion(raw: unknown, endpoint: string): CosmosExpertVersion
     modifiedAt: asString(raw.modified_at ?? raw.modifiedAt),
     changeType: asString(raw.change_type ?? raw.changeType),
   };
+}
+
+export interface ListExpertsParams {
+  includeDeleted?: boolean;
+  spaceId?: string;
+  pageToken?: string;
+  signal?: AbortSignal;
+}
+
+export interface ListExpertsWithUsageParams {
+  maxPerSection?: number;
+  spaceId?: string;
+  signal?: AbortSignal;
+}
+
+export async function listExperts(
+  transport: CosmosTransport,
+  params: ListExpertsParams = {},
+): Promise<CosmosExpertsListResult> {
+  const body: JsonRecord = {};
+  if (params.includeDeleted !== undefined) body.include_deleted = params.includeDeleted;
+  if (params.spaceId) body.space_id = params.spaceId;
+  if (params.pageToken) body.page_token = params.pageToken;
+  const data = await transport.postJson("/cloud-experts/experts/list", body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
+  return {
+    experts: Array.isArray(data.experts) ? data.experts.map(parseExpert) : [],
+    nextPageToken: asString(data.next_page_token),
+    totalCount: asNumber(data.total_count),
+  };
+}
+
+export async function listExpertsWithUsage(
+  transport: CosmosTransport,
+  params: ListExpertsWithUsageParams = {},
+): Promise<CosmosExpertsWithUsageResult> {
+  const body: JsonRecord = {};
+  if (params.maxPerSection !== undefined) body.max_per_section = params.maxPerSection;
+  if (params.spaceId) body.space_id = params.spaceId;
+  const data = await transport.postJson("/cloud-experts/experts/list-with-usage", body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
+  return {
+    recentlyUsed: parseUsageSection(data.recently_used),
+    popular: parseUsageSection(data.popular),
+    other: parseUsageSection(data.other),
+  };
+}
+
+export async function getExpert(
+  transport: CosmosTransport,
+  expertId: string,
+  signal?: AbortSignal,
+): Promise<CosmosExpert> {
+  const endpoint = "/cloud-experts/experts/get";
+  const data = await transport.postJson(
+    endpoint,
+    { expert_id: expertId },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
+  return parseExpert(requireEntityRecord(data.expert, "expert_id", expertId, "expert", endpoint));
 }
 
 export async function listExpertVersions(

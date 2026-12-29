@@ -1,7 +1,33 @@
 // UI domain module: attached chat input/dispatch, session browsing/lifecycle/worker actions, upload, and standalone launch.
 
 import { resolve } from "node:path";
-import { sanitizeCosmosErrorMessage, sanitizeForDisplay } from "../client-core.ts";
+import {
+  sanitizeCosmosErrorMessage,
+  sanitizeForDisplay,
+  type CosmosTransport,
+} from "../client-core.ts";
+import {
+  archiveAgent,
+  batchGetMessageCounts,
+  createStandaloneAgent,
+  deleteAgent,
+  getAgent,
+  getMessages,
+  getModels,
+  getPinnedSessions,
+  listAgents,
+  listWorkerSessions,
+  pinSession,
+  refreshGitCredentials,
+  renameAgent,
+  requestSessionMcpServer,
+  sendMessage,
+  unarchiveAgent,
+  unpinSession,
+  updateSessionConfig,
+  updateSessionTag,
+} from "../client/agents.ts";
+import { getExpert } from "../client/experts.ts";
 import {
   buildActionApprovalPrompt,
   cleanOneLine,
@@ -28,8 +54,7 @@ import {
   trySaveAttachment,
   validateRequiredId,
   validateSingleLineInput,
-  type CosmosClientLike,
-  type CosmosDefaultClientFactory,
+  type CosmosDefaultTransportFactory,
 } from "../tools-shared.ts";
 import {
   isRecord,
@@ -73,7 +98,6 @@ import {
   readLocalFileForUpload,
   uploadAttachedImages,
   uploadHostedBytes,
-  type CosmosArtifactClientLike,
   type PreparedUploadPayload,
 } from "../uploads.ts";
 import type {
@@ -299,20 +323,20 @@ export function getAttachedTurnLock(runtime: CosmosUiRuntime): AttachedTurnLock 
 export function createAttachedMessageDispatcher(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
-  defaultClientFactory: CosmosDefaultClientFactory,
+  defaultTransportFactory: CosmosDefaultTransportFactory,
 ): (
   attachment: CosmosAttachmentState,
   message: string,
   ctx: CosmosCommandContextLike,
   images?: readonly unknown[],
 ) => Promise<void> | undefined {
-  const { loadSettings, getClient } = resolveRuntimeHelpers(
+  const { loadSettings, getTransport } = resolveRuntimeHelpers(
     {
       sessionId: runtime.sessionId,
       loadSettings: runtime.loadSettings,
-      clientFactory: runtime.clientFactory,
+      transportFactory: runtime.transportFactory,
     },
-    defaultClientFactory,
+    defaultTransportFactory,
   );
   const lock = getAttachedTurnLock(runtime);
 
@@ -377,7 +401,7 @@ export function createAttachedMessageDispatcher(
 
     const run = async (): Promise<void> => {
       try {
-        let client: CosmosClientLike | undefined;
+        let transport: CosmosTransport | undefined;
         let previousMessageIds = new Set<string>();
 
         if (hasImages) {
@@ -410,20 +434,16 @@ export function createAttachedMessageDispatcher(
             return;
           }
 
-          client = await getClient(ctx, settings);
+          const activeTransport = await getTransport(ctx, settings);
+          transport = activeTransport;
           if (opSignal.aborted || runtime.getAttachment()?.agentId !== agentId) return;
-          const artifactClient = resolveArtifactClient(client);
-          if (!artifactClient) {
-            ctx.ui?.notify?.("Cosmos client does not support hosted artifact uploads.", "error");
-            return;
-          }
 
           setPollingFooter(ctx, settings, footerAdvisor, "UPLOADING", undefined, attachment.model);
           const uploadedArtifactIds: string[] = [];
           let sendAttempted = false;
           let driftCancelled = false;
           const cleanupAndWarnDrift = async (phase: string): Promise<void> => {
-            const failedIds = await cleanupUploadedArtifacts(artifactClient, uploadedArtifactIds);
+            const failedIds = await cleanupUploadedArtifacts(activeTransport, uploadedArtifactIds);
             if (failedIds.length > 0) {
               const reason = opSignal.aborted
                 ? `Cosmos upload cancelled for ${cleanOneLine(agentId)}`
@@ -443,7 +463,7 @@ export function createAttachedMessageDispatcher(
           };
           try {
             const uploaded = await uploadAttachedImages({
-              client: artifactClient,
+              transport: activeTransport,
               prepared: decodedImages,
               signal: opSignal,
               timeoutMs: runtime.uploadTransportOptions?.timeoutMs,
@@ -466,7 +486,7 @@ export function createAttachedMessageDispatcher(
             }
 
             if (settings.defaultWaitForCompletion) {
-              const baseline = await client.getMessages({
+              const baseline = await getMessages(activeTransport, {
                 agentId,
                 limit: settings.defaultListLimit,
                 signal: opSignal,
@@ -489,7 +509,7 @@ export function createAttachedMessageDispatcher(
 
             setPollingFooter(ctx, settings, footerAdvisor, "SENDING", undefined, attachment.model);
             sendAttempted = true;
-            await client.sendMessage({ agentId, message: messageToSend, signal: opSignal });
+            await sendMessage(activeTransport, { agentId, message: messageToSend, signal: opSignal });
 
             postCosmosNotice(pi, ctx, `${decodedImages.length} image link(s) sent`);
             if (typeof pi.sendMessage === "function") {
@@ -505,7 +525,7 @@ export function createAttachedMessageDispatcher(
             }
           } catch (err) {
             if (!sendAttempted) {
-              const failedIds = await cleanupUploadedArtifacts(artifactClient, uploadedArtifactIds);
+              const failedIds = await cleanupUploadedArtifacts(activeTransport, uploadedArtifactIds);
               const errFailed = Boolean(
                 err &&
                 typeof err === "object" &&
@@ -560,11 +580,12 @@ export function createAttachedMessageDispatcher(
           }
           setPollingFooter(ctx, settings, footerAdvisor, "SENDING", undefined, attachment.model);
 
-          client = await getClient(ctx, settings);
+          const activeTransport = await getTransport(ctx, settings);
+          transport = activeTransport;
           if (opSignal.aborted) return;
 
           if (settings.defaultWaitForCompletion) {
-            const baseline = await client.getMessages({
+            const baseline = await getMessages(activeTransport, {
               agentId,
               limit: settings.defaultListLimit,
               signal: opSignal,
@@ -574,7 +595,7 @@ export function createAttachedMessageDispatcher(
           if (opSignal.aborted) return;
 
           try {
-            await client.sendMessage({ agentId, message, signal: opSignal });
+            await sendMessage(activeTransport, { agentId, message, signal: opSignal });
           } catch (err) {
             if (opSignal.aborted) return;
             ctx.ui?.notify?.(
@@ -585,7 +606,7 @@ export function createAttachedMessageDispatcher(
           }
         }
 
-        if (!client) return;
+        if (!transport) return;
         if (!settings.defaultWaitForCompletion || opSignal.aborted) {
           if (!opSignal.aborted) {
             ctx.ui?.notify?.(`Message sent to Cosmos session ${cleanOneLine(agentId)}.`, "info");
@@ -595,7 +616,7 @@ export function createAttachedMessageDispatcher(
 
         const startedAt = Date.now();
         const pollResult = await pollAgentUntilSettled({
-          client,
+          transport,
           agentId,
           previousMessageIds,
           pollIntervalMs: settings.pollIntervalSeconds * 1000,
@@ -654,9 +675,9 @@ export function createAttachedMessageDispatcher(
 export function createCosmosInputHandlerCore(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
-  defaultClientFactory: CosmosDefaultClientFactory,
+  defaultTransportFactory: CosmosDefaultTransportFactory,
 ): (event: CosmosInputEventLike, ctx: CosmosCommandContextLike) => CosmosInputResultLike {
-  const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultClientFactory);
+  const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultTransportFactory);
 
   return (event, ctx) => {
     if (event.source !== "interactive") return undefined;
@@ -689,7 +710,7 @@ export interface OpenAsSubagentOptions {
   opSignal: AbortSignal;
   expertName?: string;
   initialMessages?: readonly CosmosMessage[];
-  client?: CosmosClientLike;
+  transport?: CosmosTransport;
   settings?: CosmosSettings;
 }
 
@@ -746,7 +767,7 @@ export async function runOpenAsSubagent(
   }
 
   const settings = opts.settings ?? opts.deps.loadSettings(opts.ctx);
-  const client = opts.client ?? await opts.deps.getClient(opts.ctx, settings);
+  const transport = opts.transport ?? await opts.deps.getTransport(opts.ctx, settings);
   if (opts.opSignal.aborted) {
     return { supported: false, reason: "Operation cancelled." };
   }
@@ -755,7 +776,7 @@ export async function runOpenAsSubagent(
     mode: "attach",
     agent,
     expertName: opts.expertName,
-    client,
+    transport,
     settings,
     initialMessages: opts.initialMessages,
     getOwnerContext: opts.deps.runtime.getOwnerContext,
@@ -807,10 +828,10 @@ export async function inspectCosmosSession(
   try {
     const agentId = validateRequiredId(rawAgentId, "agentId");
     const settings = deps.loadSettings(ctx);
-    const client = await deps.getClient(ctx, settings);
-    const agent = await client.getAgent(agentId, opSignal);
+    const transport = await deps.getTransport(ctx, settings);
+    const agent = await getAgent(transport, agentId, opSignal);
     if (opSignal.aborted) return;
-    const messagesRes = await client.getMessages({
+    const messagesRes = await getMessages(transport, {
       agentId: agent.agentId,
       limit: Math.min(20, settings.defaultListLimit),
       signal: opSignal,
@@ -856,12 +877,11 @@ export async function inspectCosmosSession(
 // Strictly read-only: displays Expert configuration without any launch or mutation actions.
 
 export async function loadPinnedSessionIds(
-  client: CosmosClientLike,
+  transport: CosmosTransport,
   signal: AbortSignal,
 ): Promise<Set<string>> {
-  if (typeof client.getPinnedSessions !== "function") return new Set<string>();
   try {
-    const res = await client.getPinnedSessions(signal);
+    const res = await getPinnedSessions(transport, signal);
     if (res.unavailable) return new Set<string>();
     return new Set(res.pinned.map((item) => item.sessionId));
   } catch {
@@ -878,13 +898,9 @@ export async function runViewWorkerSessions(
 ): Promise<void> {
   const validParentId = validateRequiredId(parentAgentId, "parentAgentId");
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.listWorkerSessions !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support listing worker sessions.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
-  const res = await client.listWorkerSessions(validParentId, { signal: opSignal });
+  const res = await listWorkerSessions(transport, validParentId, { signal: opSignal });
   if (opSignal.aborted) return;
 
   const shortParent = cleanOneLine(parentLabel || validParentId, validParentId, 40);
@@ -937,7 +953,7 @@ export async function runViewWorkerSessions(
     return;
   }
   if (action === "subagent") {
-    await runOpenAsSubagent(picked, { deps, ctx, opSignal, client, settings });
+    await runOpenAsSubagent(picked, { deps, ctx, opSignal, transport, settings });
     return;
   }
   await deps.attachSession(ctx, picked.agentId, opSignal);
@@ -957,11 +973,7 @@ export async function runRenameSession(
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.renameAgent !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support renaming sessions.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   let rawName = explicitNewName;
   if (rawName === undefined) {
@@ -984,7 +996,7 @@ export async function runRenameSession(
   });
   if (!validNewName) return;
 
-  const renamed = await client.renameAgent(validAgentId, validNewName, opSignal);
+  const renamed = await renameAgent(transport, validAgentId, validNewName, opSignal);
   if (opSignal.aborted) return;
 
   const resolvedName = renamed.agentName || validNewName;
@@ -1027,14 +1039,9 @@ export async function runArchiveSession(
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  const op = archive ? client.archiveAgent : client.unarchiveAgent;
-  if (typeof op !== "function") {
-    ctx.ui?.notify?.(`Cosmos client does not support ${archive ? "archiving" : "unarchiving"} sessions.`, "error");
-    return;
-  }
-
-  await op.call(client, validAgentId, opSignal);
+  const transport = await deps.getTransport(ctx, settings);
+  const op = archive ? archiveAgent : unarchiveAgent;
+  await op(transport, validAgentId, opSignal);
   if (opSignal.aborted) return;
   ctx.ui?.notify?.(`${archive ? "Archived" : "Unarchived"} Cosmos session ${cleanOneLine(validAgentId)}.`, "info");
 }
@@ -1053,14 +1060,9 @@ export async function runPinSession(
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  const op = pin ? client.pinSession : client.unpinSession;
-  if (typeof op !== "function") {
-    ctx.ui?.notify?.(`Cosmos client does not support ${pin ? "pinning" : "unpinning"} sessions.`, "error");
-    return;
-  }
-
-  await op.call(client, validAgentId, opSignal);
+  const transport = await deps.getTransport(ctx, settings);
+  const op = pin ? pinSession : unpinSession;
+  await op(transport, validAgentId, opSignal);
   if (opSignal.aborted) return;
   ctx.ui?.notify?.(`${pin ? "Pinned" : "Unpinned"} Cosmos session ${cleanOneLine(validAgentId)}.`, "info");
 }
@@ -1079,12 +1081,7 @@ export async function runDeleteSession(
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  const deleteAgent = client.deleteAgent;
-  if (typeof deleteAgent !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support deleting sessions.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
 
   const outcome = await runGuardedTuiOnlyMutation({
     action: "delete_session",
@@ -1096,7 +1093,7 @@ export async function runDeleteSession(
       let resolvedName = agent?.agentName;
       if (!resolvedName) {
         try {
-          const fetched = await client.getAgent(validAgentId, opSignal);
+          const fetched = await getAgent(transport, validAgentId, opSignal);
           resolvedName = fetched.agentName || undefined;
         } catch {
           resolvedName = undefined;
@@ -1111,7 +1108,7 @@ export async function runDeleteSession(
     }),
     execute: async () => {
       try {
-        await deleteAgent.call(client, validAgentId, opSignal);
+        await deleteAgent(transport, validAgentId, opSignal);
       } catch (err) {
         if (opSignal.aborted) {
           ctx.ui?.notify?.(
@@ -1155,11 +1152,7 @@ export async function runStandaloneLaunch(
     return;
   }
   const settings = deps.loadSettings(ctx);
-  const client = await deps.getClient(ctx, settings);
-  if (typeof client.createStandaloneAgent !== "function") {
-    ctx.ui?.notify?.("Cosmos client does not support creating standalone sessions.", "error");
-    return;
-  }
+  const transport = await deps.getTransport(ctx, settings);
   if (typeof ctx.ui?.input !== "function") {
     ctx.ui?.notify?.("Standalone session launch requires interactive input support.", "warning");
     return;
@@ -1179,36 +1172,34 @@ export async function runStandaloneLaunch(
   if (!agentName) return;
 
   let chosenModel: string | undefined;
-  if (typeof client.getModels === "function") {
-    let modelsRes: CosmosListModelsResult = { defaultModel: "", models: [] };
-    try {
-      modelsRes = await client.getModels(opSignal);
-    } catch {
-      modelsRes = { defaultModel: "", models: [] };
-    }
-    if (opSignal.aborted) return;
-    if (modelsRes.models.length > 0) {
-      const modelOptions: CosmosListItem<string>[] = [
-        {
-          label: "Default model",
-          description: modelsRes.defaultModel ? cleanOneLine(modelsRes.defaultModel) : "Use tenant default",
-          value: "",
-        },
-        ...modelsRes.models.map((m) => ({
-          label: cleanOneLine(m.displayName || m.id, m.id, MAX_LABEL_CHARS),
-          description: m.id,
-          searchText: `${m.id} ${m.displayName} ${m.shortName ?? ""}`,
-          value: m.id,
-        })),
-      ];
-      const pickedModel = await pickFromList(ctx, "Model for standalone session", modelOptions, {
-        noun: "models",
-        signal: opSignal,
-      });
-      if (pickedModel === undefined || opSignal.aborted) return;
-      if (pickedModel.length > 0) {
-        chosenModel = pickedModel;
-      }
+  let modelsRes: CosmosListModelsResult;
+  try {
+    modelsRes = await getModels(transport, opSignal);
+  } catch {
+    modelsRes = { defaultModel: "", models: [] };
+  }
+  if (opSignal.aborted) return;
+  if (modelsRes.models.length > 0) {
+    const modelOptions: CosmosListItem<string>[] = [
+      {
+        label: "Default model",
+        description: modelsRes.defaultModel ? cleanOneLine(modelsRes.defaultModel) : "Use tenant default",
+        value: "",
+      },
+      ...modelsRes.models.map((m) => ({
+        label: cleanOneLine(m.displayName || m.id, m.id, MAX_LABEL_CHARS),
+        description: m.id,
+        searchText: `${m.id} ${m.displayName} ${m.shortName ?? ""}`,
+        value: m.id,
+      })),
+    ];
+    const pickedModel = await pickFromList(ctx, "Model for standalone session", modelOptions, {
+      noun: "models",
+      signal: opSignal,
+    });
+    if (pickedModel === undefined || opSignal.aborted) return;
+    if (pickedModel.length > 0) {
+      chosenModel = pickedModel;
     }
   }
 
@@ -1232,7 +1223,7 @@ export async function runStandaloneLaunch(
 
   let created: CosmosAgent;
   try {
-    created = await client.createStandaloneAgent({
+    created = await createStandaloneAgent(transport, {
       agentName,
       ...(chosenModel ? { model: chosenModel } : {}),
       ...(initialMessage ? { initialMessage } : {}),
@@ -1306,7 +1297,7 @@ export async function runStandaloneLaunch(
   if (initialMessage && settings.defaultWaitForCompletion && !opSignal.aborted) {
     deps.startBackgroundPoll?.({
       ctx,
-      client,
+      transport,
       agentId: created.agentId,
       pollLabel: resolvedName,
       footerAdvisor: "Cloud",
@@ -1317,22 +1308,6 @@ export async function runStandaloneLaunch(
       model: resolvedModel,
     });
   }
-}
-
-export function resolveArtifactClient(
-  client: CosmosClientLike,
-): CosmosArtifactClientLike | undefined {
-  const { createArtifactUpload, finalizeHostedArtifact, deleteHostedArtifact } = client;
-  if (typeof createArtifactUpload !== "function" || typeof finalizeHostedArtifact !== "function") {
-    return undefined;
-  }
-  return {
-    createArtifactUpload: (params) => createArtifactUpload.call(client, params),
-    finalizeHostedArtifact: (params) => finalizeHostedArtifact.call(client, params),
-    ...(typeof deleteHostedArtifact === "function"
-      ? { deleteHostedArtifact: (id, signal) => deleteHostedArtifact.call(client, id, signal) }
-      : {}),
-  };
 }
 
 function hasCleanupFailedIds(err: unknown): boolean {
@@ -1423,15 +1398,10 @@ export async function runUploadFile(
       return;
     }
 
-    const client = await deps.getClient(ctx, settings);
+    const transport = await deps.getTransport(ctx, settings);
     if (opSignal.aborted) return;
     if (attached?.agentId && deps.runtime.getAttachment()?.agentId !== attached.agentId) {
       ctx.ui?.notify?.("Attached Cosmos session changed before upload; cancelled.", "warning");
-      return;
-    }
-    const artifactClient = resolveArtifactClient(client);
-    if (!artifactClient) {
-      ctx.ui?.notify?.("Cosmos client does not support hosted artifact uploads.", "error");
       return;
     }
 
@@ -1448,7 +1418,7 @@ export async function runUploadFile(
     let sendAttempted = false;
     try {
       const artifact = await uploadHostedBytes({
-        client: artifactClient,
+        transport,
         bytes: file.bytes,
         mediaType: file.mediaType,
         filename: file.filename,
@@ -1469,7 +1439,7 @@ export async function runUploadFile(
       }
 
       const cleanupAndWarn = async (phase: string): Promise<void> => {
-        const failedIds = await cleanupUploadedArtifacts(artifactClient, uploadedArtifactIds);
+        const failedIds = await cleanupUploadedArtifacts(transport, uploadedArtifactIds);
         if (failedIds.length > 0) {
           const reason = opSignal.aborted
             ? "Cosmos file upload cancelled"
@@ -1495,7 +1465,7 @@ export async function runUploadFile(
 
       let previousMessageIds = new Set<string>();
       if (settings.defaultWaitForCompletion) {
-        const baseline = await client.getMessages({
+        const baseline = await getMessages(transport, {
           agentId: attached.agentId,
           limit: settings.defaultListLimit,
           signal: opSignal,
@@ -1511,7 +1481,7 @@ export async function runUploadFile(
       ctx.ui?.notify?.(`Uploaded: ${markdownLink}`, "info");
 
       sendAttempted = true;
-      await client.sendMessage({
+      await sendMessage(transport, {
         agentId: attached.agentId,
         message: markdownLink,
         signal: opSignal,
@@ -1535,7 +1505,7 @@ export async function runUploadFile(
         backgroundPollStarted = true;
         deps.startBackgroundPoll({
           ctx,
-          client,
+          transport,
           agentId: attached.agentId,
           pollLabel: rawLabel,
           footerAdvisor,
@@ -1548,7 +1518,7 @@ export async function runUploadFile(
       }
     } catch (err) {
       if (!sendAttempted) {
-        const failedIds = await cleanupUploadedArtifacts(artifactClient, uploadedArtifactIds);
+        const failedIds = await cleanupUploadedArtifacts(transport, uploadedArtifactIds);
         const errFailed = hasCleanupFailedIds(err);
         const cleanupFailed = failedIds.length > 0 || errFailed;
         if (opSignal.aborted) {
@@ -1587,7 +1557,7 @@ export interface SessionFlowsDeps {
   pi: CosmosCommandApiLike;
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getClient: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosClientLike>;
+  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   approveMutation: (
     ctx: CosmosCommandContextLike,
     toolName: string,
@@ -1596,7 +1566,7 @@ export interface SessionFlowsDeps {
   ) => Promise<CosmosSettings | undefined>;
   runPoll: (opts: {
     ctx: CosmosCommandContextLike;
-    client: CosmosClientLike;
+    transport: CosmosTransport;
     agentId: string;
     pollLabel: string;
     footerAdvisor?: string;
@@ -1611,7 +1581,7 @@ export interface SessionFlowsDeps {
   acquireAttachedTurnLock: (signal: AbortSignal) => boolean;
   releaseAttachedTurnLock: (signal: AbortSignal) => void;
   loadAllExperts: (
-    client: CosmosClientLike,
+    transport: CosmosTransport,
     spaceId: string | undefined,
     signal: AbortSignal | undefined,
   ) => Promise<CosmosExpert[]>;
@@ -1623,7 +1593,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     pi,
     runtime,
     loadSettings,
-    getClient,
+    getTransport,
     approveMutation,
     runPoll,
     startBackgroundPoll,
@@ -1650,10 +1620,10 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     const message = await promptMessage(ctx, `Message for ${sessionLabel}`, opSignal);
     if (!message || opSignal.aborted) return;
 
-    const client = await getClient(ctx, initialSettings);
-    const agent = await client.getAgent(agentId, opSignal);
+    const transport = await getTransport(ctx, initialSettings);
+    const agent = await getAgent(transport, agentId, opSignal);
     const expert = agent.expertId && agent.expertId.trim().length > 0
-      ? await client.getExpert(agent.expertId, opSignal)
+      ? await getExpert(transport, agent.expertId, opSignal)
       : undefined;
     if (opSignal.aborted) return;
 
@@ -1663,7 +1633,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
 
     let previousMessageIds = new Set<string>();
     if (freshSettings.defaultWaitForCompletion) {
-      const baseline = await client.getMessages({
+      const baseline = await getMessages(transport, {
         agentId: agent.agentId,
         limit: freshSettings.defaultListLimit,
         signal: opSignal,
@@ -1673,7 +1643,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     if (opSignal.aborted) return;
 
     try {
-      await client.sendMessage({ agentId: agent.agentId, message, signal: opSignal });
+      await sendMessage(transport, { agentId: agent.agentId, message, signal: opSignal });
     } catch (err) {
       ctx.ui?.notify?.(
         `Cosmos send-message did not return a confirmed response (check session before retrying): ${sanitizeCosmosErrorMessage(err)}`,
@@ -1690,7 +1660,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     const followUpAdvisor = expert?.config?.name || expert?.slug || syncBase?.expertName || agent.expertId || "Cloud";
     await runPoll({
       ctx,
-      client,
+      transport,
       agentId: agent.agentId,
       pollLabel: agent.agentName || agent.agentId,
       footerAdvisor: followUpAdvisor,
@@ -1710,14 +1680,14 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
   ): Promise<void> => {
     const agentId = validateRequiredId(rawAgentId, "agentId");
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    const agent = await client.getAgent(agentId, opSignal);
+    const transport = await getTransport(ctx, settings);
+    const agent = await getAgent(transport, agentId, opSignal);
     if (opSignal.aborted) return;
 
     const expertPromise = agent.expertId && agent.expertId.trim().length > 0
-      ? client.getExpert(agent.expertId, opSignal).catch(() => undefined)
+      ? getExpert(transport, agent.expertId, opSignal).catch(() => undefined)
       : Promise.resolve(undefined);
-    const messagesPromise = client.getMessages({
+    const messagesPromise = getMessages(transport, {
       agentId: agent.agentId,
       limit: settings.defaultListLimit,
       signal: opSignal,
@@ -1824,22 +1794,16 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
       return;
     }
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    if (typeof client.updateSessionConfig !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support changing session models.", "error");
-      return;
-    }
-    const agent = await client.getAgent(agentId, opSignal);
+    const transport = await getTransport(ctx, settings);
+    const agent = await getAgent(transport, agentId, opSignal);
     if (opSignal.aborted) return;
 
     let modelsRes: CosmosListModelsResult = { defaultModel: "", models: [] };
-    if (typeof client.getModels === "function") {
-      try {
-        modelsRes = await client.getModels(opSignal);
-      } catch (err) {
-        if (opSignal.aborted) return;
-        if (!explicitModelId) throw err;
-      }
+    try {
+      modelsRes = await getModels(transport, opSignal);
+    } catch (err) {
+      if (opSignal.aborted) return;
+      if (!explicitModelId) throw err;
     }
     if (opSignal.aborted) return;
 
@@ -1870,7 +1834,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     }
 
     const validModelId = validateRequiredId(chosenModelId, "modelId");
-    await client.updateSessionConfig({
+    await updateSessionConfig(transport, {
       agentId: agent.agentId,
       model: validModelId,
       signal: opSignal,
@@ -1903,13 +1867,13 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
   ): Promise<void> => {
     if (!attached.agentId) return;
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    const agent = await client.getAgent(attached.agentId, opSignal);
+    const transport = await getTransport(ctx, settings);
+    const agent = await getAgent(transport, attached.agentId, opSignal);
     if (opSignal.aborted) return;
 
     let expertName = attached.expertName;
     if (!expertName && agent.expertId && agent.expertId.trim().length > 0) {
-      const expertRes = await client.getExpert(agent.expertId, opSignal).catch(() => undefined);
+      const expertRes = await getExpert(transport, agent.expertId, opSignal).catch(() => undefined);
       if (opSignal.aborted) return;
       expertName = expertRes?.config?.name || expertRes?.slug || undefined;
     }
@@ -1966,8 +1930,8 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     opSignal: AbortSignal,
   ): Promise<void> => {
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    const res = await client.getMessages({
+    const transport = await getTransport(ctx, settings);
+    const res = await getMessages(transport, {
       agentId,
       limit: Math.min(MAX_DETAIL_TRANSCRIPT_MESSAGES, settings.defaultListLimit),
       signal: opSignal,
@@ -1984,7 +1948,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     pi,
     runtime,
     loadSettings,
-    getClient,
+    getTransport,
     setFooter,
     attachSession,
     viewTranscript,
@@ -2012,12 +1976,8 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     }
     const validAgentId = validateRequiredId(rawAgentId, "agentId");
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    if (typeof client.updateSessionTag !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support updating session tags.", "error");
-      return;
-    }
-    const currentAgent = await client.getAgent(validAgentId, opSignal).catch(() => undefined);
+    const transport = await getTransport(ctx, settings);
+    const currentAgent = await getAgent(transport, validAgentId, opSignal).catch(() => undefined);
     if (opSignal.aborted) return;
     const existingTags = currentAgent?.tags ?? [];
     const tagHint = existingTags.length > 0
@@ -2081,7 +2041,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
           fields,
         );
       },
-      execute: async () => client.updateSessionTag?.({
+      execute: async () => updateSessionTag(transport, {
         agentId: validAgentId,
         key,
         ...(isDelete ? { delete: true } : { value, delete: false }),
@@ -2133,11 +2093,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     const validMcpConfigId = validateRequiredId(rawMcpConfigId.trim(), "mcpConfigId");
 
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    if (typeof client.requestSessionMcpServer !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support requesting session MCP servers.", "error");
-      return;
-    }
+    const transport = await getTransport(ctx, settings);
 
     const outcome = await runGuardedTuiOnlyMutation({
       action: "request_session_mcp_server",
@@ -2149,7 +2105,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
         { label: "Session ID", value: validAgentId, exact: true },
         { label: "MCP Config ID", value: validMcpConfigId, exact: true },
       ]),
-      execute: async () => client.requestSessionMcpServer?.({
+      execute: async () => requestSessionMcpServer(transport, {
         agentId: validAgentId,
         mcpConfigId: validMcpConfigId,
         signal: opSignal,
@@ -2161,7 +2117,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     }
     const res = outcome.value;
     ctx.ui?.notify?.(
-      `Requested MCP server ${cleanOneLine(validMcpConfigId)} for session ${cleanOneLine(validAgentId)} (status=${cleanOneLine(res?.status, "unknown")}).`,
+      `Requested MCP server ${cleanOneLine(validMcpConfigId)} for session ${cleanOneLine(validAgentId)} (status=${cleanOneLine(res.status, "unknown")}).`,
       "info",
     );
   };
@@ -2177,11 +2133,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
       return;
     }
     const settings = loadSettings(ctx);
-    const client = await getClient(ctx, settings);
-    if (typeof client.refreshGitCredentials !== "function") {
-      ctx.ui?.notify?.("Cosmos client does not support refreshing git credentials.", "error");
-      return;
-    }
+    const transport = await getTransport(ctx, settings);
 
     let agentId: string | undefined = args?.trim() ? validateRequiredId(args.trim(), "agentId") : undefined;
     let daemonVmId: string | undefined;
@@ -2271,7 +2223,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
         ];
         return buildActionApprovalPrompt("Refresh Cosmos Git Credentials", fields);
       },
-      execute: async () => client.refreshGitCredentials?.({
+      execute: async () => refreshGitCredentials(transport, {
         ...(agentId ? { agentId } : { daemonVmId }),
         ...(owner ? { owner } : {}),
         skipCache,
@@ -2335,12 +2287,12 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     }
     if (action === "subagent") {
       const settings = loadSettings(ctx);
-      const client = await getClient(ctx, settings);
+      const transport = await getTransport(ctx, settings);
       const fullAgent = typeof agentOrId !== "string" && "status" in agentOrId
         ? agentOrId
-        : await client.getAgent(agentId, opSignal);
+        : await getAgent(transport, agentId, opSignal);
       if (opSignal.aborted) return;
-      await runOpenAsSubagent(fullAgent, { deps: flowDeps, ctx, opSignal, client, settings });
+      await runOpenAsSubagent(fullAgent, { deps: flowDeps, ctx, opSignal, transport, settings });
       return;
     }
     if (action === "model") {
@@ -2386,16 +2338,16 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
   ): Promise<void> => {
     const settings = loadSettings(ctx);
     const spaceId = resolveUiSpaceId(settings, runtime);
-    const client = await getClient(ctx, settings);
+    const transport = await getTransport(ctx, settings);
     const includeArchived = opts.includeArchived === true;
     let expertId = opts.expertId;
     let searchFilter = filter?.trim() || undefined;
-    const pinnedIds = await loadPinnedSessionIds(client, opSignal);
+    const pinnedIds = await loadPinnedSessionIds(transport, opSignal);
     if (opSignal.aborted) return;
 
     if (!expertId && searchFilter) {
       try {
-        const experts = await loadAllExperts(client, spaceId, opSignal);
+        const experts = await loadAllExperts(transport, spaceId, opSignal);
         if (opSignal.aborted) return;
         const matched = experts.find((expert) => expert.slug === searchFilter || expert.expertId === searchFilter);
         if (matched) {
@@ -2412,7 +2364,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
       cursor: string | undefined,
       signal: AbortSignal,
     ): Promise<{ items: CosmosListItem<CosmosAgent>[]; next?: string }> => {
-      const res = await client.listAgents({
+      const res = await listAgents(transport, {
         spaceId,
         expertId,
         includeArchived,
@@ -2424,7 +2376,7 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
       let counts: Record<string, number> = {};
       if (res.agents.length > 0) {
         try {
-          counts = await client.batchGetMessageCounts(res.agents.map((agent) => agent.agentId), signal);
+          counts = await batchGetMessageCounts(transport, res.agents.map((agent) => agent.agentId), signal);
         } catch {
           counts = {};
         }
@@ -2529,8 +2481,8 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
     }
     const settings = loadSettings(ctx);
     const spaceId = resolveUiSpaceId(settings, runtime);
-    const client = await getClient(ctx, settings);
-    const experts = await loadAllExperts(client, spaceId, opSignal);
+    const transport = await getTransport(ctx, settings);
+    const experts = await loadAllExperts(transport, spaceId, opSignal);
     if (opSignal.aborted) return;
     const pickedExpert = await pickFromList(
       ctx,

@@ -4,11 +4,59 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { CosmosClient } from "../../cosmos/client.ts";
+import { createCosmosTransport } from "../../cosmos/client.ts";
 import { CosmosApiError, REDACTED_VALUE } from "../../cosmos/client-core.ts";
 import {
-  listPrivateNetworks,
+  cancelEnvironmentOperation,
+  closeTunnel,
+  createBaseImage,
+  createPool,
+  deleteBaseImage,
+  deletePool,
+  duplicateBaseImage,
+  getActiveEnvironmentOperation,
+  getBaseImageVersion,
+  getEnvironment,
+  getEnvironmentOperation,
+  listBaseImageBuilds,
+  listBaseImageVersions,
+  listPoolDaemons,
+  listTunnels,
+  openTunnel,
+  rebuildBaseImage,
+  refreshBaseImage,
+  restoreBaseImage,
+  startCreateBaseImage,
+  startRebuildBaseImage,
+  startReconcileBaseImageRepositories,
+  startRefreshBaseImage,
+  startUpdateEnvironmentSnapshot,
+  updateBaseImage,
+  updateEnvironmentSnapshot,
+  updatePool,
+} from "../../cosmos/client/env.ts";
+import {
+  approvePrivateNetworkCa,
+  archivePrivateNetwork,
   createPrivateNetwork,
+  createPrivateNetworkFederationRule,
+  createPrivateNetworkInstallToken,
+  deletePrivateNetworkFederationRule,
+  getPrivateNetwork,
+  getPrivateNetworkPolicy,
+  grantPrivateNetworkRoute,
+  listPrivateNetworkActivity,
+  listPrivateNetworkInstallTokens,
+  listPrivateNetworkReplicas,
+  listPrivateNetworkRoutes,
+  listPrivateNetworks,
+  registerPrivateNetworkCa,
+  revokePrivateNetworkCa,
+  revokePrivateNetworkInstallToken,
+  revokePrivateNetworkServerCert,
+  setPrivateNetworkDefaultGrants,
+  setPrivateNetworkSourceCidrs,
+  updatePrivateNetwork,
   validateCertificatePem,
   validateJwksJson,
 } from "../../cosmos/client/networks.ts";
@@ -21,7 +69,7 @@ import {
   buildActionApprovalPrompt,
 } from "../../cosmos/format.ts";
 import { checkCosmosToolCall } from "../../cosmos/guards.ts";
-import { pollEnvironmentOperation } from "../../cosmos/poller.ts";
+import { pollAgentUntilSettled, pollEnvironmentOperation } from "../../cosmos/poller.ts";
 import { loadCosmosSettings, PLUGIN_NAME } from "../../cosmos/settings.ts";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
 import { MAX_RESOURCE_ID_CHARS } from "../../cosmos/tools-shared.ts";
@@ -41,6 +89,9 @@ import {
 import {
   SYNTHETIC_CREDS,
   SYNTHETIC_IDS,
+  SYNTHETIC_TENANT,
+  SYNTHETIC_TOKEN,
+  makeFakeTransport,
   makeJsonResponse,
   makeMockPi,
   makeRpcCtx,
@@ -109,7 +160,7 @@ const ALL_NETWORK_ROUTES = [
   "/cloud-networks/install-tokens/create",
 ];
 
-function makeClientWithFetch(handler) {
+function makeTransportWithFetch(handler) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     const parsedUrl = new URL(String(url));
@@ -124,13 +175,13 @@ function makeClientWithFetch(handler) {
     calls.push(call);
     return handler(call, calls.length);
   };
-  const client = new CosmosClient({
+  const transport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
     fetchImpl,
     retryBaseDelayMs: 0,
     requestTimeoutMs: 5_000,
   });
-  return { client, calls };
+  return { transport, calls };
 }
 
 function makeWireBaseImage(overrides = {}) {
@@ -218,7 +269,7 @@ function makeWireNetwork(overrides = {}) {
   };
 }
 
-function makeFlowDeps(client, runtimeOverrides = {}) {
+function makeFlowDeps(transport, runtimeOverrides = {}) {
   const controller = new AbortController();
   let ownerCtx = runtimeOverrides.ownerCtx ?? makeTuiCtx();
   let epoch = runtimeOverrides.epoch ?? 1;
@@ -235,20 +286,20 @@ function makeFlowDeps(client, runtimeOverrides = {}) {
         getSessionEpoch: () => epoch,
       },
       loadSettings: () => settings,
-      getClient: async () => client,
+      getTransport: async () => transport,
     },
     setOwner: (next) => { ownerCtx = next; },
     bumpEpoch: () => { epoch += 1; return epoch; },
   };
 }
 
-function makeRegisterMock(client, settingsOverrides = {}) {
+function makeRegisterMock(transport, settingsOverrides = {}) {
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (msg, opts) => { sendCalls.push({ msg, opts }); };
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings(settingsOverrides) }),
-    clientFactory: async () => client,
+    transportFactory: async () => transport,
   });
   return { ...mock, sendCalls };
 }
@@ -298,7 +349,7 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   let duplicateAsImage = false;
   let updateBare = false;
 
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     hitRoutes.add(call.pathname);
     switch (call.pathname) {
       case "/cloud-environments/environments/get":
@@ -368,12 +419,12 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   });
 
   // 1. getEnvironment strips env values
-  const gotEnv = await client.getEnvironment({ baseImageId: "img-synth-01" });
+  const gotEnv = await getEnvironment(transport, { baseImageId: "img-synth-01" });
   assert.deepEqual(gotEnv.baseImage?.envVarNames, ["KEEP_KEY", "DROP_KEY"]);
   assertNoCanary(gotEnv, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
 
   // 2. create vs create/start
-  const created = await client.createBaseImage({
+  const created = await createBaseImage(transport, {
     displayName: "New Image",
     visibility: "tenant",
     envVarUpserts: [{ name: "API_FLAG", value: ENV_UPSERT_CANARY }],
@@ -381,7 +432,7 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assert.deepEqual(created.envVarNames, ["KEEP_KEY", "DROP_KEY"]);
   assertNoCanary(created, ENV_KEEP_CANARY, ENV_SECRET_CANARY, ENV_UPSERT_CANARY);
 
-  const startedCreate = await client.startCreateBaseImage({
+  const startedCreate = await startCreateBaseImage(transport, {
     displayName: "New Async Image",
     idempotencyKey: "idem-create-01",
     registryCredentialName: "reg-cred-01",
@@ -392,7 +443,7 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assertNoCanary(startedCreate, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
 
   // 3. updateBaseImage wrapped & bare, non-env edit omits environment_variables completely
-  const updWrap = await client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, displayName: "Updated Wrap" });
+  const updWrap = await updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, displayName: "Updated Wrap" });
   assert.equal(updWrap.displayName, "Updated Wrap");
   assert.deepEqual(updWrap.envVarNames, ["KEEP_KEY", "DROP_KEY"]);
   assertNoCanary(updWrap, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
@@ -400,33 +451,33 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assert.equal("environment_variables" in nonEnvUpdCall.body, false);
 
   updateBare = true;
-  const updBare = await client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, displayName: "Updated Bare" });
+  const updBare = await updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, displayName: "Updated Bare" });
   assert.equal(updBare.displayName, "Updated Bare");
   assert.deepEqual(updBare.envVarNames, ["KEEP_KEY", "DROP_KEY"]);
   assertNoCanary(updBare, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
 
   // 4. duplicate ({ environment } & { image } fallback), restore, delete
-  const dupEnv = await client.duplicateBaseImage({ sourceImageId: "img-synth-01", newDisplayName: "Dup 1", visibility: "user" });
+  const dupEnv = await duplicateBaseImage(transport, { sourceImageId: "img-synth-01", newDisplayName: "Dup 1", visibility: "user" });
   assert.equal(dupEnv.imageId, "img-dup-01");
   assertNoCanary(dupEnv, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
   duplicateAsImage = true;
-  const dupImg = await client.duplicateBaseImage({ sourceImageId: "img-synth-01", newDisplayName: "Dup 2" });
+  const dupImg = await duplicateBaseImage(transport, { sourceImageId: "img-synth-01", newDisplayName: "Dup 2" });
   assert.equal(dupImg.imageId, "img-dup-02");
   assertNoCanary(dupImg, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
 
-  const restored = await client.restoreBaseImage("img-synth-01");
+  const restored = await restoreBaseImage(transport, "img-synth-01");
   assert.equal(restored.imageId, "img-synth-01");
   assertNoCanary(restored, ENV_KEEP_CANARY, ENV_SECRET_CANARY);
-  await client.deleteBaseImage("img-synth-01");
+  await deleteBaseImage(transport, "img-synth-01");
 
   // 5. rebuild vs rebuild/start
-  const rebuilt = await client.rebuildBaseImage({ imageId: "img-synth-01", useDefaultScripts: true, provisionScript: "echo p" });
+  const rebuilt = await rebuildBaseImage(transport, { imageId: "img-synth-01", useDefaultScripts: true, provisionScript: "echo p" });
   assert.equal(rebuilt.modalImageId, "im-rebuild-01");
   const rebuildCall = calls.find((c) => c.pathname === "/cloud-environments/base-images/rebuild");
   assert.equal(rebuildCall.body.image_id, "img-synth-01");
   assert.equal("environment_id" in rebuildCall.body, false);
 
-  const rebuiltStart = await client.startRebuildBaseImage({
+  const rebuiltStart = await startRebuildBaseImage(transport, {
     environmentId: "img-synth-01",
     idempotencyKey: "idem-rebuild-01",
     registryCredentialName: "reg-cred-02",
@@ -438,17 +489,17 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assert.equal(rebuildStartCall.body.registry_credential_name, "reg-cred-02");
 
   // 6. refresh vs refresh/start
-  await client.refreshBaseImage("img-synth-01");
+  await refreshBaseImage(transport, "img-synth-01");
   const refreshCall = calls.find((c) => c.pathname === "/cloud-environments/base-images/refresh");
   assert.equal(refreshCall.body.image_id, "img-synth-01");
-  const refreshStart = await client.startRefreshBaseImage({ environmentId: "img-synth-01", idempotencyKey: "idem-refresh-01" });
+  const refreshStart = await startRefreshBaseImage(transport, { environmentId: "img-synth-01", idempotencyKey: "idem-refresh-01" });
   assert.equal(refreshStart.operation.operationId, "op-refresh");
   const refreshStartCall = calls.find((c) => c.pathname === "/cloud-environments/base-images/refresh/start");
   assert.equal(refreshStartCall.body.environment_id, "img-synth-01");
   assert.equal(refreshStartCall.body.idempotency_key, "idem-refresh-01");
 
   // 7. update-snapshot (with idempotency_key on sync!) vs update-snapshot/start
-  const snapSync = await client.updateEnvironmentSnapshot({
+  const snapSync = await updateEnvironmentSnapshot(transport, {
     environmentId: "img-synth-01",
     script: "echo snap",
     expectedCurrentVersion: "3",
@@ -459,7 +510,7 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assert.equal(snapSyncCall.body.image_id, "img-synth-01");
   assert.equal(snapSyncCall.body.idempotency_key, "idem-snap-sync");
 
-  const snapStart = await client.startUpdateEnvironmentSnapshot({
+  const snapStart = await startUpdateEnvironmentSnapshot(transport, {
     environmentId: "img-synth-01",
     script: "echo snap",
     expectedCurrentVersion: "3",
@@ -471,7 +522,7 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assert.equal(snapStartCall.body.idempotency_key, "idem-snap-start");
 
   // 8. repositories/reconcile/start (non-env edit omits environment_variables)
-  const reconcileStart = await client.startReconcileBaseImageRepositories({
+  const reconcileStart = await startReconcileBaseImageRepositories(transport, {
     environmentId: "img-synth-01",
     idempotencyKey: "idem-reconcile-01",
     expectedCurrentVersion: "3",
@@ -483,16 +534,16 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
   assert.equal("environment_variables" in reconcileCall.body.update, false);
 
   // 9. builds/list, versions/list, versions/get
-  const builds = await client.listBaseImageBuilds({ imageId: "img-synth-01", includeUpdateScripts: true });
+  const builds = await listBaseImageBuilds(transport, { imageId: "img-synth-01", includeUpdateScripts: true });
   assert.equal(builds.builds[0].updateScript, "echo hi");
   const buildsCall = calls.find((c) => c.pathname === "/cloud-environments/base-images/builds/list");
   assert.equal(buildsCall.body.include_update_scripts, true);
 
-  const versions = await client.listBaseImageVersions({ imageId: "img-synth-01", limit: 10 });
+  const versions = await listBaseImageVersions(transport, { imageId: "img-synth-01", limit: 10 });
   assert.deepEqual(versions.versions[0].config?.envVarNames, ["KEEP_KEY"]);
   assertNoCanary(versions, ENV_KEEP_CANARY);
 
-  const version = await client.getBaseImageVersion({ imageId: "img-synth-01", resourceVersion: 7 });
+  const version = await getBaseImageVersion(transport, { imageId: "img-synth-01", resourceVersion: 7 });
   assert.deepEqual(version.config?.envVarNames, ["DROP_KEY"]);
   assertNoCanary(version, ENV_SECRET_CANARY);
 
@@ -503,7 +554,7 @@ test("cosmos/client/env: all 16 base-images routes, sync vs /start payloads, wra
 
 test("cosmos/client/env: raw RMW preserves untouched pairs, applies deletes/upserts, returns 400 on absent delete and 502 on malformed env, and suppresses 500 bodies", async () => {
   let getMode = "ok";
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       if (getMode === "missing") {
         return makeJsonResponse({ summary: { id: "img-synth-01", kind: 1 }, details: { base_image: { image_id: "img-synth-01", resource_version: 7 } } });
@@ -538,7 +589,7 @@ test("cosmos/client/env: raw RMW preserves untouched pairs, applies deletes/upse
   });
 
   // updateBaseImage raw RMW with delete + upsert
-  await client.updateBaseImage({
+  await updateBaseImage(transport, {
     imageId: "img-synth-01",
     expectedResourceVersion: 7,
     envVarDeletes: ["DROP_KEY"],
@@ -551,7 +602,7 @@ test("cosmos/client/env: raw RMW preserves untouched pairs, applies deletes/upse
   ]);
 
   // startReconcileBaseImageRepositories raw RMW with delete pins resource_version from raw GET
-  await client.startReconcileBaseImageRepositories({
+  await startReconcileBaseImageRepositories(transport, {
     environmentId: "img-synth-01",
     envVarDeletes: ["DROP_KEY"],
   });
@@ -567,11 +618,11 @@ test("cosmos/client/env: raw RMW preserves untouched pairs, applies deletes/upse
     const expectedStatus = mode === "malformed" ? 502 : 400;
     const mutBefore = calls.filter((c) => c.pathname !== "/cloud-environments/environments/get").length;
     await assert.rejects(
-      () => client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DROP_KEY"] }),
+      () => updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DROP_KEY"] }),
       (err) => err instanceof CosmosApiError && err.status === expectedStatus,
     );
     await assert.rejects(
-      () => client.startReconcileBaseImageRepositories({ environmentId: "img-synth-01", envVarDeletes: ["DROP_KEY"] }),
+      () => startReconcileBaseImageRepositories(transport, { environmentId: "img-synth-01", envVarDeletes: ["DROP_KEY"] }),
       (err) => err instanceof CosmosApiError && err.status === expectedStatus,
     );
     assert.equal(calls.filter((c) => c.pathname !== "/cloud-environments/environments/get").length, mutBefore);
@@ -580,7 +631,7 @@ test("cosmos/client/env: raw RMW preserves untouched pairs, applies deletes/upse
   // 500 error body suppressed (no canary leakage)
   getMode = "500";
   await assert.rejects(
-    () => client.getEnvironment({ baseImageId: "img-synth-01" }),
+    () => getEnvironment(transport, { baseImageId: "img-synth-01" }),
     (err) => {
       assert.ok(err instanceof CosmosApiError);
       assert.equal(err.status, 500);
@@ -595,7 +646,7 @@ test("cosmos/client/env: raw RMW preserves untouched pairs, applies deletes/upse
 test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/bare update, and isolation normalization", async () => {
   let barePool = false;
   let isolationValue = 1;
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/pools/create") {
       return makeJsonResponse({ pool: makeWirePool({ workspace_isolation_policy: "POOL_WORKSPACE_ISOLATION_SHARED" }) });
     }
@@ -616,7 +667,7 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
 
   // Connector XOR validation
   await assert.rejects(
-    () => client.createPool({
+    () => createPool(transport, {
       displayName: "Bad Pool",
       connectorUserId: SYNTHETIC_IDS.user,
       connectorServiceAccount: "svc-acct",
@@ -624,7 +675,7 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
     (err) => err instanceof CosmosApiError && err.status === 400,
   );
   await assert.rejects(
-    () => client.updatePool({
+    () => updatePool(transport, {
       poolId: SYNTHETIC_IDS.pool,
       expectedResourceVersion: 1,
       connectorUserId: SYNTHETIC_IDS.user,
@@ -633,7 +684,7 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
     (err) => err instanceof CosmosApiError && err.status === 400,
   );
 
-  const created = await client.createPool({
+  const created = await createPool(transport, {
     displayName: "Synth Pool",
     connectorUserId: SYNTHETIC_IDS.user,
     workspaceIsolationPolicy: "shared",
@@ -641,7 +692,7 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
   assert.equal(created.workspaceIsolation, "shared");
   assert.equal(created.daemonConnectorUserId, SYNTHETIC_IDS.user);
 
-  const updWrap = await client.updatePool({
+  const updWrap = await updatePool(transport, {
     poolId: SYNTHETIC_IDS.pool,
     expectedResourceVersion: 4,
     connectorServiceAccount: "svc-01",
@@ -651,7 +702,7 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
 
   barePool = true;
   isolationValue = 2;
-  const updBare = await client.updatePool({
+  const updBare = await updatePool(transport, {
     poolId: SYNTHETIC_IDS.pool,
     expectedResourceVersion: 5,
     displayName: "Bare Updated",
@@ -659,10 +710,10 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
   assert.equal(updBare.id, SYNTHETIC_IDS.pool);
   assert.equal(updBare.workspaceIsolation, "shared");
 
-  const daemons = await client.listPoolDaemons(SYNTHETIC_IDS.pool);
+  const daemons = await listPoolDaemons(transport, SYNTHETIC_IDS.pool);
   assert.equal(daemons.daemons[0].vmId, SYNTHETIC_IDS.daemon);
 
-  await client.deletePool(SYNTHETIC_IDS.pool);
+  await deletePool(transport, SYNTHETIC_IDS.pool);
   assert.deepEqual(
     calls.map((c) => c.pathname),
     [
@@ -680,7 +731,7 @@ test("cosmos/client/env: all 4 pool routes, connector XOR validation, wrapped/ba
 test("cosmos/client/env: operations routes normalize numeric/string states & phases and validate succeeded results", async () => {
   let opPayload = makeWireOperation();
   let activeNull = false;
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/operations/get") {
       return makeJsonResponse({ operation: opPayload });
     }
@@ -710,12 +761,12 @@ test("cosmos/client/env: operations routes normalize numeric/string states & pha
       phase: 1,
       ...(expectedState === "succeeded" ? { result: { modal_image_id: "im-1", version: "2", resource_version: "9" } } : {}),
     });
-    const op = await client.getEnvironmentOperation("op-synth-01");
+    const op = await getEnvironmentOperation(transport, "op-synth-01");
     assert.equal(op.state, expectedState);
   }
   for (const [rawPhase, expectedPhase] of phasePairs) {
     opPayload = makeWireOperation({ state: 2, phase: rawPhase });
-    const op = await client.getEnvironmentOperation("op-synth-01");
+    const op = await getEnvironmentOperation(transport, "op-synth-01");
     assert.equal(op.phase, expectedPhase);
   }
 
@@ -723,19 +774,19 @@ test("cosmos/client/env: operations routes normalize numeric/string states & pha
   for (const badResult of [undefined, { modal_image_id: "", version: "2", resource_version: 9 }, { modal_image_id: "im-1", version: "2" }]) {
     opPayload = makeWireOperation({ state: 4, result: badResult });
     await assert.rejects(
-      () => client.getEnvironmentOperation("op-synth-01"),
+      () => getEnvironmentOperation(transport, "op-synth-01"),
       (err) => err instanceof CosmosApiError && err.status === 502,
     );
   }
 
   // active/get present & absent
   opPayload = makeWireOperation({ state: 2, phase: 2 });
-  assert.equal((await client.getActiveEnvironmentOperation("img-synth-01"))?.operationId, "op-synth-01");
+  assert.equal((await getActiveEnvironmentOperation(transport, "img-synth-01"))?.operationId, "op-synth-01");
   activeNull = true;
-  assert.equal(await client.getActiveEnvironmentOperation("img-synth-01"), undefined);
+  assert.equal(await getActiveEnvironmentOperation(transport, "img-synth-01"), undefined);
 
   // cancel
-  const canceled = await client.cancelEnvironmentOperation("op-synth-01");
+  const canceled = await cancelEnvironmentOperation(transport, "op-synth-01");
   assert.equal(canceled.state, "cancel_requested");
   assert.equal(canceled.phase, "promoting");
 });
@@ -754,8 +805,23 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   const seq = ["pending", "running", "succeeded"];
   let idx = 0;
   const seen = [];
+  const toWireOp = (state) => {
+    const op = makeOp(state);
+    return {
+      operation: {
+        operation_id: op.operationId,
+        environment_id: "img-synth-01",
+        operation_type: 2,
+        state: op.state === "pending" ? 1 : op.state === "running" ? 2 : op.state === "succeeded" ? 4 : op.state === "failed" ? 5 : op.state === "canceled" ? 6 : 99,
+        phase: 3,
+        ...(op.result ? { result: { modal_image_id: op.result.modalImageId, version: op.result.version, resource_version: op.result.resourceVersion } } : {}),
+      },
+    };
+  };
   const ok = await pollEnvironmentOperation({
-    client: { getEnvironmentOperation: async () => makeOp(seq[Math.min(idx++, seq.length - 1)]) },
+    transport: makeFakeTransport({
+      "/cloud-environments/operations/get": () => toWireOp(seq[Math.min(idx++, seq.length - 1)]),
+    }).transport,
     operationId: "op-poll-01",
     pollIntervalMs: 1,
     timeoutMs: 500,
@@ -766,18 +832,30 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
 
   // failed & canceled
   assert.equal(
-    (await pollEnvironmentOperation({ client: { getEnvironmentOperation: async () => makeOp("failed") }, operationId: "op-f", pollIntervalMs: 1, timeoutMs: 200 })).outcome,
+    (await pollEnvironmentOperation({
+      transport: makeFakeTransport({ "/cloud-environments/operations/get": () => toWireOp("failed") }).transport,
+      operationId: "op-f",
+      pollIntervalMs: 1,
+      timeoutMs: 200,
+    })).outcome,
     "failed",
   );
   assert.equal(
-    (await pollEnvironmentOperation({ client: { getEnvironmentOperation: async () => makeOp("canceled") }, operationId: "op-c", pollIntervalMs: 1, timeoutMs: 200 })).outcome,
+    (await pollEnvironmentOperation({
+      transport: makeFakeTransport({ "/cloud-environments/operations/get": () => toWireOp("canceled") }).transport,
+      operationId: "op-c",
+      pollIntervalMs: 1,
+      timeoutMs: 200,
+    })).outcome,
     "canceled",
   );
 
   // unknownStateLimit
   let unknownCalls = 0;
   const unk = await pollEnvironmentOperation({
-    client: { getEnvironmentOperation: async () => { unknownCalls++; return makeOp("unknown"); } },
+    transport: makeFakeTransport({
+      "/cloud-environments/operations/get": () => { unknownCalls++; return toWireOp("unknown"); },
+    }).transport,
     operationId: "op-u",
     pollIntervalMs: 1,
     timeoutMs: 500,
@@ -790,12 +868,12 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
   // Caller AbortSignal
   const ac = new AbortController();
   const ab = await pollEnvironmentOperation({
-    client: {
-      getEnvironmentOperation: async () => {
+    transport: makeFakeTransport({
+      "/cloud-environments/operations/get": () => {
         ac.abort();
-        return makeOp("running");
+        return toWireOp("running");
       },
-    },
+    }).transport,
     operationId: "op-a",
     pollIntervalMs: 10,
     timeoutMs: 500,
@@ -805,7 +883,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
 
   // Timeout
   const to = await pollEnvironmentOperation({
-    client: { getEnvironmentOperation: async () => makeOp("running") },
+    transport: makeFakeTransport({ "/cloud-environments/operations/get": () => toWireOp("running") }).transport,
     operationId: "op-t",
     pollIntervalMs: 20,
     timeoutMs: 35,
@@ -816,7 +894,7 @@ test("cosmos/poller: pollEnvironmentOperation handles transitions, failed, cance
 // --- 4. All 3 /cloud-tunnels/tunnels/* routes + loopback/port validation + tool gating ---
 
 test("cosmos/client/env: tunnel routes enforce loopback-only localHost and valid ports", async () => {
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-tunnels/tunnels/open") {
       return makeJsonResponse({ tunnel: makeWireTunnel({ local_host: call.body.local_host ?? "localhost", local_port: call.body.local_port }) });
     }
@@ -831,14 +909,14 @@ test("cosmos/client/env: tunnel routes enforce loopback-only localHost and valid
 
   // Accepted loopback hosts
   for (const host of ["localhost", "::1", "[::1]", "127.0.0.1", "127.42.1.9"]) {
-    const opened = await client.openTunnel({ agentId: SYNTHETIC_IDS.agent, localHost: host, localPort: 3000 });
+    const opened = await openTunnel(transport, { agentId: SYNTHETIC_IDS.agent, localHost: host, localPort: 3000 });
     assert.equal(opened.tunnelId, "tun-synth-01");
   }
 
   // Rejected hosts
   for (const badHost of ["0.0.0.0", "::", "169.254.169.254", "10.0.0.1", "example.com", "127.0.0.1.evil.com", "0177.0.0.1", "::ffff:127.0.0.1"]) {
     await assert.rejects(
-      () => client.openTunnel({ agentId: SYNTHETIC_IDS.agent, localHost: badHost, localPort: 3000 }),
+      () => openTunnel(transport, { agentId: SYNTHETIC_IDS.agent, localHost: badHost, localPort: 3000 }),
       (err) => err instanceof CosmosApiError && err.status === 400,
       `Expected localHost rejection for ${badHost}`,
     );
@@ -847,21 +925,21 @@ test("cosmos/client/env: tunnel routes enforce loopback-only localHost and valid
   // Rejected ports
   for (const badPort of [0, 65536, 1.5, -1]) {
     await assert.rejects(
-      () => client.openTunnel({ agentId: SYNTHETIC_IDS.agent, localHost: "127.0.0.1", localPort: badPort }),
+      () => openTunnel(transport, { agentId: SYNTHETIC_IDS.agent, localHost: "127.0.0.1", localPort: badPort }),
       (err) => err instanceof CosmosApiError && err.status === 400,
       `Expected localPort rejection for ${badPort}`,
     );
   }
 
-  const listed = await client.listTunnels(SYNTHETIC_IDS.agent);
+  const listed = await listTunnels(transport, SYNTHETIC_IDS.agent);
   assert.equal(listed.tunnels[0].status, "active");
-  const closed = await client.closeTunnel({ tunnelId: "tun-synth-01", reason: "done" });
+  const closed = await closeTunnel(transport, { tunnelId: "tun-synth-01", reason: "done" });
   assert.equal(closed.tunnel?.status, "closed");
   assert.ok(calls.some((c) => c.pathname === "/cloud-tunnels/tunnels/list"));
 });
 
 test("cosmos/tools: cosmos_list_tunnels and cosmos_manage_tunnel enforce gating and NETWORK EXPOSURE prompt", async () => {
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-tunnels/tunnels/list") return makeJsonResponse({ tunnels: [makeWireTunnel()] });
     if (call.pathname === "/cloud-tunnels/tunnels/open") return makeJsonResponse({ tunnel: makeWireTunnel() });
     return makeJsonResponse({}, 404);
@@ -872,7 +950,7 @@ test("cosmos/tools: cosmos_list_tunnels and cosmos_manage_tunnel enforce gating 
   assert.equal(blockedGate?.block, true);
 
   const prompts = [];
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => { prompts.push(prompt); return "once"; },
@@ -924,22 +1002,22 @@ test("cosmos/client/networks: enforces 15_000 ms timeout and maxRetries: 0 on al
     { maxRetries: 0, timeoutMs: 15_000 },
   ]);
 
-  const { client, calls } = makeClientWithFetch(() => makeJsonResponse({ message: ERR_BODY_CANARY }, 500));
+  const { transport, calls } = makeTransportWithFetch(() => makeJsonResponse({ message: ERR_BODY_CANARY }, 500));
   const mutations = [
-    () => client.createPrivateNetwork({ name: "net" }),
-    () => client.updatePrivateNetwork({ tunnelId: "net-1", expectedVersion: 1, name: "net2" }),
-    () => client.archivePrivateNetwork("net-1"),
-    () => client.setPrivateNetworkSourceCidrs({ tunnelId: "net-1", expectedVersion: 1, sourceCidrs: [] }),
-    () => client.revokePrivateNetworkInstallToken({ tunnelId: "net-1", tokenId: "tok-1" }),
-    () => client.registerPrivateNetworkCa({ tunnelId: "net-1", certificatePem: SYNTH_CERT_PEM }),
-    () => client.approvePrivateNetworkCa({ tunnelId: "net-1", fingerprint: "fp-1" }),
-    () => client.revokePrivateNetworkCa({ tunnelId: "net-1", fingerprint: "fp-1" }),
-    () => client.revokePrivateNetworkServerCert({ tunnelId: "net-1", fingerprint: "fp-1" }),
-    () => client.createPrivateNetworkFederationRule({ tunnelId: "net-1", issuer: "https://idp.example.com", subject: "sub-1" }),
-    () => client.deletePrivateNetworkFederationRule({ tunnelId: "net-1", ruleId: "rule-1" }),
-    () => client.grantPrivateNetworkRoute({ tunnelId: "net-1", route: "api", principal: { principalType: "USER", principalId: "u-1" }, granted: true, expectedRouteGeneration: 1 }),
-    () => client.setPrivateNetworkDefaultGrants({ tunnelId: "net-1", expectedVersion: 1, principals: [{ principalType: "TENANT", principalId: "" }] }),
-    () => client.createPrivateNetworkInstallToken("net-1"),
+    () => createPrivateNetwork(transport, { name: "net" }),
+    () => updatePrivateNetwork(transport, { tunnelId: "net-1", expectedVersion: 1, name: "net2" }),
+    () => archivePrivateNetwork(transport, "net-1"),
+    () => setPrivateNetworkSourceCidrs(transport, { tunnelId: "net-1", expectedVersion: 1, sourceCidrs: [] }),
+    () => revokePrivateNetworkInstallToken(transport, { tunnelId: "net-1", tokenId: "tok-1" }),
+    () => registerPrivateNetworkCa(transport, { tunnelId: "net-1", certificatePem: SYNTH_CERT_PEM }),
+    () => approvePrivateNetworkCa(transport, { tunnelId: "net-1", fingerprint: "fp-1" }),
+    () => revokePrivateNetworkCa(transport, { tunnelId: "net-1", fingerprint: "fp-1" }),
+    () => revokePrivateNetworkServerCert(transport, { tunnelId: "net-1", fingerprint: "fp-1" }),
+    () => createPrivateNetworkFederationRule(transport, { tunnelId: "net-1", issuer: "https://idp.example.com", subject: "sub-1" }),
+    () => deletePrivateNetworkFederationRule(transport, { tunnelId: "net-1", ruleId: "rule-1" }),
+    () => grantPrivateNetworkRoute(transport, { tunnelId: "net-1", route: "api", principal: { principalType: "USER", principalId: "u-1" }, granted: true, expectedRouteGeneration: 1 }),
+    () => setPrivateNetworkDefaultGrants(transport, { tunnelId: "net-1", expectedVersion: 1, principals: [{ principalType: "TENANT", principalId: "" }] }),
+    () => createPrivateNetworkInstallToken(transport, "net-1"),
   ];
   for (const run of mutations) {
     const before = calls.length;
@@ -960,7 +1038,7 @@ test("cosmos/client/networks: all 21 routes, strict validators, redaction, unrec
   let unrecognizedAck = false;
   let missingInstallToken = false;
 
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     hitRoutes.add(call.pathname);
     switch (call.pathname) {
       case "/cloud-networks/networks/list":
@@ -1033,15 +1111,15 @@ test("cosmos/client/networks: all 21 routes, strict validators, redaction, unrec
   });
 
   // 7 reads
-  assert.equal((await client.listPrivateNetworks({ includeArchived: true })).networks[0].tunnelId, "net-synth-01");
-  const gotNet = await client.getPrivateNetwork("net-synth-01");
+  assert.equal((await listPrivateNetworks(transport, { includeArchived: true })).networks[0].tunnelId, "net-synth-01");
+  const gotNet = await getPrivateNetwork(transport, "net-synth-01");
   assert.equal("setupUrl" in gotNet, false);
   assertNoCanary(gotNet, SETUP_URL_CANARY);
-  const policy = await client.getPrivateNetworkPolicy();
+  const policy = await getPrivateNetworkPolicy(transport);
   assert.equal(policy.latestConnectorVersion, "1.2.3");
   badPolicy = true;
-  await assert.rejects(() => client.getPrivateNetworkPolicy(), (err) => err instanceof CosmosApiError && err.status === 502);
-  const rep = (await client.listPrivateNetworkReplicas("net-synth-01")).replicas[0];
+  await assert.rejects(() => getPrivateNetworkPolicy(transport), (err) => err instanceof CosmosApiError && err.status === 502);
+  const rep = (await listPrivateNetworkReplicas(transport, "net-synth-01")).replicas[0];
   assert.equal(rep.replicaId, "rep-1");
   assert.equal(rep.statusReportedAt, "2026-01-01T00:02:00Z");
   assert.deepEqual(rep.routes, [
@@ -1053,62 +1131,62 @@ test("cosmos/client/networks: all 21 routes, strict validators, redaction, unrec
     },
     { route: "legacy-route" },
   ]);
-  const activity = await client.listPrivateNetworkActivity({ tunnelId: "net-synth-01", pageSize: 20 });
+  const activity = await listPrivateNetworkActivity(transport, { tunnelId: "net-synth-01", pageSize: 20 });
   assert.equal(activity.nextPageToken, "page-2");
   assertNoCanary(activity, ACTIVITY_SECRET_CANARY, SETUP_URL_CANARY);
   assert.equal(activity.events[0].details.token_id, "tok-synth-01");
   badActivity = true;
-  await assert.rejects(() => client.listPrivateNetworkActivity({ tunnelId: "net-synth-01" }), (err) => err instanceof CosmosApiError && err.status === 502);
-  const tokens = await client.listPrivateNetworkInstallTokens("net-synth-01");
+  await assert.rejects(() => listPrivateNetworkActivity(transport, { tunnelId: "net-synth-01" }), (err) => err instanceof CosmosApiError && err.status === 502);
+  const tokens = await listPrivateNetworkInstallTokens(transport, "net-synth-01");
   assert.equal(tokens.tokens[0].tokenId, "tok-1");
   assertNoCanary(tokens, INSTALL_TOKEN_CANARY);
-  assert.equal((await client.listPrivateNetworkRoutes("net-synth-01")).routes[0].routeGeneration, 2);
+  assert.equal((await listPrivateNetworkRoutes(transport, "net-synth-01")).routes[0].routeGeneration, 2);
 
   // 13 standard/admin mutations
-  const createdNet = await client.createPrivateNetwork({ name: "corp-net", autoApproveCa: false, idempotencyKey: "idem-net-01" });
+  const createdNet = await createPrivateNetwork(transport, { name: "corp-net", autoApproveCa: false, idempotencyKey: "idem-net-01" });
   assertNoCanary(createdNet, SETUP_URL_CANARY);
-  await client.updatePrivateNetwork({ tunnelId: "net-synth-01", expectedVersion: 3, name: "corp-net-2" });
-  await client.archivePrivateNetwork("net-synth-01");
+  await updatePrivateNetwork(transport, { tunnelId: "net-synth-01", expectedVersion: 3, name: "corp-net-2" });
+  await archivePrivateNetwork(transport, "net-synth-01");
 
   // CIDRs: valid IPv4/IPv6 + explicit clear [] + reject /0
-  await client.setPrivateNetworkSourceCidrs({ tunnelId: "net-synth-01", expectedVersion: 3, sourceCidrs: ["10.0.0.0/8", "2001:db8::/32"] });
-  await client.setPrivateNetworkSourceCidrs({ tunnelId: "net-synth-01", expectedVersion: 3, sourceCidrs: [] });
+  await setPrivateNetworkSourceCidrs(transport, { tunnelId: "net-synth-01", expectedVersion: 3, sourceCidrs: ["10.0.0.0/8", "2001:db8::/32"] });
+  await setPrivateNetworkSourceCidrs(transport, { tunnelId: "net-synth-01", expectedVersion: 3, sourceCidrs: [] });
   for (const badCidr of ["0.0.0.0/0", "10.0.0.0/0", "::/0"]) {
     await assert.rejects(
-      () => client.setPrivateNetworkSourceCidrs({ tunnelId: "net-synth-01", expectedVersion: 3, sourceCidrs: [badCidr] }),
+      () => setPrivateNetworkSourceCidrs(transport, { tunnelId: "net-synth-01", expectedVersion: 3, sourceCidrs: [badCidr] }),
       (err) => err instanceof CosmosApiError && err.status === 400,
     );
   }
 
-  await client.revokePrivateNetworkInstallToken({ tunnelId: "net-synth-01", tokenId: "tok-1" });
-  await assert.rejects(() => client.registerPrivateNetworkCa({ tunnelId: "net-synth-01", certificatePem: "not-a-pem" }), (err) => err instanceof CosmosApiError && err.status === 400);
-  await client.registerPrivateNetworkCa({ tunnelId: "net-synth-01", certificatePem: SYNTH_CERT_PEM });
-  await client.approvePrivateNetworkCa({ tunnelId: "net-synth-01", fingerprint: "fp-1" });
-  await client.revokePrivateNetworkCa({ tunnelId: "net-synth-01", fingerprint: "fp-1" });
-  await client.revokePrivateNetworkServerCert({ tunnelId: "net-synth-01", fingerprint: "fp-1" });
+  await revokePrivateNetworkInstallToken(transport, { tunnelId: "net-synth-01", tokenId: "tok-1" });
+  await assert.rejects(() => registerPrivateNetworkCa(transport, { tunnelId: "net-synth-01", certificatePem: "not-a-pem" }), (err) => err instanceof CosmosApiError && err.status === 400);
+  await registerPrivateNetworkCa(transport, { tunnelId: "net-synth-01", certificatePem: SYNTH_CERT_PEM });
+  await approvePrivateNetworkCa(transport, { tunnelId: "net-synth-01", fingerprint: "fp-1" });
+  await revokePrivateNetworkCa(transport, { tunnelId: "net-synth-01", fingerprint: "fp-1" });
+  await revokePrivateNetworkServerCert(transport, { tunnelId: "net-synth-01", fingerprint: "fp-1" });
 
-  await assert.rejects(() => client.createPrivateNetworkFederationRule({ tunnelId: "net-synth-01", issuer: "http://insecure.example", subject: "s1" }), (err) => err instanceof CosmosApiError && err.status === 400);
-  await assert.rejects(() => client.createPrivateNetworkFederationRule({ tunnelId: "net-synth-01", issuer: "https://idp.example.com", subject: "s1", jwksJson: "{bad" }), (err) => err instanceof CosmosApiError && err.status === 400);
-  await client.createPrivateNetworkFederationRule({ tunnelId: "net-synth-01", issuer: "https://idp.example.com", subject: "s1", jwksJson: '{"keys":[]}', idempotencyKey: "idem-fed-01" });
-  await client.deletePrivateNetworkFederationRule({ tunnelId: "net-synth-01", ruleId: "rule-1" });
+  await assert.rejects(() => createPrivateNetworkFederationRule(transport, { tunnelId: "net-synth-01", issuer: "http://insecure.example", subject: "s1" }), (err) => err instanceof CosmosApiError && err.status === 400);
+  await assert.rejects(() => createPrivateNetworkFederationRule(transport, { tunnelId: "net-synth-01", issuer: "https://idp.example.com", subject: "s1", jwksJson: "{bad" }), (err) => err instanceof CosmosApiError && err.status === 400);
+  await createPrivateNetworkFederationRule(transport, { tunnelId: "net-synth-01", issuer: "https://idp.example.com", subject: "s1", jwksJson: '{"keys":[]}', idempotencyKey: "idem-fed-01" });
+  await deletePrivateNetworkFederationRule(transport, { tunnelId: "net-synth-01", ruleId: "rule-1" });
 
   for (const principalType of ["SELF", "USER", "GROUP", "SERVICE_ACCOUNT", "TENANT"]) {
     const principalId = principalType === "SELF" || principalType === "TENANT" ? "" : "id-1";
-    await client.grantPrivateNetworkRoute({ tunnelId: "net-synth-01", route: "api", principal: { principalType, principalId }, granted: true, expectedRouteGeneration: 2 });
+    await grantPrivateNetworkRoute(transport, { tunnelId: "net-synth-01", route: "api", principal: { principalType, principalId }, granted: true, expectedRouteGeneration: 2 });
   }
-  await client.setPrivateNetworkDefaultGrants({ tunnelId: "net-synth-01", expectedVersion: 3, principals: [{ principalType: "SERVICE_ACCOUNT", principalId: "svc-1" }] });
+  await setPrivateNetworkDefaultGrants(transport, { tunnelId: "net-synth-01", expectedVersion: 3, principals: [{ principalType: "SERVICE_ACCOUNT", principalId: "svc-1" }] });
 
   // Unrecognized 2xx mutation shape
   unrecognizedAck = true;
-  const unrec = await client.revokePrivateNetworkCa({ tunnelId: "net-synth-01", fingerprint: "fp-1" });
+  const unrec = await revokePrivateNetworkCa(transport, { tunnelId: "net-synth-01", fingerprint: "fp-1" });
   assert.deepEqual(unrec, { recognized: false, message: "succeeded, response shape unrecognized" });
 
   // 1 TUI-only route: install-tokens/create
-  const minted = await client.createPrivateNetworkInstallToken("net-synth-01");
+  const minted = await createPrivateNetworkInstallToken(transport, "net-synth-01");
   assert.equal(minted.installToken, INSTALL_TOKEN_CANARY);
   assert.equal(minted.tokenId, "tok-new-01");
   missingInstallToken = true;
-  await assert.rejects(() => client.createPrivateNetworkInstallToken("net-synth-01"), (err) => {
+  await assert.rejects(() => createPrivateNetworkInstallToken(transport, "net-synth-01"), (err) => {
     assert.ok(err instanceof CosmosApiError && err.status === 502);
     assertNoCanary(err.message, INSTALL_TOKEN_CANARY);
     return true;
@@ -1122,14 +1200,14 @@ test("cosmos/client/networks: all 21 routes, strict validators, redaction, unrec
 
 test("cosmos/ui/env-net: runCreateNetworkInstallTokenFlow blocks RPC/subagent/no-display before HTTP and leaks zero tokens to sendMessage/appendEntry; 0600 export works", async () => {
   let httpCalls = 0;
-  const client = {
-    createPrivateNetworkInstallToken: async () => {
+  const { transport } = makeFakeTransport({
+    "/cloud-networks/install-tokens/create": () => {
       httpCalls++;
-      return { installToken: INSTALL_TOKEN_CANARY, tokenId: "tok-tui-01" };
+      return { install_token: INSTALL_TOKEN_CANARY, token_id: "tok-tui-01" };
     },
-  };
+  });
   const sendCalls = [];
-  const { deps } = makeFlowDeps(client);
+  const { deps } = makeFlowDeps(transport);
   deps.pi = { sendMessage: (m) => sendCalls.push(m), appendEntry: (m) => sendCalls.push(m) };
 
   // RPC with hasUI: true blocked
@@ -1143,7 +1221,7 @@ test("cosmos/ui/env-net: runCreateNetworkInstallTokenFlow blocks RPC/subagent/no
   // Valid TUI displays token only in ephemeral modal
   const rendered = [];
   const tuiCtx = makeTuiCtx({ ui: { custom: makeCustomCapture(rendered), approve: async () => "once" } });
-  const { deps: validDeps } = makeFlowDeps(client, { ownerCtx: tuiCtx });
+  const { deps: validDeps } = makeFlowDeps(transport, { ownerCtx: tuiCtx });
   validDeps.pi = { sendMessage: (m) => sendCalls.push(m), appendEntry: (m) => sendCalls.push(m) };
   const meta = await runCreateNetworkInstallTokenFlow("net-synth-01", tuiCtx, validDeps);
   assert.equal(meta?.tokenId, "tok-tui-01");
@@ -1191,7 +1269,7 @@ test("cosmos/tools: env-net tools enforce secret rejections, global-only enableI
     assert.equal(disabledByProject.settings.enableInfraNetworkTools, false);
   });
 
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       return makeJsonResponse({ summary: { id: "img-synth-01", kind: 1, display_name: "Img", status: "READY" }, details: { base_image: makeWireBaseImage() } });
     }
@@ -1223,7 +1301,7 @@ test("cosmos/tools: env-net tools enforce secret rejections, global-only enableI
   });
 
   // Disabled enableInfraNetworkTools blocks execution before any HTTP dispatch
-  const disabledMock = makeRegisterMock(client, { enableInfraNetworkTools: false });
+  const disabledMock = makeRegisterMock(transport, { enableInfraNetworkTools: false });
   const disabledCtx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const disabledRes = await disabledMock.state.tools.get("cosmos_manage_environment").execute(
     "e-disabled",
@@ -1236,7 +1314,7 @@ test("cosmos/tools: env-net tools enforce secret rejections, global-only enableI
   assert.equal(calls.length, 0);
 
   const prompts = [];
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(JSON.stringify(p)); return "once"; } } });
   const inspectEnv = mock.state.tools.get("cosmos_inspect_environment");
   const manageEnv = mock.state.tools.get("cosmos_manage_environment");
@@ -1324,7 +1402,7 @@ test("cosmos/tools: env-net tools enforce secret rejections, global-only enableI
 
 test("cosmos/tools/destructive: base_image, pool, and network_archive verify preflight IDs and leak zero secrets/setupUrl", async () => {
   let mismatchId = false;
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       if (call.body.ref.base_image_id) {
         const id = mismatchId ? "img-wrong" : "img-synth-01";
@@ -1347,7 +1425,7 @@ test("cosmos/tools/destructive: base_image, pool, and network_archive verify pre
   });
 
   const prompts = [];
-  const mock = makeRegisterMock(client, { enableDestructiveAdminTools: true });
+  const mock = makeRegisterMock(transport, { enableDestructiveAdminTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
   const delTool = mock.state.tools.get("cosmos_delete_resource");
 
@@ -1389,23 +1467,23 @@ test("cosmos/ui/hub: parseCosmosCommandArgs, completions, and end-to-end command
   const workingMessages = [];
   const rendered = [];
   const routeCalls = [];
-  const client = {
-    listCloudEnvironments: async () => { routeCalls.push("envs"); return { environments: [] }; },
-    getEnvironmentOperation: async () => ({
-      operationId: "op-ui-01",
-      environmentId: "img-synth-01",
-      operationType: "build",
-      state: "succeeded",
-      phase: "promoting",
-      result: { modalImageId: "im-1", version: "2", resourceVersion: 4 },
+  const { transport } = makeFakeTransport({
+    "/cloud-environments/environments/list": () => { routeCalls.push("envs"); return { environment_summaries: [] }; },
+    "/cloud-environments/operations/get": () => ({
+      operation: makeWireOperation({
+        operation_id: "op-ui-01",
+        state: 4,
+        phase: 3,
+        result: { modal_image_id: "im-1", version: "2", resource_version: 4 },
+      }),
     }),
-    listTunnels: async (agentId) => { routeCalls.push(`tunnels:${agentId}`); return { tunnels: [] }; },
-    listPrivateNetworks: async () => { routeCalls.push("networks"); return { networks: [] }; },
-    createPrivateNetworkInstallToken: async (tunnelId) => {
-      routeCalls.push(`install-token:${tunnelId}`);
-      return { installToken: INSTALL_TOKEN_CANARY, tokenId: "tok-ui-01" };
+    "/cloud-tunnels/tunnels/list": (body) => { routeCalls.push(`tunnels:${body?.agent_id}`); return { tunnels: [] }; },
+    "/cloud-networks/networks/list": () => { routeCalls.push("networks"); return { tunnels: [] }; },
+    "/cloud-networks/install-tokens/create": (body) => {
+      routeCalls.push(`install-token:${body?.tunnel_id}`);
+      return { install_token: INSTALL_TOKEN_CANARY, token: { token_id: "tok-ui-01" } };
     },
-  };
+  });
 
   let selectStep = 0;
   const ctx = makeTuiCtx({
@@ -1424,13 +1502,13 @@ test("cosmos/ui/hub: parseCosmosCommandArgs, completions, and end-to-end command
     },
   });
 
-  const { deps } = makeFlowDeps(client, { ownerCtx: ctx });
+  const { deps } = makeFlowDeps(transport, { ownerCtx: ctx });
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (m) => sendCalls.push(m);
   const handler = createCosmosCommandHandler(mock.pi, {
     ...deps.runtime,
-    clientFactory: async () => client,
+    transportFactory: async () => transport,
   });
 
   await handler("envs", ctx);
@@ -1457,7 +1535,7 @@ test("cosmos/ui/hub: parseCosmosCommandArgs, completions, and end-to-end command
 
 test("A-1: canonical env-var RMW preserves sibling keys/extra fields/missing value, allows first upsert on absent/null/{}, rejects absent delete (400) and malformed (502)", async () => {
   let rawEnvState = "rich";
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       const base = { image_id: "img-synth-01", resource_version: 7 };
       if (rawEnvState === "rich") {
@@ -1485,7 +1563,7 @@ test("A-1: canonical env-var RMW preserves sibling keys/extra fields/missing val
   });
 
   // Rich storage preserves sibling keys, extra fields on untouched entries, and entries without value
-  await client.updateBaseImage({
+  await updateBaseImage(transport, {
     imageId: "img-synth-01",
     expectedResourceVersion: 7,
     envVarDeletes: ["DROP_KEY"],
@@ -1502,7 +1580,7 @@ test("A-1: canonical env-var RMW preserves sibling keys/extra fields/missing val
   // First upsert succeeds on absent, null, and {} storage
   for (const mode of ["absent", "null", "empty"]) {
     rawEnvState = mode;
-    await client.updateBaseImage({
+    await updateBaseImage(transport, {
       imageId: "img-synth-01",
       expectedResourceVersion: 7,
       envVarUpserts: [{ name: "FIRST_KEY", value: ENV_UPSERT_CANARY }],
@@ -1517,7 +1595,7 @@ test("A-1: canonical env-var RMW preserves sibling keys/extra fields/missing val
   rawEnvState = "rich";
   const updBefore400 = calls.filter((c) => c.pathname === "/cloud-environments/base-images/update").length;
   await assert.rejects(
-    () => client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DOES_NOT_EXIST"] }),
+    () => updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DOES_NOT_EXIST"] }),
     (err) => err instanceof CosmosApiError && err.status === 400,
   );
   assert.equal(calls.filter((c) => c.pathname === "/cloud-environments/base-images/update").length, updBefore400);
@@ -1525,7 +1603,7 @@ test("A-1: canonical env-var RMW preserves sibling keys/extra fields/missing val
   // Malformed storage returns 502 with zero POST
   rawEnvState = "malformed";
   await assert.rejects(
-    () => client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, envVarUpserts: [{ name: "X", value: ENV_UPSERT_CANARY }] }),
+    () => updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, envVarUpserts: [{ name: "X", value: ENV_UPSERT_CANARY }] }),
     (err) => err instanceof CosmosApiError && err.status === 502,
   );
   assert.equal(calls.filter((c) => c.pathname === "/cloud-environments/base-images/update").length, updBefore400);
@@ -1533,7 +1611,7 @@ test("A-1: canonical env-var RMW preserves sibling keys/extra fields/missing val
 
 test("A-2 & A-3: environment GET identity check, pool summary merge, environment-only image GET, version conflict 409, and reconcile preflight", async () => {
   let getResponse = null;
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       return makeJsonResponse(getResponse);
     }
@@ -1555,17 +1633,17 @@ test("A-2 & A-3: environment GET identity check, pool summary merge, environment
   for (const [ref, body] of mismatches) {
     getResponse = body;
     await assert.rejects(
-      () => client.getEnvironment(ref),
+      () => getEnvironment(transport, ref),
       (err) => err instanceof CosmosApiError && err.status === 502,
     );
   }
   getResponse = { summary: { id: "img-synth-01", kind: 1 }, details: { base_image: makeWireBaseImage({ image_id: "img-WRONG" }) } };
   await assert.rejects(
-    () => client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DROP_KEY"] }),
+    () => updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DROP_KEY"] }),
     (err) => err instanceof CosmosApiError && err.status === 502,
   );
   await assert.rejects(
-    () => client.startReconcileBaseImageRepositories({ environmentId: "img-synth-01", envVarDeletes: ["DROP_KEY"] }),
+    () => startReconcileBaseImageRepositories(transport, { environmentId: "img-synth-01", envVarDeletes: ["DROP_KEY"] }),
     (err) => err instanceof CosmosApiError && err.status === 502,
   );
   assert.equal(calls.filter((c) => c.pathname !== "/cloud-environments/environments/get").length, 0);
@@ -1575,28 +1653,28 @@ test("A-2 & A-3: environment GET identity check, pool summary merge, environment
     summary: { id: SYNTHETIC_IDS.pool, kind: 2, display_name: "Summary Pool Name", description: "From summary" },
     details: { daemon_pool: { workspace_isolation_policy: 2, resource_version: 5 } },
   };
-  const poolEnv = await client.getEnvironment({ daemonPoolId: SYNTHETIC_IDS.pool });
+  const poolEnv = await getEnvironment(transport, { daemonPoolId: SYNTHETIC_IDS.pool });
   assert.equal(poolEnv.pool?.id, SYNTHETIC_IDS.pool);
   assert.equal(poolEnv.pool?.displayName, "Summary Pool Name");
   assert.equal(poolEnv.pool?.workspaceIsolation, "shared");
 
   // Environment-only base-image GET (without summary) parses cleanly
   getResponse = { environment: makeWireBaseImage({ image_id: "img-synth-01", display_name: "Env Only Img" }) };
-  const envOnly = await client.getEnvironment({ baseImageId: "img-synth-01" });
+  const envOnly = await getEnvironment(transport, { baseImageId: "img-synth-01" });
   assert.equal(envOnly.summary.id, "img-synth-01");
   assert.equal(envOnly.baseImage?.displayName, "Env Only Img");
 
   // A-3: version conflict between caller expectedResourceVersion and authoritative GET returns 409 CONFLICT with zero POST
   getResponse = { summary: { id: "img-synth-01", kind: 1 }, details: { base_image: makeWireBaseImage({ resource_version: 9 }) } };
   await assert.rejects(
-    () => client.updateBaseImage({ imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DROP_KEY"] }),
+    () => updateBaseImage(transport, { imageId: "img-synth-01", expectedResourceVersion: 7, envVarDeletes: ["DROP_KEY"] }),
     (err) => err instanceof CosmosApiError && err.status === 409 && err.code === "CONFLICT",
   );
   assert.equal(calls.filter((c) => c.pathname === "/cloud-environments/base-images/update").length, 0);
 
   // A-3: cosmos_manage_environment reconcile_repositories preflights getEnvironment, discloses repos & env names, and pins expectedResourceVersion
   const prompts = [];
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(promptText(p)); return "once"; } } });
   const recRes = await mock.state.tools.get("cosmos_manage_environment").execute(
     "rec-preflight",
@@ -1619,41 +1697,50 @@ test("A-4 & A-18: TUI rename-only base image edit preserves project/slash-owner 
   const notifications = [];
   let approveCount = 0;
 
-  const client = {
-    listCloudEnvironments: async () => ({
-      environments: [{ id: "img-synth-01", kind: "base_image", displayName: "Orig Name" }],
-    }),
-    getEnvironment: async () => ({
-      summary: { id: "img-synth-01", kind: "base_image", displayName: "Orig Name" },
-      baseImage: {
-        imageId: "img-synth-01",
-        displayName: "Orig Name",
-        description: "desc",
-        visibility: "tenant",
-        resourceVersion: 7,
-        repos: [{ owner: "group/sub", name: "repo", project: "proj-a", branch: "main" }],
-        envVarNames: ["KEEP_KEY"],
-        tags: { team: "infra" },
+  const { transport } = makeFakeTransport({
+    "/cloud-environments/environments/list": {
+      environment_summaries: [{ id: "img-synth-01", kind: 1, display_name: "Orig Name" }],
+    },
+    "/cloud-environments/environments/get": {
+      summary: { id: "img-synth-01", kind: 1, display_name: "Orig Name" },
+      details: {
+        base_image: makeWireBaseImage({
+          image_id: "img-synth-01",
+          display_name: "Orig Name",
+          description: "desc",
+          visibility: 1,
+          resource_version: 7,
+          repos: [{ owner: "group/sub", name: "repo", project: "proj-a", branch: "main" }],
+          environment_variables: { variables: [{ name: "KEEP_KEY", value: ENV_KEEP_CANARY }] },
+          tags: { team: "infra" },
+        }),
       },
-    }),
-    updateBaseImage: async (params) => {
-      updatePayloads.push(params);
-      return { imageId: "img-synth-01", displayName: params.displayName ?? "Orig Name", envVarNames: [], tags: { team: "infra" } };
     },
-    listPrivateNetworks: async () => ({
-      networks: [{ tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, autoApproveCa: false, sourceCidrs: [] }],
-    }),
-    getPrivateNetwork: async () => ({
-      network: { tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, autoApproveCa: false, sourceCidrs: [] },
+    "/cloud-environments/base-images/update": (body) => {
+      updatePayloads.push(body);
+      return {
+        environment: makeWireBaseImage({
+          image_id: "img-synth-01",
+          display_name: body?.display_name ?? "Orig Name",
+          environment_variables: { variables: [] },
+          tags: { team: "infra" },
+        }),
+      };
+    },
+    "/cloud-networks/networks/list": {
+      tunnels: [makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, auto_approve_ca: false, source_cidrs: [] })],
+    },
+    "/cloud-networks/networks/get": {
+      tunnel: makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, auto_approve_ca: false, source_cidrs: [] }),
       cas: [],
-      federationRules: [],
-      defaultGrants: [],
-    }),
-    updatePrivateNetwork: async (params) => {
-      netUpdateCalls.push(params);
-      return { network: { tunnelId: "net-synth-01", name: "corp-net", version: 4, sourceCidrs: [] } };
+      federation_rules: [],
+      default_grants: [],
     },
-  };
+    "/cloud-networks/networks/update": (body) => {
+      netUpdateCalls.push(body);
+      return { tunnel: makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", version: 4, source_cidrs: [] }) };
+    },
+  });
 
   // A-4: Rename-only edit omits repos & tags (keeping prefill intact via editor)
   const ac1 = new AbortController();
@@ -1679,10 +1766,10 @@ test("A-4 & A-18: TUI rename-only base image edit preserves project/slash-owner 
       notify: (msg, level) => notifications.push({ msg, level }),
     },
   });
-  const { deps: deps1 } = makeFlowDeps(client, { ownerCtx: ctx1 });
+  const { deps: deps1 } = makeFlowDeps(transport, { ownerCtx: ctx1 });
   await browseEnvironments(deps1, ctx1, ac1.signal);
   assert.equal(updatePayloads.length, 1);
-  assert.equal(updatePayloads[0].displayName, "Renamed Img");
+  assert.equal(updatePayloads[0].display_name, "Renamed Img");
   assert.equal("repos" in updatePayloads[0] && updatePayloads[0].repos !== undefined, false);
   assert.equal("tags" in updatePayloads[0] && updatePayloads[0].tags !== undefined, false);
 
@@ -1708,7 +1795,7 @@ test("A-4 & A-18: TUI rename-only base image edit preserves project/slash-owner 
       notify: (msg, level) => notifications.push({ msg, level }),
     },
   });
-  const { deps: deps2 } = makeFlowDeps(client, { ownerCtx: ctx2 });
+  const { deps: deps2 } = makeFlowDeps(transport, { ownerCtx: ctx2 });
   await browseEnvironments(deps2, ctx2, ac2.signal);
   assert.equal(approveCount, 0);
   assert.equal(updatePayloads.length, 1);
@@ -1733,7 +1820,7 @@ test("A-4 & A-18: TUI rename-only base image edit preserves project/slash-owner 
       notify: (msg, level) => notifications.push({ msg, level }),
     },
   });
-  const { deps: deps3 } = makeFlowDeps(client, { ownerCtx: ctx3 });
+  const { deps: deps3 } = makeFlowDeps(transport, { ownerCtx: ctx3 });
   await browseNetworks(deps3, ctx3, ac3.signal);
   assert.equal(approveCount, 0);
   assert.equal(netUpdateCalls.length, 0);
@@ -1742,10 +1829,10 @@ test("A-4 & A-18: TUI rename-only base image edit preserves project/slash-owner 
 
 test("A-5: rejected 2xx {success:false} throws non-retryable 502 without echoing server message; array/primitive returns unrecognized ack; TUI warns instead of claiming Revoked CA", async () => {
   let ackBody = { success: false, message: "denied" };
-  const { client, calls } = makeClientWithFetch(() => makeJsonResponse(ackBody, 200));
+  const { transport, calls } = makeTransportWithFetch(() => makeJsonResponse(ackBody, 200));
 
   await assert.rejects(
-    () => client.revokePrivateNetworkCa({ tunnelId: "net-synth-01", fingerprint: "fp-1" }),
+    () => revokePrivateNetworkCa(transport, { tunnelId: "net-synth-01", fingerprint: "fp-1" }),
     (err) => {
       assert.ok(err instanceof CosmosApiError);
       assert.equal(err.status, 502);
@@ -1758,7 +1845,7 @@ test("A-5: rejected 2xx {success:false} throws non-retryable 502 without echoing
 
   for (const body of [[], "ok"]) {
     ackBody = body;
-    const ack = await client.revokePrivateNetworkCa({ tunnelId: "net-synth-01", fingerprint: "fp-1" });
+    const ack = await revokePrivateNetworkCa(transport, { tunnelId: "net-synth-01", fingerprint: "fp-1" });
     assert.deepEqual(ack, { recognized: false, message: "succeeded, response shape unrecognized" });
   }
 
@@ -1766,18 +1853,18 @@ test("A-5: rejected 2xx {success:false} throws non-retryable 502 without echoing
   const notifications = [];
   const ac = new AbortController();
   let step = 0;
-  const uiClient = {
-    listPrivateNetworks: async () => ({
-      networks: [{ tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, sourceCidrs: [] }],
-    }),
-    getPrivateNetwork: async () => ({
-      network: { tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, sourceCidrs: [] },
+  const { transport: uiTransport } = makeFakeTransport({
+    "/cloud-networks/networks/list": {
+      tunnels: [makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, source_cidrs: [] })],
+    },
+    "/cloud-networks/networks/get": {
+      tunnel: makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, source_cidrs: [] }),
       cas: [{ fingerprint: "fp-1", status: "ACTIVE" }],
-      federationRules: [],
-      defaultGrants: [],
-    }),
-    revokePrivateNetworkCa: async () => ({ recognized: false, message: "succeeded, response shape unrecognized" }),
-  };
+      federation_rules: [],
+      default_grants: [],
+    },
+    "/cloud-networks/cas/revoke": [],
+  });
   const ctx = makeTuiCtx({
     ui: {
       select: async (_title, options) => {
@@ -1794,7 +1881,7 @@ test("A-5: rejected 2xx {success:false} throws non-retryable 502 without echoing
       notify: (msg, level) => notifications.push({ msg, level }),
     },
   });
-  const { deps } = makeFlowDeps(uiClient, { ownerCtx: ctx });
+  const { deps } = makeFlowDeps(uiTransport, { ownerCtx: ctx });
   await browseNetworks(deps, ctx, ac.signal);
   assert.ok(notifications.some((n) => n.level === "warning" && n.msg.includes("succeeded, response shape unrecognized")));
   assert.equal(notifications.some((n) => n.msg.includes("Revoked CA")), false);
@@ -1802,7 +1889,7 @@ test("A-5: rejected 2xx {success:false} throws non-retryable 502 without echoing
 
 test("A-6: ambiguous tool timeout preserves idempotencyKey for same-key retry; sync create/rebuild/refresh omit idempotency_key", async () => {
   let failOnce = true;
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (
       failOnce &&
       (call.pathname === "/cloud-environments/base-images/create/start" ||
@@ -1822,7 +1909,7 @@ test("A-6: ambiguous tool timeout preserves idempotencyKey for same-key retry; s
     return makeJsonResponse({}, 404);
   });
 
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const manageEnv = mock.state.tools.get("cosmos_manage_environment");
   const manageNet = mock.state.tools.get("cosmos_manage_network");
@@ -1872,7 +1959,7 @@ test("A-6: ambiguous tool timeout preserves idempotencyKey for same-key retry; s
 test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unknown principals, tunnel wording & close warning, mapped IPv6 CIDR, empty CIDR header, RPC pre-file guard", async () => {
   // A-7: unknown principal_type stays visible on networks/get & routes/list; malformed non-object grant throws 502
   let grantMode = "unknown";
-  const { client: netClient } = makeClientWithFetch((call) => {
+  const { transport: netTransport } = makeTransportWithFetch((call) => {
     const grants = grantMode === "unknown"
       ? [{ principal_type: "CUSTOM_BOT", principal_id: "bot-01" }]
       : ["bad-grant"];
@@ -1884,16 +1971,16 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
     }
     return makeJsonResponse({}, 404);
   });
-  assert.deepEqual((await netClient.getPrivateNetwork("net-synth-01")).defaultGrants, [{ principalType: "CUSTOM_BOT", principalId: "bot-01" }]);
-  assert.deepEqual((await netClient.listPrivateNetworkRoutes("net-synth-01")).routes[0].grants, [{ principalType: "CUSTOM_BOT", principalId: "bot-01" }]);
+  assert.deepEqual((await getPrivateNetwork(netTransport, "net-synth-01")).defaultGrants, [{ principalType: "CUSTOM_BOT", principalId: "bot-01" }]);
+  assert.deepEqual((await listPrivateNetworkRoutes(netTransport, "net-synth-01")).routes[0].grants, [{ principalType: "CUSTOM_BOT", principalId: "bot-01" }]);
   grantMode = "malformed";
-  await assert.rejects(() => netClient.getPrivateNetwork("net-synth-01"), (err) => err instanceof CosmosApiError && err.status === 502);
-  await assert.rejects(() => netClient.listPrivateNetworkRoutes("net-synth-01"), (err) => err instanceof CosmosApiError && err.status === 502);
+  await assert.rejects(() => getPrivateNetwork(netTransport, "net-synth-01"), (err) => err instanceof CosmosApiError && err.status === 502);
+  await assert.rejects(() => listPrivateNetworkRoutes(netTransport, "net-synth-01"), (err) => err instanceof CosmosApiError && err.status === 502);
 
   // A-10: mapped IPv6 CIDRs rejected with 400
   for (const mapped of ["::ffff:0.0.0.0/96", "::ffff:10.0.0.1/128", "::FFFF:0:0/96"]) {
     await assert.rejects(
-      () => netClient.setPrivateNetworkSourceCidrs({ tunnelId: "net-synth-01", expectedVersion: 1, sourceCidrs: [mapped] }),
+      () => setPrivateNetworkSourceCidrs(netTransport, { tunnelId: "net-synth-01", expectedVersion: 1, sourceCidrs: [mapped] }),
       (err) => err instanceof CosmosApiError && err.status === 400,
       `Expected mapped IPv6 rejection for ${mapped}`,
     );
@@ -1903,20 +1990,20 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
   const longGrants = Array.from({ length: 25 }, (_, i) => ({ principalType: "SERVICE_ACCOUNT", principalId: `long-svc-account-id-${String(i).padStart(2, "0")}` }));
   let mutCalls = 0;
   const prompts = [];
-  const uiClient = {
-    listPrivateNetworks: async () => ({
-      networks: [{ tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, sourceCidrs: ["10.0.0.0/8"] }],
-    }),
-    getPrivateNetwork: async () => ({
-      network: { tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, sourceCidrs: ["10.0.0.0/8"] },
+  const { transport: uiTransport } = makeFakeTransport({
+    "/cloud-networks/networks/list": {
+      tunnels: [makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, source_cidrs: ["10.0.0.0/8"] })],
+    },
+    "/cloud-networks/networks/get": {
+      tunnel: makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, source_cidrs: ["10.0.0.0/8"] }),
       cas: [],
-      federationRules: [],
-      defaultGrants: longGrants,
-    }),
-    listPrivateNetworkRoutes: async () => ({ routes: [] }),
-    setPrivateNetworkDefaultGrants: async () => { mutCalls++; return { recognized: true, message: "succeeded" }; },
-    setPrivateNetworkSourceCidrs: async () => { mutCalls++; return { network: { tunnelId: "net-synth-01", name: "corp-net", version: 4, sourceCidrs: [] } }; },
-  };
+      federation_rules: [],
+      default_grants: longGrants.map((g) => ({ principal_type: g.principalType, principal_id: g.principalId })),
+    },
+    "/cloud-networks/routes/list": { routes: [] },
+    "/cloud-networks/routes/default-grant": () => { mutCalls++; return { success: true }; },
+    "/cloud-networks/networks/set-source-cidrs": () => { mutCalls++; return { tunnel: makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", version: 4, source_cidrs: [] }) }; },
+  });
 
   // Cancel set_default_grants (separate scenario; assert picker actually entered)
   let enteredDefaultGrantsCancel = false;
@@ -1942,7 +2029,7 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
       approve: async () => { mutCalls++; return "once"; },
     },
   });
-  await browseNetworks(makeFlowDeps(uiClient, { ownerCtx: cancelGrantsCtx }).deps, cancelGrantsCtx, acCancelGrants.signal);
+  await browseNetworks(  makeFlowDeps(uiTransport, { ownerCtx: cancelGrantsCtx }).deps, cancelGrantsCtx, acCancelGrants.signal);
   assert.equal(enteredDefaultGrantsCancel, true);
   assert.equal(mutCalls, 0);
 
@@ -1974,7 +2061,7 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
       approve: async () => { mutCalls++; return "once"; },
     },
   });
-  await browseNetworks(makeFlowDeps(uiClient, { ownerCtx: cancelCidrsCtx }).deps, cancelCidrsCtx, acCancelCidrs.signal);
+  await browseNetworks(  makeFlowDeps(uiTransport, { ownerCtx: cancelCidrsCtx }).deps, cancelCidrsCtx, acCancelCidrs.signal);
   assert.equal(enteredCidrEditor, true);
   assert.equal(enteredCidrConfirm, true);
   assert.equal(mutCalls, 0);
@@ -2005,7 +2092,7 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
       approve: async (p) => { prompts.push(promptText(p)); return "once"; },
     },
   });
-  await browseNetworks(makeFlowDeps(uiClient, { ownerCtx: promptCtx }).deps, promptCtx, acPrompt.signal);
+  await browseNetworks(  makeFlowDeps(uiTransport, { ownerCtx: promptCtx }).deps, promptCtx, acPrompt.signal);
   assert.ok(prompts.length >= 2);
   assert.ok(prompts[0].includes("New Grants:") && prompts[0].includes("new-target-user"));
   assert.ok(prompts[1].includes("NETWORK SECURITY: REMOVES ALL SOURCE IP RESTRICTIONS"));
@@ -2015,16 +2102,18 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
   const sentHosts = [];
   const acTun = new AbortController();
   let tStep = 0;
-  const tunClient = {
-    listTunnels: async () => ({
-      tunnels: [{ tunnelId: "tun-1", agentId: SYNTHETIC_IDS.agent, vmId: "vm-1", localHost: "127.0.0.1", localPort: 8080, label: "srv", mode: 1, status: "active", host: "t.example.com", createdAt: "", expiresAt: "" }],
-    }),
-    openTunnel: async (params) => {
-      sentHosts.push(params.localHost);
-      return { tunnelId: "tun-2", agentId: SYNTHETIC_IDS.agent, vmId: "vm-1", localHost: params.localHost, localPort: params.localPort, label: "", mode: 1, status: "active", host: "t2.example.com", createdAt: "", expiresAt: "" };
+  const { transport: tunTransport } = makeFakeTransport({
+    "/cloud-tunnels/tunnels/list": {
+      tunnels: [makeWireTunnel({ tunnel_id: "tun-1", agent_id: SYNTHETIC_IDS.agent, vm_id: "vm-1", local_host: "127.0.0.1", local_port: 8080, label: "srv", mode: 1, status: 2, host: "t.example.com", created_at: "", expires_at: "" })],
     },
-    closeTunnel: async () => ({}),
-  };
+    "/cloud-tunnels/tunnels/open": (body) => {
+      sentHosts.push(body?.local_host);
+      return {
+        tunnel: makeWireTunnel({ tunnel_id: "tun-2", agent_id: SYNTHETIC_IDS.agent, vm_id: "vm-1", local_host: body?.local_host, local_port: body?.local_port, label: "", mode: 1, status: 2, host: "t2.example.com", created_at: "", expires_at: "" }),
+      };
+    },
+    "/cloud-tunnels/tunnels/close": {},
+  });
   const tunCtx = makeTuiCtx({
     ui: {
       select: async (_title, options) => {
@@ -2040,7 +2129,7 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
       approve: async (p) => { tunnelPrompts.push(promptText(p)); return "once"; },
     },
   });
-  await browseTunnels(makeFlowDeps(tunClient, { ownerCtx: tunCtx }).deps, tunCtx, acTun.signal, SYNTHETIC_IDS.agent);
+  await browseTunnels(  makeFlowDeps(tunTransport, { ownerCtx: tunCtx }).deps, tunCtx, acTun.signal, SYNTHETIC_IDS.agent);
   assert.deepEqual(sentHosts, ["127.0.0.1"]);
   assert.ok(tunnelPrompts[0].includes('VM Loopback Host: "127.0.0.1"'));
   assert.ok(tunnelPrompts[0].includes('VM Port: "4000"'));
@@ -2054,19 +2143,19 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
     const notifications = [];
     let mutCount = 0;
     let reachedAction = false;
-    const rpcClient = {
-      listPrivateNetworks: async () => ({
-        networks: [{ tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, sourceCidrs: [] }],
-      }),
-      getPrivateNetwork: async () => ({
-        network: { tunnelId: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, sourceCidrs: [] },
+    const { transport: rpcTransport } = makeFakeTransport({
+      "/cloud-networks/networks/list": {
+        tunnels: [makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, source_cidrs: [] })],
+      },
+      "/cloud-networks/networks/get": {
+        tunnel: makeWireNetwork({ tunnel_id: "net-synth-01", name: "corp-net", status: "ACTIVE", version: 3, source_cidrs: [] }),
         cas: [],
-        federationRules: [],
-        defaultGrants: [],
-      }),
-      registerPrivateNetworkCa: async () => { mutCount++; return { recognized: true, message: "succeeded" }; },
-      createPrivateNetworkFederationRule: async () => { mutCount++; return { recognized: true, message: "succeeded", idempotencyKey: "k" }; },
-    };
+        federation_rules: [],
+        default_grants: [],
+      },
+      "/cloud-networks/cas/register": () => { mutCount++; return { success: true }; },
+      "/cloud-networks/federation-rules/create": () => { mutCount++; return { success: true }; },
+    });
     const acRpc = new AbortController();
     let step = 0;
     const rpcCtx = makeRpcCtx({
@@ -2092,7 +2181,7 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
         notify: (msg, level) => notifications.push({ msg, level }),
       },
     });
-    await browseNetworks(makeFlowDeps(rpcClient, { ownerCtx: rpcCtx }).deps, rpcCtx, acRpc.signal);
+    await browseNetworks(  makeFlowDeps(rpcTransport, { ownerCtx: rpcCtx }).deps, rpcCtx, acRpc.signal);
     return { selectTitles, inputPrompts, notifications, mutCount, reachedAction };
   };
 
@@ -2121,7 +2210,7 @@ test("A-9, A-10 (tool), A-21: header injection escaped, empty sourceCidrs warnin
   assert.ok(injected.full.includes("\\u000aFAKE: line"));
 
   const multilineName = "corp-net\nFAKE: INJECTED\r\nLINE";
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-networks/networks/get") {
       return makeJsonResponse({ tunnel: makeWireNetwork({ name: multilineName }), cas: [], federation_rules: [], default_grants: [] });
     }
@@ -2135,7 +2224,7 @@ test("A-9, A-10 (tool), A-21: header injection escaped, empty sourceCidrs warnin
   });
 
   const prompts = [];
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(promptText(p)); return "once"; } } });
   const manageNet = mock.state.tools.get("cosmos_manage_network");
 
@@ -2181,7 +2270,7 @@ test("A-14, A-15, A-16, A-17, A-19: secret redaction, output limits, optional sy
   let returnOversized = false;
   let sandboxProvider = { id: "sp-1", slug: "sys", provider_type: 1, enabled: true };
 
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       return makeJsonResponse({
         summary: { id: "img-synth-01", kind: 1 },
@@ -2236,38 +2325,38 @@ test("A-14, A-15, A-16, A-17, A-19: secret redaction, output limits, optional sy
   });
 
   // A-19 & A-17 (base image): provider_type 1/2 -> system/user-managed, allSpaces defaults to space_ids === undefined, lifecycle_status preferred
-  const gotEnv = await client.getEnvironment({ baseImageId: "img-synth-01" });
+  const gotEnv = await getEnvironment(transport, { baseImageId: "img-synth-01" });
   assert.equal(gotEnv.baseImage?.status, "LIVE_LIFECYCLE");
   assert.equal(gotEnv.baseImage?.sandboxProvider?.type, "system-managed");
   assert.equal(gotEnv.baseImage?.sandboxProvider?.allSpaces, true);
 
   sandboxProvider = { id: "sp-2", slug: "usr", provider_type: 2, space_ids: [], enabled: true };
-  const gotUserProviderEnv = await client.getEnvironment({ baseImageId: "img-synth-01" });
+  const gotUserProviderEnv = await getEnvironment(transport, { baseImageId: "img-synth-01" });
   assert.equal(gotUserProviderEnv.baseImage?.sandboxProvider?.type, "user-managed");
   assert.equal(gotUserProviderEnv.baseImage?.sandboxProvider?.allSpaces, false);
 
   // A-14 & A-17 (builds): bearer redacted; updateScript omitted when includeUpdateScripts is false while hasUpdateScript stays true; lifecycle_status preferred
-  const buildsNoScript = await client.listBaseImageBuilds({ imageId: "img-synth-01", includeUpdateScripts: false });
+  const buildsNoScript = await listBaseImageBuilds(transport, { imageId: "img-synth-01", includeUpdateScripts: false });
   assert.equal(buildsNoScript.builds[0].status, "FAILED");
   assert.equal(buildsNoScript.builds[0].hasUpdateScript, true);
   assert.equal("updateScript" in buildsNoScript.builds[0], false);
   assertNoCanary(buildsNoScript, BEARER_SECRET_CANARY);
 
-  const buildsWithScript = await client.listBaseImageBuilds({ imageId: "img-synth-01", includeUpdateScripts: true });
+  const buildsWithScript = await listBaseImageBuilds(transport, { imageId: "img-synth-01", includeUpdateScripts: true });
   assertNoCanary(buildsWithScript, BEARER_SECRET_CANARY);
 
-  const op = await client.getEnvironmentOperation("op-synth-01");
+  const op = await getEnvironmentOperation(transport, "op-synth-01");
   assertNoCanary(op.error?.message, BEARER_SECRET_CANARY);
 
   // A-16: sync rebuildBaseImage and updateEnvironmentSnapshot succeed when modal_image_id/version are omitted
-  assert.deepEqual(await client.rebuildBaseImage({ imageId: "img-synth-01" }), {});
-  const snapEmpty = await client.updateEnvironmentSnapshot({ environmentId: "img-synth-01", script: "echo 1", expectedCurrentVersion: "3" });
+  assert.deepEqual(await rebuildBaseImage(transport, { imageId: "img-synth-01" }), {});
+  const snapEmpty = await updateEnvironmentSnapshot(transport, { environmentId: "img-synth-01", script: "echo 1", expectedCurrentVersion: "3" });
   assert.equal(snapEmpty.modalImageId, undefined);
   assert.equal(snapEmpty.version, undefined);
 
   // A-15: oversized modalImageId omitted with flag, untrusted marker key dropped with truncation flag, network_archive status cleaned
   returnOversized = true;
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true, enableDestructiveAdminTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true, enableDestructiveAdminTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const manageEnv = mock.state.tools.get("cosmos_manage_environment");
   const rebuildToolRes = await manageEnv.execute("r-big", { action: "rebuild_base_image", sync: true, imageId: "img-synth-01" }, undefined, undefined, ctx);
@@ -2309,7 +2398,7 @@ test("A-14, A-15, A-16, A-17, A-19: secret redaction, output limits, optional sy
 
 test("B-1: shared base-image env storage accessor aligns getEnvironment/updateBaseImage for null config and camelCase, rejects conflicting non-null slots with 502", async () => {
   let mode = "null-config";
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       if (mode === "null-config") {
         return makeJsonResponse({
@@ -2355,9 +2444,9 @@ test("B-1: shared base-image env storage accessor aligns getEnvironment/updateBa
   });
 
   // Populated top-level + config.environment_variables: null
-  const gotNull = await client.getEnvironment({ baseImageId: "img-synth-01" });
+  const gotNull = await getEnvironment(transport, { baseImageId: "img-synth-01" });
   assert.deepEqual(gotNull.baseImage?.envVarNames, ["KEEP_KEY"]);
-  await client.updateBaseImage({
+  await updateBaseImage(transport, {
     imageId: "img-synth-01",
     expectedResourceVersion: 7,
     envVarUpserts: [{ name: "NEW_KEY", value: ENV_UPSERT_CANARY }],
@@ -2370,9 +2459,9 @@ test("B-1: shared base-image env storage accessor aligns getEnvironment/updateBa
 
   // camelCase environmentVariables
   mode = "camel";
-  const gotCamel = await client.getEnvironment({ baseImageId: "img-synth-01" });
+  const gotCamel = await getEnvironment(transport, { baseImageId: "img-synth-01" });
   assert.deepEqual(gotCamel.baseImage?.envVarNames, ["CAMEL_KEY"]);
-  await client.updateBaseImage({
+  await updateBaseImage(transport, {
     imageId: "img-synth-01",
     expectedResourceVersion: 7,
     envVarUpserts: [{ name: "NEW_KEY", value: ENV_UPSERT_CANARY }],
@@ -2387,12 +2476,12 @@ test("B-1: shared base-image env storage accessor aligns getEnvironment/updateBa
   mode = "conflict";
   const postsBefore = calls.filter((c) => c.pathname === "/cloud-environments/base-images/update").length;
   await assert.rejects(
-    () => client.getEnvironment({ baseImageId: "img-synth-01" }),
+    () => getEnvironment(transport, { baseImageId: "img-synth-01" }),
     (err) => err instanceof CosmosApiError && err.status === 502,
   );
   await assert.rejects(
     () =>
-      client.updateBaseImage({
+      updateBaseImage(transport, {
         imageId: "img-synth-01",
         expectedResourceVersion: 7,
         envVarUpserts: [{ name: "NEW_KEY", value: ENV_UPSERT_CANARY }],
@@ -2404,7 +2493,7 @@ test("B-1: shared base-image env storage accessor aligns getEnvironment/updateBa
 
 test("B-2: unidentified raw RMW base-image response throws 502 with 0 POSTs; details.unpooled_daemon is parsed", async () => {
   let getMode = "unidentified";
-  const { client, calls } = makeClientWithFetch((call) => {
+  const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       if (getMode === "unidentified") {
         return makeJsonResponse({
@@ -2434,7 +2523,7 @@ test("B-2: unidentified raw RMW base-image response throws 502 with 0 POSTs; det
 
   await assert.rejects(
     () =>
-      client.updateBaseImage({
+      updateBaseImage(transport, {
         imageId: "img-synth-01",
         expectedResourceVersion: 7,
         envVarUpserts: [{ name: "NEW_KEY", value: ENV_UPSERT_CANARY }],
@@ -2443,7 +2532,7 @@ test("B-2: unidentified raw RMW base-image response throws 502 with 0 POSTs; det
   );
   await assert.rejects(
     () =>
-      client.startReconcileBaseImageRepositories({
+      startReconcileBaseImageRepositories(transport, {
         environmentId: "img-synth-01",
         envVarDeletes: ["K"],
       }),
@@ -2455,7 +2544,7 @@ test("B-2: unidentified raw RMW base-image response throws 502 with 0 POSTs; det
   );
 
   getMode = "daemon";
-  const gotDaemon = await client.getEnvironment({ daemonVmId: "vm-synth-01" });
+  const gotDaemon = await getEnvironment(transport, { daemonVmId: "vm-synth-01" });
   assert.equal(gotDaemon.daemon?.vmId, "vm-synth-01");
   assert.equal(gotDaemon.daemon?.name, "dev-daemon");
   assert.equal(gotDaemon.daemon?.slotsTotal, 4);
@@ -2466,7 +2555,7 @@ test("B-2: unidentified raw RMW base-image response throws 502 with 0 POSTs; det
 test("B-3: replica route last_error_reason bearer token is scrubbed in both client and cosmos_inspect_network", async () => {
   const r2Canary = ["sk", "canary", "r2"].join("_");
   const r2BearerHeader = ["Bea", "rer ", r2Canary].join("");
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-networks/networks/replicas") {
       return makeJsonResponse({
         replicas: [
@@ -2488,12 +2577,12 @@ test("B-3: replica route last_error_reason bearer token is scrubbed in both clie
     return makeJsonResponse({}, 404);
   });
 
-  const repRes = await client.listPrivateNetworkReplicas("net-synth-01");
+  const repRes = await listPrivateNetworkReplicas(transport, "net-synth-01");
   const clientReason = repRes.replicas[0].routes[0].lastErrorReason;
   assert.ok(clientReason && clientReason.includes(REDACTED_VALUE));
   assertNoCanary(repRes, r2Canary);
 
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx();
   const toolRes = await mock.state.tools.get("cosmos_inspect_network").execute(
     "rep-scrub",
@@ -2512,7 +2601,7 @@ test("B-4: oversized/marker resource_version rejected with 502; conflict avoids 
   let getRv = "v".repeat(129);
   let reconcilePostMode = "conflict";
   const remoteSentinel = "remote-rv-sentinel-99";
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       return makeJsonResponse({
         summary: { id: "img-synth-01", kind: 1 },
@@ -2535,12 +2624,12 @@ test("B-4: oversized/marker resource_version rejected with 502; conflict avoids 
   for (const badRv of ["v".repeat(129), `7_${UNTRUSTED_EVENT_HEADER}`]) {
     getRv = badRv;
     await assert.rejects(
-      () => client.getEnvironment({ baseImageId: "img-synth-01" }),
+      () => getEnvironment(transport, { baseImageId: "img-synth-01" }),
       (err) => err instanceof CosmosApiError && err.status === 502,
     );
     await assert.rejects(
       () =>
-        client.updateBaseImage({
+        updateBaseImage(transport, {
           imageId: "img-synth-01",
           expectedResourceVersion: 7,
           envVarDeletes: ["DROP_KEY"],
@@ -2553,13 +2642,13 @@ test("B-4: oversized/marker resource_version rejected with 502; conflict avoids 
   getRv = remoteSentinel;
   for (const run of [
     () =>
-      client.updateBaseImage({
+      updateBaseImage(transport, {
         imageId: "img-synth-01",
         expectedResourceVersion: 7,
         envVarDeletes: ["DROP_KEY"],
       }),
     () =>
-      client.startReconcileBaseImageRepositories({
+      startReconcileBaseImageRepositories(transport, {
         environmentId: "img-synth-01",
         expectedResourceVersion: 7,
         envVarDeletes: ["DROP_KEY"],
@@ -2577,7 +2666,7 @@ test("B-4: oversized/marker resource_version rejected with 502; conflict avoids 
     );
   }
 
-  const mock = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const mock = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
 
   // create_federation_rule receiving 2xx { success: false } (MUTATION_REJECTED)
@@ -2644,19 +2733,29 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
     envVarNames: ["KEEP_KEY"],
     tags: { keepTag: "val ", other: "one" },
   };
-  const envClient = {
-    listCloudEnvironments: async () => ({
-      environments: [{ id: "img-synth-01", kind: "base_image", displayName: "Orig Name" }],
-    }),
-    getEnvironment: async () => ({
-      summary: { id: "img-synth-01", kind: "base_image", displayName: "Orig Name" },
-      baseImage,
-    }),
-    updateBaseImage: async (params) => {
-      updatePayloads.push(params);
-      return { ...baseImage, displayName: params.displayName ?? baseImage.displayName };
+  const wireBaseImage = makeWireBaseImage({
+    image_id: baseImage.imageId,
+    display_name: baseImage.displayName,
+    description: baseImage.description,
+    visibility: 1,
+    resource_version: baseImage.resourceVersion,
+    repos: baseImage.repos,
+    environment_variables: { variables: [{ name: "KEEP_KEY", value: ENV_KEEP_CANARY }] },
+    tags: baseImage.tags,
+  });
+  const { transport: envTransport } = makeFakeTransport({
+    "/cloud-environments/environments/list": {
+      environment_summaries: [{ id: "img-synth-01", kind: 1, display_name: "Orig Name" }],
     },
-  };
+    "/cloud-environments/environments/get": {
+      summary: { id: "img-synth-01", kind: 1, display_name: "Orig Name" },
+      details: { base_image: wireBaseImage },
+    },
+    "/cloud-environments/base-images/update": (body) => {
+      updatePayloads.push(body);
+      return { environment: { ...wireBaseImage, display_name: body?.display_name ?? wireBaseImage.display_name } };
+    },
+  });
 
   // Input-only UI (NO editor): rename-only keeps repos (with project) & tags omitted
   {
@@ -2681,9 +2780,9 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
         approve: async () => "once",
       },
     });
-    await browseEnvironments(makeFlowDeps(envClient, { ownerCtx: ctx }).deps, ctx, ac.signal);
+    await browseEnvironments(  makeFlowDeps(envTransport, { ownerCtx: ctx }).deps, ctx, ac.signal);
     assert.equal(updatePayloads.length, 1);
-    assert.equal(updatePayloads[0].displayName, "Input Renamed");
+    assert.equal(updatePayloads[0].display_name, "Input Renamed");
     assert.equal("repos" in updatePayloads[0] && updatePayloads[0].repos !== undefined, false);
     assert.equal("tags" in updatePayloads[0] && updatePayloads[0].tags !== undefined, false);
   }
@@ -2711,7 +2810,7 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
         approve: async () => "once",
       },
     });
-    await browseEnvironments(makeFlowDeps(envClient, { ownerCtx: ctx }).deps, ctx, ac.signal);
+    await browseEnvironments(  makeFlowDeps(envTransport, { ownerCtx: ctx }).deps, ctx, ac.signal);
     assert.equal(updatePayloads.length, 2);
     assert.deepEqual(updatePayloads[1].repos, []);
     assert.deepEqual(updatePayloads[1].tags, {});
@@ -2753,7 +2852,7 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
         approve: async () => "once",
       },
     });
-    await browseEnvironments(makeFlowDeps(envClient, { ownerCtx: ctx }).deps, ctx, ac.signal);
+    await browseEnvironments(  makeFlowDeps(envTransport, { ownerCtx: ctx }).deps, ctx, ac.signal);
     assert.equal(updatePayloads.length, 3);
     assert.deepEqual(updatePayloads[2].repos, [
       { owner: "org", name: "app", project: "proj-a", branch: "feature@team" },
@@ -2766,25 +2865,27 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
   // TUI tunnel open with localHost "::1" formats [::1]:3000 in approval header
   const tunnelPrompts = [];
   const sentHosts = [];
-  const tunClient = {
-    listTunnels: async () => ({ tunnels: [] }),
-    openTunnel: async (params) => {
-      sentHosts.push(params.localHost);
+  const { transport: tunTransport } = makeFakeTransport({
+    "/cloud-tunnels/tunnels/list": { tunnels: [] },
+    "/cloud-tunnels/tunnels/open": (body) => {
+      sentHosts.push(body?.local_host);
       return {
-        tunnelId: "tun-v6",
-        agentId: SYNTHETIC_IDS.agent,
-        vmId: "vm-1",
-        localHost: params.localHost,
-        localPort: params.localPort,
-        label: "",
-        mode: 1,
-        status: "active",
-        host: "t-v6.example.com",
-        createdAt: "",
-        expiresAt: "",
+        tunnel: makeWireTunnel({
+          tunnel_id: "tun-v6",
+          agent_id: SYNTHETIC_IDS.agent,
+          vm_id: "vm-1",
+          local_host: body?.local_host,
+          local_port: body?.local_port,
+          label: "",
+          mode: 1,
+          status: 2,
+          host: "t-v6.example.com",
+          created_at: "",
+          expires_at: "",
+        }),
       };
     },
-  };
+  });
   const acTun = new AbortController();
   let tStep = 0;
   const tunCtx = makeTuiCtx({
@@ -2803,7 +2904,7 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
       approve: async (p) => { tunnelPrompts.push(promptText(p)); return "once"; },
     },
   });
-  await browseTunnels(makeFlowDeps(tunClient, { ownerCtx: tunCtx }).deps, tunCtx, acTun.signal, SYNTHETIC_IDS.agent);
+  await browseTunnels(  makeFlowDeps(tunTransport, { ownerCtx: tunCtx }).deps, tunCtx, acTun.signal, SYNTHETIC_IDS.agent);
   assert.deepEqual(sentHosts, ["::1"]);
   assert.ok(tunnelPrompts[0].includes("[::1]:3000"), `Expected [::1]:3000 in approval prompt: ${tunnelPrompts[0]}`);
 });
@@ -2814,21 +2915,23 @@ test("R3-1 & R3-2: input-only CIDR blank clears via Clear all; pre-dispatch RMW 
   let sawClearAllOption = false;
   let cidrPromptText = "";
   let sentCidrsPayload = null;
-  const cidrClient = {
-    listPrivateNetworks: async () => ({
-      networks: [{ tunnelId: "net-r3-1", name: "corp-net", status: "ACTIVE", version: 4, sourceCidrs: ["10.0.0.0/8"] }],
-    }),
-    getPrivateNetwork: async () => ({
-      network: { tunnelId: "net-r3-1", name: "corp-net", status: "ACTIVE", version: 4, sourceCidrs: ["10.0.0.0/8"] },
-      cas: [],
-      federationRules: [],
-      defaultGrants: [],
-    }),
-    setPrivateNetworkSourceCidrs: async (params) => {
-      sentCidrsPayload = params.sourceCidrs;
-      return { network: { tunnelId: "net-r3-1", name: "corp-net", status: "ACTIVE", version: 5, sourceCidrs: params.sourceCidrs } };
+  const { transport: cidrTransport } = makeFakeTransport({
+    "/cloud-networks/networks/list": {
+      tunnels: [makeWireNetwork({ tunnel_id: "net-r3-1", name: "corp-net", status: "ACTIVE", version: 4, source_cidrs: ["10.0.0.0/8"] })],
     },
-  };
+    "/cloud-networks/networks/get": {
+      tunnel: makeWireNetwork({ tunnel_id: "net-r3-1", name: "corp-net", status: "ACTIVE", version: 4, source_cidrs: ["10.0.0.0/8"] }),
+      cas: [],
+      federation_rules: [],
+      default_grants: [],
+    },
+    "/cloud-networks/networks/set-source-cidrs": (body) => {
+      sentCidrsPayload = body?.source_cidrs;
+      return {
+        tunnel: makeWireNetwork({ tunnel_id: "net-r3-1", name: "corp-net", status: "ACTIVE", version: 5, source_cidrs: body?.source_cidrs }),
+      };
+    },
+  });
   const acCidr = new AbortController();
   let cStep = 0;
   const cidrCtx = makeTuiCtx({
@@ -2852,7 +2955,7 @@ test("R3-1 & R3-2: input-only CIDR blank clears via Clear all; pre-dispatch RMW 
       approve: async (p) => { cidrPromptText = promptText(p); return "once"; },
     },
   });
-  await browseNetworks(makeFlowDeps(cidrClient, { ownerCtx: cidrCtx }).deps, cidrCtx, acCidr.signal);
+  await browseNetworks(  makeFlowDeps(cidrTransport, { ownerCtx: cidrCtx }).deps, cidrCtx, acCidr.signal);
   assert.equal(sawClearAllOption, true, "blank input-only CIDR entry must reach explicit Clear all option");
   assert.ok(cidrPromptText.includes("REMOVES ALL SOURCE IP RESTRICTIONS"), `missing warning: ${cidrPromptText}`);
   assert.deepEqual(sentCidrsPayload, []);
@@ -2861,7 +2964,7 @@ test("R3-1 & R3-2: input-only CIDR blank clears via Clear all; pre-dispatch RMW 
   // with 502 (unidentified image) before any reconcile POST is sent -> must report not-sent, never ambiguous delivery.
   let getCalls = 0;
   let reconcilePostCalls = 0;
-  const { client: r3Client } = makeClientWithFetch((call) => {
+  const { transport: r3Transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       getCalls++;
       if (getCalls === 1) {
@@ -2893,7 +2996,7 @@ test("R3-1 & R3-2: input-only CIDR blank clears via Clear all; pre-dispatch RMW 
     }
     throw new Error(`Unexpected endpoint: ${call.pathname}`);
   });
-  const { state: r3State } = makeRegisterMock(r3Client, { enableInfraNetworkTools: true });
+  const { state: r3State } = makeRegisterMock(r3Transport, { enableInfraNetworkTools: true });
   const recTool = r3State.tools.get("cosmos_manage_environment");
   const recRes = await recTool.execute(
     "r3-2-pre-dispatch",
@@ -2999,7 +3102,7 @@ test("wave0 S3-2: cosmos_manage_environment shows full scripts past 1,200 chars,
   let snapshotCalls = 0;
   let updateCalls = 0;
   const oversizedExistingDesc = "D".repeat(MAX_APPROVAL_PAYLOAD_CHARS + 5_000);
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/get") {
       return makeJsonResponse({
         details: {
@@ -3028,7 +3131,7 @@ test("wave0 S3-2: cosmos_manage_environment shows full scripts past 1,200 chars,
     }
     throw new Error(`Unexpected endpoint: ${call.pathname}`);
   });
-  const { state } = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const { state } = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const tool = state.tools.get("cosmos_manage_environment");
   const ctx = makeTuiCtx({
     ui: {
@@ -3100,7 +3203,7 @@ test("wave0 S3-2: cosmos_manage_environment shows full scripts past 1,200 chars,
 
 test("wave0 S3-11: cosmos_list_environments returns untrusted: true, cleaned daemon rows, and scrubbed daemonsError", async () => {
   const secretCanary = ["env", "dmn", "canary", "77"].join("_");
-  const { client } = makeClientWithFetch((call) => {
+  const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-environments/environments/list") {
       return makeJsonResponse({
         environment_summaries: [
@@ -3136,7 +3239,7 @@ test("wave0 S3-11: cosmos_list_environments returns untrusted: true, cleaned dae
     }
     throw new Error(`Unexpected endpoint: ${call.pathname}`);
   });
-  const { state } = makeRegisterMock(client, { enableInfraNetworkTools: true });
+  const { state } = makeRegisterMock(transport, { enableInfraNetworkTools: true });
   const tool = state.tools.get("cosmos_list_environments");
   const res = await tool.execute("env-list-w0", { includePoolDaemons: true }, undefined, undefined, makeTuiCtx());
   assert.equal(res.isError, undefined);
@@ -3153,25 +3256,25 @@ test("wave0 S3-11: cosmos_list_environments returns untrusted: true, cleaned dae
 
 test("wave2 L-6: install token detail card keeps tokenId visible while redacting installToken", async () => {
   const rendered = [];
-  const client = {
-    listPrivateNetworks: async () => ({
-      networks: [{ tunnelId: "net-tok-01", name: "Synth Net", version: 1 }],
-    }),
-    getPrivateNetwork: async () => ({
-      network: { tunnelId: "net-tok-01", name: "Synth Net", version: 1, autoApproveCa: false, sourceCidrs: [] },
+  const { transport } = makeFakeTransport({
+    "/cloud-networks/networks/list": {
+      tunnels: [makeWireNetwork({ tunnel_id: "net-tok-01", name: "Synth Net", version: 1 })],
+    },
+    "/cloud-networks/networks/get": {
+      tunnel: makeWireNetwork({ tunnel_id: "net-tok-01", name: "Synth Net", version: 1, auto_approve_ca: false, source_cidrs: [] }),
       cas: [],
-      federationRules: [],
-      defaultGrants: [],
-    }),
-    listPrivateNetworkInstallTokens: async () => ({
+      federation_rules: [],
+      default_grants: [],
+    },
+    "/cloud-networks/install-tokens/list": {
       tokens: [{
-        tokenId: "tok-detail-01",
+        token_id: "tok-detail-01",
         status: "active",
-        expiresAt: "2099-01-01T00:00:00Z",
-        installToken: INSTALL_TOKEN_CANARY,
+        expires_at: "2099-01-01T00:00:00Z",
+        install_token: INSTALL_TOKEN_CANARY,
       }],
-    }),
-  };
+    },
+  });
 
   let visitedTokens = false;
   const ctx = makeTuiCtx({
@@ -3194,12 +3297,336 @@ test("wave2 L-6: install token detail card keeps tokenId visible while redacting
     },
   });
 
-  const { deps } = makeFlowDeps(client, { ownerCtx: ctx });
+  const { deps } = makeFlowDeps(transport, { ownerCtx: ctx });
   const ac = new AbortController();
   await browseNetworks(deps, ctx, ac.signal);
 
   const output = rendered.join("\n");
   assert.ok(output.includes('"tokenId": "tok-detail-01"'), `tokenId JSON detail must stay visible: ${output}`);
   assert.equal(output.includes(INSTALL_TOKEN_CANARY), false, "installToken canary must be redacted");
-  assert.ok(output.includes('"installToken": "[REDACTED]"'), `installToken JSON detail must render [REDACTED]: ${output}`);
+  assert.equal(output.includes("installToken"), false, `installToken must be dropped at the client parser boundary: ${output}`);
+});
+
+// --- Wave 3 transport: Retry-After, stream disposal & credential immutability ---
+
+test("Wave 3 transport: Retry-After, stream disposal & credential immutability", async () => {
+  const makeTrackedBody = (text) => {
+    let canceled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    return { body, wasCanceled: () => canceled };
+  };
+
+  // 1. HTTP 429 with Retry-After delta-seconds "0" cancels suppressed body before retry and retries cleanly.
+  {
+    let attempts = 0;
+    let canceledBeforeRetry = false;
+    const tracked = makeTrackedBody("rate limited");
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 500,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(tracked.body, { status: 429, headers: { "retry-after": "0" } });
+        }
+        canceledBeforeRetry = tracked.wasCanceled();
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const started = Date.now();
+    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(attempts, 2);
+    assert.equal(canceledBeforeRetry, true, "Response body must be canceled before retry dispatch");
+    assert.ok(Date.now() - started < 400, "Retry-After: 0 must not fall back to 500ms backoff");
+  }
+
+  // 2. HTTP 429 with Retry-After delta-seconds "1" cancels suppressed body before retry and honors delay.
+  {
+    let attempts = 0;
+    let canceledBeforeRetry = false;
+    const tracked = makeTrackedBody("rate limited");
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(tracked.body, { status: 429, headers: { "retry-after": "1" } });
+        }
+        canceledBeforeRetry = tracked.wasCanceled();
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const started = Date.now();
+    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(attempts, 2);
+    assert.equal(canceledBeforeRetry, true, "Response body must be canceled before retry dispatch");
+    assert.ok(Date.now() - started >= 900, "Retry-After: 1 must honor delta-seconds delay");
+  }
+
+  // 3. HTTP 429 with Retry-After HTTP-date within 10s cap honors the HTTP-date delay and retries cleanly.
+  {
+    let attempts = 0;
+    const started = Date.now();
+    const httpDate = new Date(started + 2_000).toUTCString();
+    const expectedDelayMs = Math.max(0, Date.parse(httpDate) - started);
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response("slow down", { status: 429, headers: { "retry-after": httpDate } });
+        }
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+    const elapsed = Date.now() - started;
+    assert.deepEqual(res, { ok: true });
+    assert.equal(attempts, 2);
+    assert.ok(elapsed >= Math.max(0, expectedDelayMs - 100), `HTTP-date Retry-After delay not honored: ${elapsed}ms < ${expectedDelayMs}ms`);
+  }
+
+  // 4. HTTP 429 with Retry-After over 10s cap (delta-seconds "60", 309-digit overflow, and far-future HTTP-date) fails immediately with 0 extra fetches.
+  for (const headerValue of ["60", "9".repeat(309), new Date(Date.now() + 60_000).toUTCString()]) {
+    let attempts = 0;
+    const tracked = makeTrackedBody("too long");
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response(tracked.body, { status: 429, headers: { "retry-after": headerValue } });
+      },
+    });
+    const started = Date.now();
+    await assert.rejects(
+      () => transport.postJson("/get-models", {}, { maxRetries: 2 }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "RATE_LIMITED" &&
+        err.status === 429 &&
+        err.retryable === false &&
+        err.fromServer === true,
+    );
+    assert.equal(attempts, 1);
+    assert.equal(tracked.wasCanceled(), true);
+    assert.ok(Date.now() - started < 500, `Over-cap Retry-After (${headerValue}) must fail immediately`);
+  }
+
+  // 5. HTTP 429 with absent Retry-After still uses exponential backoff and retries cleanly.
+  {
+    let attempts = 0;
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 60,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response("rate limited", { status: 429 });
+        }
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const started = Date.now();
+    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+    const elapsed = Date.now() - started;
+    assert.deepEqual(res, { ok: true });
+    assert.equal(attempts, 2);
+    assert.ok(elapsed >= 45, `Absent Retry-After must fall back to retryBaseDelayMs backoff (got ${elapsed}ms)`);
+  }
+
+  // 5b. HTTP 429 with malformed Retry-After fails immediately without echoing raw header text.
+  for (const headerValue of [
+    "bogus",
+    "-5",
+    "1.5",
+    "Rate 1",
+    "Sundayish, 06 Nov 1994 08:49:37 GMT",
+    "Sun, 06 Nov 1994 08:49:37 GMT (bogus)",
+    "Sun, 06 Nov 1994 08:49:37",
+  ]) {
+    let attempts = 0;
+    const tracked = makeTrackedBody("bad header");
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response(tracked.body, { status: 429, headers: { "retry-after": headerValue } });
+      },
+    });
+    const started = Date.now();
+    await assert.rejects(
+      () => transport.postJson("/get-models", {}, { maxRetries: 2 }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "RATE_LIMITED" &&
+        err.status === 429 &&
+        err.retryable === false &&
+        err.fromServer === true &&
+        !err.message.includes(headerValue),
+    );
+    assert.equal(attempts, 1);
+    assert.equal(tracked.wasCanceled(), true);
+    assert.ok(Date.now() - started < 500, `Malformed Retry-After (${headerValue}) must fail immediately`);
+  }
+
+  // 6. Zero-retry mutation (maxRetries: 0) on HTTP 429 does NOT sleep or retry, cancels body, and throws immediately.
+  {
+    let attempts = 0;
+    const tracked = makeTrackedBody("no retry");
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 500,
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response(tracked.body, { status: 429, headers: { "retry-after": "1" } });
+      },
+    });
+    const started = Date.now();
+    await assert.rejects(
+      () => transport.postJson("/cloud-environments/pools/create", {}, { maxRetries: 0 }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "RATE_LIMITED" &&
+        err.status === 429 &&
+        err.fromServer === true,
+    );
+    assert.equal(attempts, 1);
+    assert.equal(tracked.wasCanceled(), true);
+    assert.ok(Date.now() - started < 500, "maxRetries: 0 must not sleep on HTTP 429");
+  }
+
+  // 7. Abort during Retry-After delay rejects promptly with ABORTED.
+  {
+    let attempts = 0;
+    const ac = new AbortController();
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response("wait", { status: 429, headers: { "retry-after": "5" } });
+      },
+    });
+    const timer = setTimeout(() => ac.abort(), 20);
+    const started = Date.now();
+    try {
+      await assert.rejects(
+        () => transport.postJson("/get-models", {}, { maxRetries: 1, signal: ac.signal }),
+        (err) => err instanceof CosmosApiError && err.code === "ABORTED",
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(attempts, 1);
+    assert.ok(Date.now() - started < 500, "Abort during Retry-After must reject promptly");
+  }
+
+  // 8. Non-replayable ReadableStream with maxRetries > 0 rejects immediately with 0 fetches.
+  {
+    let attempts = 0;
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{}"));
+        controller.close();
+      },
+    });
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      fetchImpl: async () => {
+        attempts += 1;
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    await assert.rejects(
+      () => transport.postRaw("/get-models", stream, { maxRetries: 1 }),
+      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
+    );
+    assert.equal(attempts, 0);
+  }
+
+  // 9. Credential mutation immunity (S1B-7): mutating creds after createCosmosTransport has zero effect.
+  {
+    const creds = { tenantURL: SYNTHETIC_TENANT, accessToken: SYNTHETIC_TOKEN };
+    const seen = [];
+    const transport = createCosmosTransport({
+      credentials: creds,
+      fetchImpl: async (url, init = {}) => {
+        seen.push({ url: String(url), auth: init.headers?.Authorization });
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    creds.tenantURL = "https://evil.example";
+    creds.accessToken = "mutated";
+    await transport.postJson("/get-models", {}, { maxRetries: 0 });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, `${SYNTHETIC_TENANT}/get-models`);
+    assert.equal(seen[0].auth, `Bearer ${SYNTHETIC_TOKEN}`);
+  }
+
+  // 10. Non-suppressed retryable responses (429 with absent header, 503) cancel failed body before retry dispatch.
+  for (const status of [429, 503]) {
+    let attempts = 0;
+    let canceledBeforeRetry = false;
+    const tracked = makeTrackedBody("transient failure");
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(tracked.body, { status });
+        }
+        canceledBeforeRetry = tracked.wasCanceled();
+        return makeJsonResponse({ ok: true });
+      },
+    });
+    const res = await transport.postJson("/get-models", {}, { maxRetries: 1 });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(attempts, 2);
+    assert.equal(canceledBeforeRetry, true, `Non-suppressed HTTP ${status} body must be canceled before retry dispatch`);
+  }
+
+  // 11. Real-transport poller regression: over-cap 429 Retry-After stops pollAgentUntilSettled after 1 fetch.
+  {
+    let attempts = 0;
+    const transport = createCosmosTransport({
+      credentials: SYNTHETIC_CREDS,
+      retryBaseDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response("too long", { status: 429, headers: { "retry-after": "60" } });
+      },
+    });
+    await assert.rejects(
+      () =>
+        pollAgentUntilSettled({
+          transport,
+          agentId: SYNTHETIC_IDS.agent,
+          previousMessageIds: new Set(),
+          pollIntervalMs: 1,
+          timeoutMs: 2_000,
+          maxConsecutiveRetryableErrors: 5,
+        }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "RATE_LIMITED" &&
+        err.status === 429 &&
+        err.retryable === false,
+    );
+    assert.equal(attempts, 1);
+  }
 });

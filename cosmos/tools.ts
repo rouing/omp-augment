@@ -1,6 +1,6 @@
-// Facade for Cosmos agent tools: wires defaultCosmosClientFactory and re-exports all v1/v2/v3 symbols.
+// Facade for Cosmos agent tools: wires defaultCosmosTransportFactory and re-exports all v1/v2/v3 symbols.
 
-import { defaultCosmosClientFactory } from "./client.ts";
+import { defaultCosmosTransportFactory } from "./client.ts";
 import { createCosmosToolCallGuard, registerCosmosToolsCore } from "./tools/core.ts";
 import {
   MAX_AGENT_NAME_CHARS,
@@ -11,8 +11,7 @@ import {
   validateRequiredId,
   validateRoutingTarget,
   validateSingleLineInput,
-  type CosmosClientLike,
-  type CosmosDefaultClientFactory,
+  type CosmosDefaultTransportFactory,
   type CosmosToolDefinitionLike,
   type CosmosToolResult,
   type CosmosToolUpdatePayload,
@@ -32,8 +31,7 @@ export {
   validateRequiredId,
   validateRoutingTarget,
   validateSingleLineInput,
-  type CosmosClientLike,
-  type CosmosDefaultClientFactory,
+  type CosmosDefaultTransportFactory,
   type CosmosToolDefinitionLike,
   type CosmosToolResult,
   type CosmosToolUpdatePayload,
@@ -48,5 +46,5 @@ export function registerCosmosTools<TSchema = unknown, TObject extends TSchema =
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime = {},
 ): void {
-  registerCosmosToolsCore(pi, runtime, defaultCosmosClientFactory);
+  registerCosmosToolsCore(pi, runtime, defaultCosmosTransportFactory);
 }

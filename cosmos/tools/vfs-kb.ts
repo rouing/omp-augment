@@ -6,10 +6,22 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  appendVfsComment,
   applyKbSnapshotToDir,
+  ensureVfsFileIdentity,
+  fetchKbSyncSnapshot,
+  fetchVfsChanges,
+  fetchVfsContent,
   formatVfsScopeLabel,
+  getKbManifest,
   listLocalKbRemovals,
+  listVfsComments,
+  listVfsFileVersions,
+  listVfsVersionedFiles,
+  readVfsFileVersion,
+  resolveVfsFileIdentity,
   resolveVfsTarget,
+  uploadVfsFile,
   validateKbTargetDir,
   validateVfsPath,
   validateVfsPathPrefix,
@@ -61,7 +73,6 @@ import {
   LLM_UPLOAD_SECRET_DENYLIST_NOTE,
   readLocalFileForLlmUpload,
   uploadHostedBytes,
-  type CosmosArtifactClientLike,
 } from "../uploads.ts";
 import type { CosmosOpsToolsDeps } from "./ops.ts";
 
@@ -182,15 +193,12 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       const action = params.action;
 
       if (action === "resolve_identity") {
-        if (!client.resolveVfsFileIdentity) {
-          throw new Error("Cosmos client does not support resolveVfsFileIdentity.");
-        }
         const fileId = validateRequiredId(params.fileId, "fileId");
-        const res = await client.resolveVfsFileIdentity({ fileId, signal });
+        const res = await resolveVfsFileIdentity(transport, { fileId, signal });
         const currentPath = cleanVfsPathField(res.currentPath);
         return budgetedFramedPayload(() => ({
           untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
@@ -205,9 +213,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
 
       if (action === "read") {
-        if (!client.fetchVfsContent) {
-          throw new Error("Cosmos client does not support fetchVfsContent.");
-        }
         const target = resolveVfsTarget(
           {
             fileId: params.fileId,
@@ -219,8 +224,8 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         );
         const res =
           target.mode === "file_id"
-            ? await client.fetchVfsContent({ fileId: target.fileId ?? "", signal })
-            : await client.fetchVfsContent({
+            ? await fetchVfsContent(transport, { fileId: target.fileId ?? "", signal })
+            : await fetchVfsContent(transport, {
                 filesystemId: target.filesystemId,
                 spaceId: target.spaceId,
                 paths: [target.path ?? ""],
@@ -257,9 +262,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
 
       if (action === "comments") {
-        if (!client.listVfsComments) {
-          throw new Error("Cosmos client does not support listVfsComments.");
-        }
         const target = resolveVfsTarget({
           fileId: params.fileId,
           filesystemId: params.filesystemId,
@@ -267,7 +269,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           path: params.path,
         });
         const pageToken = validateOptionalId(params.pageToken, "pageToken");
-        const res = await client.listVfsComments({
+        const res = await listVfsComments(transport, {
           ...(target.mode === "file_id"
             ? { fileId: target.fileId }
             : { filesystemId: target.filesystemId, spaceId: target.spaceId, path: target.path }),
@@ -295,10 +297,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         const pageToken = validateOptionalId(params.pageToken, "pageToken");
 
         if (includeDeleted || versioned) {
-          if (!client.listVfsVersionedFiles) {
-            throw new Error("Cosmos client does not support listVfsVersionedFiles.");
-          }
-          const res = await client.listVfsVersionedFiles({
+          const res = await listVfsVersionedFiles(transport, {
             filesystemId: scope.filesystemId,
             spaceId: scope.spaceId,
             includeDeleted,
@@ -327,14 +326,11 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           );
         }
 
-        if (!client.fetchVfsChanges) {
-          throw new Error("Cosmos client does not support fetchVfsChanges.");
-        }
         const afterSeq = params.afterSeq === undefined ? 0 : params.afterSeq;
         if (typeof afterSeq !== "number" || !Number.isSafeInteger(afterSeq) || afterSeq < 0) {
           throw new Error("Invalid afterSeq: expected a non-negative safe integer.");
         }
-        const res = await client.fetchVfsChanges({
+        const res = await fetchVfsChanges(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           afterSeq,
@@ -364,15 +360,12 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
 
       if (action === "list_versions") {
-        if (!client.listVfsFileVersions) {
-          throw new Error("Cosmos client does not support listVfsFileVersions.");
-        }
         const rawPath = readOptionalString(params, "path");
         if (rawPath === undefined) throw new Error("Invalid path: required for list_versions.");
         const validPath = validateVfsPath(rawPath);
         const pathInfo = cleanVfsPathField(validPath);
         const pageToken = validateOptionalId(params.pageToken, "pageToken");
-        const res = await client.listVfsFileVersions({
+        const res = await listVfsFileVersions(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           path: validPath,
@@ -402,9 +395,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
 
       if (action === "read_version") {
-        if (!client.readVfsFileVersion) {
-          throw new Error("Cosmos client does not support readVfsFileVersion.");
-        }
         const rawPath = readOptionalString(params, "path");
         if (rawPath === undefined) throw new Error("Invalid path: required for read_version.");
         const validPath = validateVfsPath(rawPath);
@@ -416,7 +406,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           }
           seq = params.seq;
         }
-        const res = await client.readVfsFileVersion({
+        const res = await readVfsFileVersion(transport, {
           filesystemId: scope.filesystemId,
           spaceId: scope.spaceId,
           path: validPath,
@@ -481,14 +471,10 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       },
       { additionalProperties: false },
     ),
-    async (params, _signal, _onUpdate, _ctx, _settings, client) => {
+    async (params, _signal, _onUpdate, _ctx, _settings, transport) => {
       const action = params.action;
 
       if (action === "commit_text") {
-        if (!client.uploadVfsFile) {
-          throw new Error("Cosmos client does not support uploadVfsFile.");
-        }
-        const uploadVfsFile = client.uploadVfsFile.bind(client);
         const scope = validateVfsScope({
           filesystemId: validateRequiredId(params.filesystemId, "filesystemId"),
           spaceId: validateOptionalId(params.spaceId, "spaceId"),
@@ -514,7 +500,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           ]),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await uploadVfsFile({
+              const res = await uploadVfsFile(transport, {
                 filesystemId: scope.filesystemId,
                 spaceId: scope.spaceId,
                 path: validPath,
@@ -546,10 +532,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
 
       if (action === "ensure_identity") {
-        if (!client.ensureVfsFileIdentity) {
-          throw new Error("Cosmos client does not support ensureVfsFileIdentity.");
-        }
-        const ensureVfsFileIdentity = client.ensureVfsFileIdentity.bind(client);
         const scope = validateVfsScope({
           filesystemId: validateRequiredId(params.filesystemId, "filesystemId"),
           spaceId: validateOptionalId(params.spaceId, "spaceId"),
@@ -565,7 +547,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           ]),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const identity = await ensureVfsFileIdentity({
+              const identity = await ensureVfsFileIdentity(transport, {
                 filesystemId: scope.filesystemId,
                 spaceId: scope.spaceId,
                 path: validPath,
@@ -596,10 +578,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       }
 
       if (action === "append_comment") {
-        if (!client.appendVfsComment) {
-          throw new Error("Cosmos client does not support appendVfsComment.");
-        }
-        const appendVfsComment = client.appendVfsComment.bind(client);
         const kind = params.kind;
         if (typeof kind !== "number" || !Number.isSafeInteger(kind) || kind < 1 || kind > 7) {
           throw new Error("Invalid kind: expected integer 1..7 (excluding 4=DELETED).");
@@ -693,7 +671,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           prompt: buildActionApprovalPrompt(actionLabel, fields),
           commit: async (_freshSettings, pollSignal) => {
             try {
-              const res = await appendVfsComment({
+              const res = await appendVfsComment(transport, {
                 ...(target.mode === "file_id"
                   ? { fileId: target.fileId }
                   : { filesystemId: target.filesystemId, spaceId: target.spaceId, path: target.path }),
@@ -741,12 +719,9 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, client) => {
+    async (params, signal, _ctx, _settings, transport) => {
       if (params.action === "manifest") {
-        if (!client.getKbManifest) {
-          throw new Error("Cosmos client does not support getKbManifest.");
-        }
-        const manifest = await client.getKbManifest({ signal });
+        const manifest = await getKbManifest(transport, { signal });
         return budgetedFramedPayload(() => ({
           untrustedContentLabel: UNTRUSTED_KB_PREVIEW_HEADER,
           version: cleanMetadata(manifest.version) ?? "",
@@ -754,10 +729,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         }));
       }
       if (params.action === "preview_sync") {
-        if (!client.fetchKbSyncSnapshot) {
-          throw new Error("Cosmos client does not support fetchKbSyncSnapshot.");
-        }
-        const snapshot = await client.fetchKbSyncSnapshot({ signal });
+        const snapshot = await fetchKbSyncSnapshot(transport, { signal });
         const version = cleanMetadata(snapshot.version) ?? "";
         return budgetedFramedPayload((budget) => ({
           untrustedContentLabel: UNTRUSTED_KB_PREVIEW_HEADER,
@@ -787,10 +759,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, ctx, _settings, client) => {
-      if (!client.fetchKbSyncSnapshot) {
-        throw new Error("Cosmos client does not support fetchKbSyncSnapshot.");
-      }
+    async (params, signal, _onUpdate, ctx, _settings, transport) => {
       const rawTargetDir = readOptionalString(params, "targetDir");
       if (rawTargetDir === undefined) {
         throw new Error("Invalid targetDir: must be a non-empty string.");
@@ -805,7 +774,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         restrictToRoot: true,
       });
 
-      const snapshot = await client.fetchKbSyncSnapshot({ signal });
+      const snapshot = await fetchKbSyncSnapshot(transport, { signal });
       if (snapshot.nonDeletedCount === 0) {
         throw new Error("remote snapshot has no files; local copy left unchanged");
       }
@@ -867,7 +836,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       },
       { additionalProperties: false },
     ),
-    async (params, _signal, _onUpdate, ctx, _settings, client) => {
+    async (params, _signal, _onUpdate, ctx, _settings, transport) => {
       const target = params.target;
       if (target !== "hosted_artifact" && target !== "vfs") {
         throw new Error('Invalid target: expected "hosted_artifact" or "vfs".');
@@ -875,14 +844,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
       const filePath = validateRequiredId(params.filePath, "filePath");
 
       if (target === "hosted_artifact") {
-        if (!client.createArtifactUpload || !client.finalizeHostedArtifact) {
-          throw new Error("Cosmos client does not support hosted artifact uploads.");
-        }
-        const artifactClient: CosmosArtifactClientLike = {
-          createArtifactUpload: client.createArtifactUpload.bind(client),
-          finalizeHostedArtifact: client.finalizeHostedArtifact.bind(client),
-          deleteHostedArtifact: client.deleteHostedArtifact?.bind(client),
-        };
         const agentId = validateOptionalId(params.agentId, "agentId");
         const file = await readLocalFileForLlmUpload(filePath, ctx.cwd);
         if (file.sizeBytes === 0) {
@@ -903,7 +864,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
           commit: async (_freshSettings, pollSignal) => {
             try {
               const artifact = await uploadHostedBytes({
-                client: artifactClient,
+                transport,
                 bytes,
                 mediaType: file.mediaType,
                 filename: file.filename,
@@ -940,10 +901,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         };
       }
 
-      if (!client.uploadVfsFile) {
-        throw new Error("Cosmos client does not support uploadVfsFile.");
-      }
-      const uploadVfsFile = client.uploadVfsFile.bind(client);
       const scope = validateVfsScope({
         filesystemId: validateRequiredId(params.filesystemId, "filesystemId"),
         spaceId: validateOptionalId(params.spaceId, "spaceId"),
@@ -968,7 +925,7 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         ]),
         commit: async (_freshSettings, pollSignal) => {
           try {
-            const uploaded = await uploadVfsFile({
+            const uploaded = await uploadVfsFile(transport, {
               filesystemId: scope.filesystemId,
               spaceId: scope.spaceId,
               path: vfsPath,
