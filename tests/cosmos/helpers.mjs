@@ -1,10 +1,30 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { COSMOS_TOOL_TIERS } from "../../cosmos/guards.ts";
 import {
   COSMOS_SETTINGS_SCHEMA,
   DEFAULT_COSMOS_SETTINGS,
 } from "../../cosmos/settings.ts";
+
+function toolsForTier(tier) {
+  return new Set(
+    Object.entries(COSMOS_TOOL_TIERS)
+      .filter(([, entryTier]) => entryTier === tier)
+      .map(([name]) => name),
+  );
+}
+
+export const READ_ONLY_COSMOS_TOOLS = toolsForTier("read");
+export const STANDARD_MUTATING_COSMOS_TOOLS = toolsForTier("standard_mutating");
+export const RESIDENT_LIFECYCLE_TOOLS = toolsForTier("resident_lifecycle");
+export const DESTRUCTIVE_SESSION_TOOLS = toolsForTier("destructive_session");
+export const MUTATING_COSMOS_TOOLS = new Set(
+  Object.entries(COSMOS_TOOL_TIERS)
+    .filter(([, entryTier]) => entryTier !== "read")
+    .map(([name]) => name),
+);
+export const ALL_COSMOS_TOOLS = new Set(Object.keys(COSMOS_TOOL_TIERS));
 
 // Strictly synthetic identifiers shared across Cosmos unit tests.
 export const SYNTHETIC_TENANT = "https://tenant-one.augmentcode.com";

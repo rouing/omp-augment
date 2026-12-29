@@ -18,6 +18,7 @@ import {
   isRedactedOutputKey,
   makeInvalidResponseError,
   makeNotFoundError,
+  makeValidationError,
   parseVersionField,
   redactCosmosSecretObject,
   requireNonNegativeSafeInt,
@@ -113,16 +114,6 @@ export const RESERVED_WORKFLOW_KEYS: ReadonlySet<string> = new Set([
 ]);
 const EXTRA_SECRET_DETAIL_RE = /auth|certificate/;
 const WHITESPACE_RE = /\s/;
-
-function makeValidationError(message: string, endpoint: string): CosmosApiError {
-  return new CosmosApiError({
-    message,
-    status: 400,
-    code: "INVALID_INPUT",
-    retryable: false,
-    endpoint,
-  });
-}
 
 function parseJsonString(raw: unknown, field: string, endpoint: string): unknown {
   if (typeof raw !== "string") {

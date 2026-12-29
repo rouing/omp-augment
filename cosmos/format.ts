@@ -4,6 +4,7 @@ import {
   redactCosmosSecretObject,
   sanitizeForDisplay,
   scrubSecretStrings,
+  sliceSafeUtf16,
   stripControlChars,
 } from "./client-core.ts";
 import {
@@ -94,37 +95,12 @@ export const UNTRUSTED_ERROR_LABEL =
 export const COSMOS_SOFT_DELETE_WARNING =
   "DESTRUCTIVE — SOFT DELETE: removes the selected Cosmos resource (restorable until hard-deleted).";
 
-const UNTRUSTED_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
-  [UNTRUSTED_TRANSCRIPT_HEADER, UNTRUSTED_TRANSCRIPT_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_TRANSCRIPT_FOOTER, UNTRUSTED_TRANSCRIPT_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_SKILL_HEADER, UNTRUSTED_SKILL_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_SKILL_FOOTER, UNTRUSTED_SKILL_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_EVENT_HEADER, UNTRUSTED_EVENT_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_EVENT_FOOTER, UNTRUSTED_EVENT_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_TRIGGER_HEADER, UNTRUSTED_TRIGGER_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_TRIGGER_FOOTER, UNTRUSTED_TRIGGER_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_VFS_TEXT_HEADER, UNTRUSTED_VFS_TEXT_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_VFS_TEXT_FOOTER, UNTRUSTED_VFS_TEXT_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_VFS_COMMENTS_HEADER, UNTRUSTED_VFS_COMMENTS_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_VFS_COMMENTS_FOOTER, UNTRUSTED_VFS_COMMENTS_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_KB_PREVIEW_HEADER, UNTRUSTED_KB_PREVIEW_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_KB_PREVIEW_FOOTER, UNTRUSTED_KB_PREVIEW_FOOTER.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_EXPERT_LABEL, UNTRUSTED_EXPERT_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_RESIDENT_LABEL, UNTRUSTED_RESIDENT_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_RESIDENT_VERSION_LABEL, UNTRUSTED_RESIDENT_VERSION_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_WORKFLOW_LABEL, UNTRUSTED_WORKFLOW_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_WEBHOOK_LABEL, UNTRUSTED_WEBHOOK_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_INTEGRATION_LABEL, UNTRUSTED_INTEGRATION_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_ENVIRONMENT_LABEL, UNTRUSTED_ENVIRONMENT_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_TUNNEL_LABEL, UNTRUSTED_TUNNEL_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_NETWORK_LABEL, UNTRUSTED_NETWORK_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_SPACE_LABEL, UNTRUSTED_SPACE_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_PROJECT_LABEL, UNTRUSTED_PROJECT_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_GROUP_LABEL, UNTRUSTED_GROUP_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-  [UNTRUSTED_ERROR_LABEL, UNTRUSTED_ERROR_LABEL.replaceAll("[", "⟦").replaceAll("]", "⟧")],
-];
+const UNTRUSTED_MARKER_RE =
+  /[[［]([\s\p{Pd}]*(?:end[\s\p{Pd}]+untrusted|untrusted)[\s\p{Pd}]+remote[^[［\]］\r\n]*)([\]］]?)/giu;
+const FORGED_HEADER_LINE_RE = /^ {0,3}### /gm;
+const VFS_SCRUB_SLACK_CHARS = 4_096;
 
-const FORMAT_CHARS_RE = /\p{Cf}/gu;
+const FORMAT_CHARS_RE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const ESCAPE_FORMAT_CHARS_RE = /(?![\n\t])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 const EXACT_IDENTIFIER_ESCAPE_RE = /(?! )[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -138,7 +114,7 @@ export function cleanOneLine(value: string | undefined, fallback = "none", maxLe
     .trim();
   if (normalized.length === 0) return fallback;
   if (maxLen !== undefined && normalized.length > maxLen) {
-    return `${normalized.slice(0, Math.max(1, maxLen - 1))}…`;
+    return `${sliceSafeUtf16(normalized, Math.max(1, maxLen - 1))}…`;
   }
   return normalized;
 }
@@ -488,7 +464,7 @@ export function buildActionApprovalPrompt(
         if (!isExisting) {
           callerPayloadChars += rendered.value.length;
           if (callerPayloadChars > MAX_APPROVAL_PAYLOAD_CHARS) {
-            const limitLabel = String(MAX_APPROVAL_PAYLOAD_CHARS).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+            const limitLabel = MAX_APPROVAL_PAYLOAD_CHARS.toLocaleString("en-US");
             throw new Error(
               `Approval payload exceeds the ${limitLabel}-character reviewable limit (${callerPayloadChars} rendered chars). Split or shorten the payload and retry.`,
             );
@@ -524,19 +500,26 @@ export function buildActionApprovalPrompt(
 }
 
 export function neutralizeUntrustedMarkers(text: string): string {
-  let out = sanitizeForDisplay(text);
-  for (const [marker, neutralized] of UNTRUSTED_DELIMITERS) {
-    out = out.replaceAll(marker, neutralized);
-  }
-  return out;
+  return sanitizeForDisplay(text).replace(
+    UNTRUSTED_MARKER_RE,
+    (_match, body: string, close: string) => `⟦${body}${close ? "⟧" : ""}`,
+  );
 }
 
-// Sanitizes, scrubs, and neutralizes each line independently so an unclosed PEM or quote cannot span lines.
+function assembleUntrustedFrame(header: string, body: string, footer: string): string {
+  return [header, neutralizeUntrustedMarkers(body), footer].join("\n");
+}
+
+function escapeTranscriptHeaders(text: string): string {
+  return text.replace(FORGED_HEADER_LINE_RE, (prefix) => `> ${prefix}`);
+}
+
+// Sanitizes, scrubs, and neutralizes each line independently so an unclosed PEM or quote cannot span lines, then re-neutralizes after joining.
 export function formatUntrustedCardLines(label: string, lines: readonly string[]): string[] {
   if (lines.length === 0) return [label];
   const sanitized = lines.map((line) => neutralizeUntrustedMarkers(scrubSecretStrings(line)));
   const clipped = clipTextToBudget(sanitized.join("\n"), MAX_TRANSCRIPT_TOTAL_CHARS).text;
-  return [label, "", ...clipped.split("\n")];
+  return [label, "", ...neutralizeUntrustedMarkers(clipped).split("\n")];
 }
 
 export function formatExpertTarget(expert: CosmosExpert | undefined): string {
@@ -1143,17 +1126,24 @@ export interface FormatTranscriptOptions {
   maxTotalChars?: number;
   includeThinking?: boolean;
   includeToolBlocks?: boolean;
+  forceTotalTruncated?: boolean;
 }
 
-export function clipTextToBudget(text: string, maxTotal: number): { text: string; truncated: boolean } {
-  if (text.length <= maxTotal) return { text, truncated: false };
+export function clipTextToBudget(
+  text: string,
+  maxTotal: number,
+  omittedTail = 0,
+): { text: string; truncated: boolean } {
+  const extraOmitted = omittedTail > 0 && Number.isFinite(omittedTail) ? Math.floor(omittedTail) : 0;
+  if (text.length <= maxTotal && extraOmitted === 0) return { text, truncated: false };
   if (maxTotal <= 0) return { text: "", truncated: true };
-  const probeSuffix = `… [truncated ${text.length} chars]`;
-  if (maxTotal <= probeSuffix.length) return { text: text.slice(0, maxTotal), truncated: true };
-  const keep = Math.max(0, maxTotal - probeSuffix.length);
-  const suffix = `… [truncated ${text.length - keep} chars]`;
-  if (keep + suffix.length <= maxTotal) return { text: `${text.slice(0, keep)}${suffix}`, truncated: true };
-  return { text: text.slice(0, maxTotal), truncated: true };
+  const maxOmitted = text.length + extraOmitted;
+  const probeSuffix = `… [truncated ${maxOmitted} chars]`;
+  if (maxTotal <= probeSuffix.length) return { text: sliceSafeUtf16(text, maxTotal), truncated: true };
+  const keep = Math.max(0, Math.min(text.length, maxTotal - probeSuffix.length));
+  const kept = sliceSafeUtf16(text, keep);
+  const suffix = `… [truncated ${maxOmitted - kept.length} chars]`;
+  return { text: `${kept}${suffix}`, truncated: true };
 }
 
 function renderSanitizedBlock(block: CosmosContentBlock): string {
@@ -1236,6 +1226,52 @@ export function sanitizeBlock(
   };
 }
 
+function packOversizedNewestMessage(
+  header: string,
+  sanitizedBlocks: ReadonlyArray<{ block: CosmosContentBlock; rendered: string; truncated: boolean }>,
+  bodyBudget: number,
+): { entry: string; blocks: CosmosContentBlock[] } {
+  let remaining = Math.max(0, bodyBudget - header.length - 1);
+  const blocksRev: CosmosContentBlock[] = [];
+  const linesRev: string[] = [];
+  for (let j = sanitizedBlocks.length - 1; j >= 0; j--) {
+    const sb = sanitizedBlocks[j];
+    if (!sb || remaining <= 0) break;
+    const lineSep = linesRev.length > 0 ? 1 : 0;
+    const escaped = escapeTranscriptHeaders(sb.rendered);
+    if (lineSep + escaped.length <= remaining) {
+      blocksRev.push(sb.block);
+      linesRev.push(escaped);
+      remaining -= lineSep + escaped.length;
+      continue;
+    }
+    const avail = remaining - lineSep;
+    const trimmed = clipBlock(sb.block, avail);
+    if (trimmed) {
+      let trimmedEscaped = escapeTranscriptHeaders(trimmed.rendered);
+      let finalBlock = trimmed.block;
+      const overflow = trimmedEscaped.length - avail;
+      if (overflow > 0) {
+        const retrimmed = clipBlock(sb.block, Math.max(0, avail - overflow));
+        if (!retrimmed) break;
+        trimmedEscaped = escapeTranscriptHeaders(retrimmed.rendered);
+        finalBlock = retrimmed.block;
+      }
+      if (trimmedEscaped.length <= avail) {
+        blocksRev.push(finalBlock);
+        linesRev.push(trimmedEscaped);
+      }
+    }
+    break;
+  }
+  const lines = linesRev.reverse();
+  const blocks = blocksRev.reverse();
+  return {
+    entry: lines.length > 0 ? `${header}\n${lines.join("\n")}` : header,
+    blocks,
+  };
+}
+
 // Formats remote session messages into filtered, sanitized, bounded copies plus an untrusted-content transcript.
 export function formatSessionTranscript(
   messages: readonly CosmosMessage[],
@@ -1272,7 +1308,7 @@ export function formatSessionTranscript(
   const includedRev: Omit<CosmosMessage, "text" | "createdAt">[] = [];
   let usedChars = 0;
   let truncatedCount = 0;
-  let totalTruncated = slicedByCount;
+  let totalTruncated = slicedByCount || opts.forceTotalTruncated === true;
 
   for (let i = candidateMessages.length - 1; i >= 0; i--) {
     const msg = candidateMessages[i];
@@ -1301,35 +1337,14 @@ export function formatSessionTranscript(
     const role = neutralizeUntrustedMarkers(cleanOneLine(msg.role, "unknown"));
     const id = msg.id ? neutralizeUntrustedMarkers(cleanOneLine(msg.id, "")) : "";
     const header = `### ${role}${id ? ` (${id})` : ""}`;
-    const entryText = `${header}\n${sanitizedBlocks.map((b) => b.rendered).join("\n")}`;
+    const entryText = `${header}\n${sanitizedBlocks.map((b) => escapeTranscriptHeaders(b.rendered)).join("\n")}`;
     const sepLen = chunksRev.length > 0 ? 2 : 0;
 
     if (usedChars + sepLen + entryText.length > bodyBudget) {
       if (chunksRev.length === 0 && header.length <= bodyBudget) {
-        let remaining = Math.max(0, bodyBudget - header.length - 1);
-        const clippedBlocks: CosmosContentBlock[] = [];
-        const clippedLines: string[] = [];
-        for (const sb of sanitizedBlocks) {
-          if (remaining <= 0) break;
-          const lineSep = clippedLines.length > 0 ? 1 : 0;
-          if (lineSep + sb.rendered.length <= remaining) {
-            clippedBlocks.push(sb.block);
-            clippedLines.push(sb.rendered);
-            remaining -= lineSep + sb.rendered.length;
-            continue;
-          }
-          const trimmed = clipBlock(sb.block, remaining - lineSep);
-          if (trimmed) {
-            clippedBlocks.push(trimmed.block);
-            clippedLines.push(trimmed.rendered);
-          }
-          break;
-        }
-        const clippedEntry = clippedLines.length > 0
-          ? `${header}\n${clippedLines.join("\n")}`
-          : header;
-        chunksRev.push(clippedEntry);
-        includedRev.push({ id, role, blocks: clippedBlocks });
+        const packed = packOversizedNewestMessage(header, sanitizedBlocks, bodyBudget);
+        chunksRev.push(packed.entry);
+        includedRev.push({ id, role, blocks: packed.blocks });
         truncatedCount += msgTruncated + 1;
       }
       if (chunksRev.length === 0 && header.length > bodyBudget) {
@@ -1351,7 +1366,8 @@ export function formatSessionTranscript(
   const included = includedRev.reverse();
   const notice = totalTruncated && maxTotalChars >= overhead ? noticeText : "";
   const body = chunks.join("\n\n");
-  const formatted = [UNTRUSTED_TRANSCRIPT_HEADER, notice + body, UNTRUSTED_TRANSCRIPT_FOOTER]
+  const safeBody = neutralizeUntrustedMarkers(notice + body);
+  const formatted = [UNTRUSTED_TRANSCRIPT_HEADER, safeBody, UNTRUSTED_TRANSCRIPT_FOOTER]
     .filter((part) => part.length > 0)
     .join("\n");
 
@@ -1411,8 +1427,12 @@ export function formatUntrustedSkillFiles(
       chunks.push(notice);
     }
   }
-  const body = chunks.length > 0 ? chunks.join("\n\n") : "(no files)";
-  return [UNTRUSTED_SKILL_HEADER, body, UNTRUSTED_SKILL_FOOTER].join("\n");
+  const body = chunks.length > 0
+    ? chunks.join("\n\n")
+    : omittedCount > 0
+      ? "(files omitted to fit size cap)"
+      : "(no files)";
+  return assembleUntrustedFrame(UNTRUSTED_SKILL_HEADER, body, UNTRUSTED_SKILL_FOOTER);
 }
 
 function renderUntrustedEventPayload(payloadJson: string): string {
@@ -1430,8 +1450,9 @@ export function formatUntrustedEventPayload(
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
 ): string {
   const safe = neutralizeUntrustedMarkers(stripControlChars(renderUntrustedEventPayload(payloadJson)));
-  const body = clipTextToBudget(safe, Math.max(0, maxChars)).text;
-  return [UNTRUSTED_EVENT_HEADER, body, UNTRUSTED_EVENT_FOOTER].join("\n");
+  const overhead = UNTRUSTED_EVENT_HEADER.length + UNTRUSTED_EVENT_FOOTER.length + 2;
+  const body = clipTextToBudget(safe, Math.max(0, maxChars - overhead)).text;
+  return assembleUntrustedFrame(UNTRUSTED_EVENT_HEADER, body, UNTRUSTED_EVENT_FOOTER);
 }
 
 export function formatUntrustedTriggerConfig(
@@ -1443,7 +1464,7 @@ export function formatUntrustedTriggerConfig(
   const safe = neutralizeUntrustedMarkers(stripControlChars(rendered));
   const overhead = UNTRUSTED_TRIGGER_HEADER.length + UNTRUSTED_TRIGGER_FOOTER.length + 2;
   const body = clipTextToBudget(safe, Math.max(0, maxChars - overhead)).text;
-  return [UNTRUSTED_TRIGGER_HEADER, body, UNTRUSTED_TRIGGER_FOOTER].join("\n");
+  return assembleUntrustedFrame(UNTRUSTED_TRIGGER_HEADER, body, UNTRUSTED_TRIGGER_FOOTER);
 }
 
 export function formatUntrustedVfsText(
@@ -1451,9 +1472,6 @@ export function formatUntrustedVfsText(
   meta: {
     path?: string;
     fileId?: string;
-    seq?: number;
-    size?: number;
-    modifiedBy?: string;
     maxChars?: number;
     redactSecrets?: boolean;
   },
@@ -1478,14 +1496,17 @@ export function formatUntrustedVfsText(
     };
   }
 
+  const preClipLimit = maxBodyBudget + VFS_SCRUB_SLACK_CHARS;
+  const preClipped = decoded.length > preClipLimit;
+  const sourceText = preClipped ? sliceSafeUtf16(decoded, preClipLimit) : decoded;
+  const omittedTail = preClipped ? decoded.length - sourceText.length : 0;
   const scrubbed = meta.redactSecrets === true
-    ? scrubSecretStrings(decoded)
-    : sanitizeForDisplay(decoded);
-  const safeContent = neutralizeUntrustedMarkers(scrubbed);
-  const clipped = clipTextToBudget(`${header}${safeContent}`, maxBodyBudget);
+    ? scrubSecretStrings(sourceText, preClipped ? { truncatedTail: true } : undefined)
+    : sanitizeForDisplay(sourceText);
+  const clipped = clipTextToBudget(`${header}${scrubbed}`, maxBodyBudget, omittedTail);
   return {
-    text: [UNTRUSTED_VFS_TEXT_HEADER, clipped.text, UNTRUSTED_VFS_TEXT_FOOTER].join("\n"),
-    truncated: clipped.truncated,
+    text: assembleUntrustedFrame(UNTRUSTED_VFS_TEXT_HEADER, clipped.text, UNTRUSTED_VFS_TEXT_FOOTER),
+    truncated: preClipped || clipped.truncated,
     binary: false,
   };
 }
@@ -1552,7 +1573,7 @@ export function formatUntrustedVfsComments(
   }
   const rawBody = chunks.length > 0 ? chunks.join("\n") : "(no comments)";
   const body = clipTextToBudget(rawBody, maxBodyBudget).text;
-  return [UNTRUSTED_VFS_COMMENTS_HEADER, body, UNTRUSTED_VFS_COMMENTS_FOOTER].join("\n");
+  return assembleUntrustedFrame(UNTRUSTED_VFS_COMMENTS_HEADER, body, UNTRUSTED_VFS_COMMENTS_FOOTER);
 }
 
 export function formatUntrustedKbPreview(
@@ -1589,7 +1610,7 @@ export function formatUntrustedKbPreview(
     }
   }
   const body = clipTextToBudget(chunks.join("\n"), maxBodyBudget).text;
-  return [UNTRUSTED_KB_PREVIEW_HEADER, body, UNTRUSTED_KB_PREVIEW_FOOTER].join("\n");
+  return assembleUntrustedFrame(UNTRUSTED_KB_PREVIEW_HEADER, body, UNTRUSTED_KB_PREVIEW_FOOTER);
 }
 
 function extractAttachmentData(entry: unknown): CosmosAttachmentEntry | null {

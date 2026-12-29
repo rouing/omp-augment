@@ -241,8 +241,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
               const formatted = formatUntrustedVfsText(file.content, {
                 path: pathInfo.path,
                 fileId,
-                seq: file.seq,
-                size: file.size,
                 maxChars: budget,
               });
               return {
@@ -431,9 +429,6 @@ export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSch
         return budgetedFramedPayload((budget) => {
           const formatted = formatUntrustedVfsText(res.content, {
             path: pathInfo.path,
-            seq: res.seq,
-            size: res.size,
-            modifiedBy,
             maxChars: Math.min(MAX_VFS_LLM_READ_CHARS, budget),
           });
           return {

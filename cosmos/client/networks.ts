@@ -15,11 +15,13 @@ import {
   isPlainObject,
   isRedactedOutputKey,
   makeInvalidResponseError,
+  makeValidationError,
   parseProtoInt64,
   redactCosmosSecretObject,
   requirePositiveSafeInt,
   requireResponseId,
   requireSingleLineText,
+  validateDisplayName,
   CosmosApiError,
   type CosmosTransport,
   type JsonRecord,
@@ -87,17 +89,7 @@ const RECOGNIZED_ACK_STRING_KEYS = ["status", "message"] as const;
 
 const PRINCIPAL_TYPE_SET: ReadonlySet<string> = new Set(COSMOS_NETWORK_PRINCIPAL_TYPES);
 
-function badRequest(message: string, endpoint: string): CosmosApiError {
-  return new CosmosApiError({
-    message,
-    status: 400,
-    code: "INVALID_INPUT",
-    retryable: false,
-    endpoint,
-  });
-}
-
-function isNetworkRedactedKey(key: string): boolean {
+export function isNetworkRedactedKey(key: string): boolean {
   const canonical = canonicalizeSecurityKey(key);
   if (canonical === "tokenid") return false;
   return canonical === "setupurl" || isRedactedOutputKey(key);
@@ -180,7 +172,7 @@ function postNetworkAckMutation(
 export function validateNetworkIdempotencyKey(key: unknown, endpoint: string): string {
   if (key === undefined) return randomUUID();
   if (typeof key !== "string" || !IDEMPOTENCY_KEY_RE.test(key)) {
-    throw badRequest(
+    throw makeValidationError(
       "Invalid idempotencyKey: must be 1..128 printable ASCII characters without whitespace.",
       endpoint,
     );
@@ -190,11 +182,11 @@ export function validateNetworkIdempotencyKey(key: unknown, endpoint: string): s
 
 export function validateNetworkPrincipal(raw: unknown, endpoint: string): CosmosNetworkPrincipal {
   if (!isRecord(raw)) {
-    throw badRequest("Invalid principal: expected an object.", endpoint);
+    throw makeValidationError("Invalid principal: expected an object.", endpoint);
   }
   const principalType = raw.principalType;
   if (typeof principalType !== "string" || !PRINCIPAL_TYPE_SET.has(principalType)) {
-    throw badRequest(
+    throw makeValidationError(
       `Invalid principalType: expected one of ${COSMOS_NETWORK_PRINCIPAL_TYPES.join(", ")}.`,
       endpoint,
     );
@@ -202,7 +194,7 @@ export function validateNetworkPrincipal(raw: unknown, endpoint: string): Cosmos
   const typed = principalType as CosmosNetworkPrincipalType;
   if (typed === "SELF" || typed === "TENANT") {
     if (raw.principalId !== undefined && raw.principalId !== "") {
-      throw badRequest(`Invalid principalId: must be empty for ${typed}.`, endpoint);
+      throw makeValidationError(`Invalid principalId: must be empty for ${typed}.`, endpoint);
     }
     return { principalType: typed, principalId: "" };
   }
@@ -214,52 +206,52 @@ export function validateNetworkPrincipal(raw: unknown, endpoint: string): Cosmos
 
 export function validateSourceCidr(cidr: unknown, endpoint: string): string {
   if (typeof cidr !== "string" || SINGLE_LINE_DISALLOWED_RE.test(cidr)) {
-    throw badRequest("Invalid source CIDR: must be a single-line string without control characters.", endpoint);
+    throw makeValidationError("Invalid source CIDR: must be a single-line string without control characters.", endpoint);
   }
   const trimmed = cidr.trim();
   if (trimmed.length === 0 || /\s/.test(trimmed) || trimmed.includes("%")) {
-    throw badRequest("Invalid source CIDR: must not be empty or contain whitespace or zone IDs.", endpoint);
+    throw makeValidationError("Invalid source CIDR: must not be empty or contain whitespace or zone IDs.", endpoint);
   }
   const slashIdx = trimmed.indexOf("/");
   if (slashIdx === -1 || trimmed.indexOf("/", slashIdx + 1) !== -1) {
-    throw badRequest("Invalid source CIDR: must contain exactly one '/'.", endpoint);
+    throw makeValidationError("Invalid source CIDR: must contain exactly one '/'.", endpoint);
   }
   const addr = trimmed.slice(0, slashIdx);
   const prefixStr = trimmed.slice(slashIdx + 1);
   if (!CIDR_PREFIX_RE.test(prefixStr)) {
-    throw badRequest("Invalid source CIDR: invalid prefix length.", endpoint);
+    throw makeValidationError("Invalid source CIDR: invalid prefix length.", endpoint);
   }
   const prefix = Number(prefixStr);
   const family = isIP(addr);
   if (family === 4) {
     if (!addr.split(".").every((octet) => IPV4_OCTET_RE.test(octet))) {
-      throw badRequest("Invalid source CIDR: non-canonical leading zeros in IPv4 address.", endpoint);
+      throw makeValidationError("Invalid source CIDR: non-canonical leading zeros in IPv4 address.", endpoint);
     }
     if (prefix === 0) {
-      throw badRequest("Invalid source CIDR: /0 is not allowed.", endpoint);
+      throw makeValidationError("Invalid source CIDR: /0 is not allowed.", endpoint);
     }
     if (prefix < 1 || prefix > 32) {
-      throw badRequest("Invalid source CIDR: IPv4 prefix length must be between 1 and 32.", endpoint);
+      throw makeValidationError("Invalid source CIDR: IPv4 prefix length must be between 1 and 32.", endpoint);
     }
     return trimmed;
   }
   if (family === 6) {
     const canonicalHost = new URL(`http://[${addr}]/`).hostname;
     if (IPV4_MAPPED_IPV6_HOST_RE.test(canonicalHost)) {
-      throw badRequest(
+      throw makeValidationError(
         "Invalid source CIDR: IPv4-mapped IPv6 CIDRs are not allowed; use a native IPv4 CIDR instead.",
         endpoint,
       );
     }
     if (prefix === 0) {
-      throw badRequest("Invalid source CIDR: /0 is not allowed.", endpoint);
+      throw makeValidationError("Invalid source CIDR: /0 is not allowed.", endpoint);
     }
     if (prefix < 1 || prefix > 128) {
-      throw badRequest("Invalid source CIDR: IPv6 prefix length must be between 1 and 128.", endpoint);
+      throw makeValidationError("Invalid source CIDR: IPv6 prefix length must be between 1 and 128.", endpoint);
     }
     return trimmed;
   }
-  throw badRequest("Invalid source CIDR: expected a valid IPv4 or IPv6 CIDR.", endpoint);
+  throw makeValidationError("Invalid source CIDR: expected a valid IPv4 or IPv6 CIDR.", endpoint);
 }
 
 export function validateExpectedPositiveInt(value: unknown, field: string, endpoint: string): number {
@@ -268,21 +260,21 @@ export function validateExpectedPositiveInt(value: unknown, field: string, endpo
 
 export function validateCertificatePem(pem: unknown, endpoint: string): string {
   if (typeof pem !== "string" || pem.trim().length === 0) {
-    throw badRequest("Invalid certificatePem: must be a non-empty string.", endpoint);
+    throw makeValidationError("Invalid certificatePem: must be a non-empty string.", endpoint);
   }
   if (pem.includes("\0")) {
-    throw badRequest("Invalid certificatePem: must not contain NUL bytes.", endpoint);
+    throw makeValidationError("Invalid certificatePem: must not contain NUL bytes.", endpoint);
   }
   if (Buffer.byteLength(pem, "utf8") > MAX_NETWORK_PEM_BYTES) {
-    throw badRequest(`Invalid certificatePem: exceeds ${MAX_NETWORK_PEM_BYTES} UTF-8 bytes.`, endpoint);
+    throw makeValidationError(`Invalid certificatePem: exceeds ${MAX_NETWORK_PEM_BYTES} UTF-8 bytes.`, endpoint);
   }
   if (PRIVATE_KEY_PEM_RE.test(pem)) {
-    throw badRequest("Invalid certificatePem: private keys are not allowed in certificate uploads.", endpoint);
+    throw makeValidationError("Invalid certificatePem: private keys are not allowed in certificate uploads.", endpoint);
   }
   const beginIdx = pem.indexOf(CERT_PEM_BEGIN);
   const endIdx = beginIdx === -1 ? -1 : pem.indexOf(CERT_PEM_END, beginIdx + CERT_PEM_BEGIN.length);
   if (beginIdx === -1 || endIdx === -1) {
-    throw badRequest(
+    throw makeValidationError(
       "Invalid certificatePem: must contain BEGIN CERTIFICATE and END CERTIFICATE markers in order.",
       endpoint,
     );
@@ -292,38 +284,38 @@ export function validateCertificatePem(pem: unknown, endpoint: string): string {
 
 export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
   if (typeof jwksJson !== "string" || jwksJson.trim().length === 0) {
-    throw badRequest("Invalid jwksJson: must be a non-empty JSON string.", endpoint);
+    throw makeValidationError("Invalid jwksJson: must be a non-empty JSON string.", endpoint);
   }
   if (Buffer.byteLength(jwksJson, "utf8") > MAX_NETWORK_JWKS_BYTES) {
-    throw badRequest(`Invalid jwksJson: exceeds ${MAX_NETWORK_JWKS_BYTES} UTF-8 bytes.`, endpoint);
+    throw makeValidationError(`Invalid jwksJson: exceeds ${MAX_NETWORK_JWKS_BYTES} UTF-8 bytes.`, endpoint);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(jwksJson);
   } catch {
-    throw badRequest("Invalid jwksJson: must be valid JSON.", endpoint);
+    throw makeValidationError("Invalid jwksJson: must be valid JSON.", endpoint);
   }
   if (!isPlainObject(parsed)) {
-    throw badRequest("Invalid jwksJson: must parse to a plain JSON object.", endpoint);
+    throw makeValidationError("Invalid jwksJson: must parse to a plain JSON object.", endpoint);
   }
   if (hasPrototypeKeyRecursive(parsed)) {
-    throw badRequest("Invalid jwksJson: disallowed prototype property name.", endpoint);
+    throw makeValidationError("Invalid jwksJson: disallowed prototype property name.", endpoint);
   }
   for (const param of JWK_PRIVATE_KEY_PARAMS) {
     if (Object.hasOwn(parsed, param)) {
-      throw badRequest("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
+      throw makeValidationError("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
     }
   }
   if (!Array.isArray(parsed.keys)) {
-    throw badRequest("Invalid jwksJson: must contain a keys array.", endpoint);
+    throw makeValidationError("Invalid jwksJson: must contain a keys array.", endpoint);
   }
   for (const key of parsed.keys) {
     if (!isPlainObject(key)) {
-      throw badRequest("Invalid jwksJson: every entry in keys must be a plain JSON object.", endpoint);
+      throw makeValidationError("Invalid jwksJson: every entry in keys must be a plain JSON object.", endpoint);
     }
     for (const param of JWK_PRIVATE_KEY_PARAMS) {
       if (Object.hasOwn(key, param)) {
-        throw badRequest("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
+        throw makeValidationError("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
       }
     }
   }
@@ -333,7 +325,7 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
 export function validateOidcIssuerUrl(issuer: unknown, endpoint: string): string {
   const trimmed = requireSingleLineText(issuer, "issuer", endpoint);
   if (!isValidHttpsUrl(trimmed)) {
-    throw badRequest("Invalid issuer: must be an https:// URL without whitespace or userinfo.", endpoint);
+    throw makeValidationError("Invalid issuer: must be an https:// URL without whitespace or userinfo.", endpoint);
   }
   return trimmed;
 }
@@ -575,7 +567,7 @@ export async function listPrivateNetworks(
   const body: JsonRecord = {};
   if (params?.includeArchived !== undefined) {
     if (typeof params.includeArchived !== "boolean") {
-      throw badRequest("Invalid includeArchived: expected a boolean.", endpoint);
+      throw makeValidationError("Invalid includeArchived: expected a boolean.", endpoint);
     }
     body.include_archived = params.includeArchived;
   }
@@ -694,7 +686,7 @@ export async function listPrivateNetworkActivity(
       params.pageSize < 1 ||
       params.pageSize > MAX_ACTIVITY_PAGE_SIZE
     ) {
-      throw badRequest(`Invalid pageSize: must be an integer between 1 and ${MAX_ACTIVITY_PAGE_SIZE}.`, endpoint);
+      throw makeValidationError(`Invalid pageSize: must be an integer between 1 and ${MAX_ACTIVITY_PAGE_SIZE}.`, endpoint);
     }
     body.page_size = params.pageSize;
   }
@@ -769,12 +761,12 @@ export async function createPrivateNetwork(
   params: CreatePrivateNetworkParams,
 ): Promise<CreatePrivateNetworkResult> {
   const endpoint = "/cloud-networks/networks/create";
-  const name = requireSingleLineText(params.name, "name", endpoint);
+  const name = validateDisplayName(params.name, "name", endpoint);
   const idempotencyKey = validateNetworkIdempotencyKey(params.idempotencyKey, endpoint);
   const body: JsonRecord = { idempotency_key: idempotencyKey, name };
   if (params.autoApproveCa !== undefined) {
     if (typeof params.autoApproveCa !== "boolean") {
-      throw badRequest("Invalid autoApproveCa: expected a boolean.", endpoint);
+      throw makeValidationError("Invalid autoApproveCa: expected a boolean.", endpoint);
     }
     body.auto_approve_ca = params.autoApproveCa;
   }
@@ -792,15 +784,15 @@ export async function updatePrivateNetwork(
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
   const expectedVersion = validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint);
   if (params.name === undefined && params.autoApproveCa === undefined) {
-    throw badRequest("Invalid update: at least one of name or autoApproveCa must be provided.", endpoint);
+    throw makeValidationError("Invalid update: at least one of name or autoApproveCa must be provided.", endpoint);
   }
   const body: JsonRecord = { tunnel_id: tunnelId, expected_version: expectedVersion };
   if (params.name !== undefined) {
-    body.name = requireSingleLineText(params.name, "name", endpoint);
+    body.name = validateDisplayName(params.name, "name", endpoint);
   }
   if (params.autoApproveCa !== undefined) {
     if (typeof params.autoApproveCa !== "boolean") {
-      throw badRequest("Invalid autoApproveCa: expected a boolean.", endpoint);
+      throw makeValidationError("Invalid autoApproveCa: expected a boolean.", endpoint);
     }
     body.auto_approve_ca = params.autoApproveCa;
   }
@@ -831,10 +823,10 @@ export async function setPrivateNetworkSourceCidrs(
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
   const expectedVersion = validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint);
   if (!Array.isArray(params.sourceCidrs)) {
-    throw badRequest("Invalid sourceCidrs: expected an array.", endpoint);
+    throw makeValidationError("Invalid sourceCidrs: expected an array.", endpoint);
   }
   if (params.sourceCidrs.length > MAX_SOURCE_CIDRS) {
-    throw badRequest(`Invalid sourceCidrs: exceeds maximum of ${MAX_SOURCE_CIDRS} entries.`, endpoint);
+    throw makeValidationError(`Invalid sourceCidrs: exceeds maximum of ${MAX_SOURCE_CIDRS} entries.`, endpoint);
   }
   const sourceCidrs = params.sourceCidrs.map((cidr) => validateSourceCidr(cidr, endpoint));
   const data = await postNetworkMutation(
@@ -948,7 +940,7 @@ export async function grantPrivateNetworkRoute(
   const route = requireSingleLineText(params.route, "route", endpoint);
   const principal = validateNetworkPrincipal(params.principal, endpoint);
   if (typeof params.granted !== "boolean") {
-    throw badRequest("Invalid granted: expected a boolean.", endpoint);
+    throw makeValidationError("Invalid granted: expected a boolean.", endpoint);
   }
   const expectedRouteGeneration = validateExpectedPositiveInt(
     params.expectedRouteGeneration,
@@ -978,10 +970,10 @@ export async function setPrivateNetworkDefaultGrants(
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
   const expectedVersion = validateExpectedPositiveInt(params.expectedVersion, "expectedVersion", endpoint);
   if (!Array.isArray(params.principals)) {
-    throw badRequest("Invalid principals: expected an array.", endpoint);
+    throw makeValidationError("Invalid principals: expected an array.", endpoint);
   }
   if (params.principals.length > MAX_NETWORK_PRINCIPALS) {
-    throw badRequest(`Invalid principals: exceeds maximum of ${MAX_NETWORK_PRINCIPALS} entries.`, endpoint);
+    throw makeValidationError(`Invalid principals: exceeds maximum of ${MAX_NETWORK_PRINCIPALS} entries.`, endpoint);
   }
   const principals = params.principals.map((principal) =>
     serializePrincipal(validateNetworkPrincipal(principal, endpoint)),

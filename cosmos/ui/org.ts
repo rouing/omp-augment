@@ -3,7 +3,9 @@
 
 import {
   CosmosApiError,
+  asRawString,
   isExplicitRejectionError,
+  isPlainObject,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
 } from "../client-core.ts";
@@ -110,6 +112,7 @@ async function promptLine(
   opSignal: AbortSignal,
   placeholder?: string,
   optional = false,
+  displayName = false,
 ): Promise<{ cancelled: true } | { cancelled: false; value: string | undefined }> {
   if (typeof ctx.ui?.input !== "function") {
     ctx.ui?.notify?.("This action requires interactive input support.", "warning");
@@ -119,7 +122,14 @@ async function promptLine(
   if (raw === undefined || opSignal.aborted) return { cancelled: true };
   if (optional && raw.trim().length === 0) return { cancelled: false, value: undefined };
   try {
-    return { cancelled: false, value: validateSingleLineInput(raw, fieldName, { required: true, maxLength }) };
+    return {
+      cancelled: false,
+      value: validateSingleLineInput(raw, fieldName, {
+        required: true,
+        maxLength,
+        ...(displayName ? { displayName: true } : {}),
+      }),
+    };
   } catch (err) {
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
     return { cancelled: true };
@@ -245,7 +255,7 @@ export async function browseSpaces(
   if (choice.kind === "create") {
     const createSpace = client.createSpace;
     if (typeof createSpace !== "function") return notifyUnsupported(ctx, "creating spaces");
-    const nameRes = await promptLine(ctx, "New space display name", "displayName", MAX_ORG_NAME_CHARS, opSignal, "Display name…");
+    const nameRes = await promptLine(ctx, "New space display name", "displayName", MAX_ORG_NAME_CHARS, opSignal, "Display name…", false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const displayName = nameRes.value;
     const out = await runOrgMutation<CosmosSpace>({
@@ -289,7 +299,7 @@ export async function browseSpaces(
   if (action === "rename") {
     const updateSpace = client.updateSpace;
     if (typeof updateSpace !== "function") return notifyUnsupported(ctx, "renaming spaces");
-    const nameRes = await promptLine(ctx, `Rename space (current: ${cleanOneLine(space.displayName, "(unnamed)", 40)})`, "displayName", MAX_ORG_NAME_CHARS, opSignal, space.displayName);
+    const nameRes = await promptLine(ctx, `Rename space (current: ${cleanOneLine(space.displayName, "(unnamed)", 40)})`, "displayName", MAX_ORG_NAME_CHARS, opSignal, space.displayName, false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const nextName = nameRes.value;
     if (nextName === space.displayName) {
@@ -335,9 +345,9 @@ export async function browseSpaces(
 
 // --- Projects ---
 
-function formatProjectAgents(project: CosmosProject): string {
-  if (project.agents.length === 0) return "(none)";
-  const ids = project.agents.map((agent) => cleanOneLine(agent.agentId, "(unknown)"));
+function formatProjectAgents(agents: readonly { readonly agentId: string }[]): string {
+  if (agents.length === 0) return "(none)";
+  const ids = agents.map((agent) => cleanOneLine(agent.agentId, "(unknown)"));
   return ids.length <= 20 ? ids.join(", ") : `${ids.slice(0, 20).join(", ")} … (+${ids.length - 20} more)`;
 }
 
@@ -367,7 +377,7 @@ export async function browseProjects(
   if (choice.kind === "create") {
     const createProject = client.createProject;
     if (typeof createProject !== "function") return notifyUnsupported(ctx, "creating projects");
-    const nameRes = await promptLine(ctx, "New project name", "name", MAX_ORG_NAME_CHARS, opSignal, "Project name…");
+    const nameRes = await promptLine(ctx, "New project name", "name", MAX_ORG_NAME_CHARS, opSignal, "Project name…", false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const name = nameRes.value;
     const descRes = await promptDescription(ctx, "Project description (optional)", "", opSignal, false);
@@ -396,7 +406,7 @@ export async function browseProjects(
       `Created By: ${cleanOneLine(project.createdBy, "(unknown)")}`,
       `Created At: ${cleanOneLine(project.createdAt, "(unknown)")}`,
       `Updated At: ${cleanOneLine(project.updatedAt, "(unknown)")}`,
-      `Agents (${project.agents.length}): ${formatProjectAgents(project)}`,
+      `Agents (${project.agents.length}): ${formatProjectAgents(project.agents)}`,
     ],
     extraActions: [{ label: "Add agent", value: "add_agent" }, { label: "Remove agent", value: "remove_agent" }, { label: "Delete project", value: "delete" }],
     signal: opSignal,
@@ -529,7 +539,7 @@ export async function browseGroups(
   if (choice.kind === "create") {
     const createGroup = client.createGroup;
     if (typeof createGroup !== "function") return notifyUnsupported(ctx, "creating groups");
-    const nameRes = await promptLine(ctx, "New group name", "name", MAX_ORG_NAME_CHARS, opSignal, "Group name…");
+    const nameRes = await promptLine(ctx, "New group name", "name", MAX_ORG_NAME_CHARS, opSignal, "Group name…", false, true);
     if (nameRes.cancelled || !nameRes.value) return;
     const name = nameRes.value;
     const descRes = await promptDescription(ctx, "Group description (optional)", "", opSignal, false);
@@ -659,7 +669,7 @@ export async function browseGroups(
   if (action === "edit") {
     const updateGroup = client.updateGroup;
     if (typeof updateGroup !== "function") return notifyUnsupported(ctx, "editing groups");
-    const nameRes = await promptLine(ctx, `New group name (blank keeps "${cleanOneLine(group.name, "(unnamed)", 40)}")`, "name", MAX_ORG_NAME_CHARS, opSignal, group.name, true);
+    const nameRes = await promptLine(ctx, `New group name (blank keeps "${cleanOneLine(group.name, "(unnamed)", 40)}")`, "name", MAX_ORG_NAME_CHARS, opSignal, group.name, true, true);
     if (nameRes.cancelled) return;
     const descRes = await promptDescription(ctx, "Group description", group.description, opSignal, true);
     if (descRes.cancelled) return;
@@ -728,18 +738,24 @@ export function inspectCosmosProject(
     }
     const rawProject = await client.getProject(validId, opSignal);
     if (opSignal.aborted) return undefined;
-    const project = redactSecretLeaves(rawProject);
+    const redactedProject = redactSecretLeaves(rawProject);
+    const project = isPlainObject(redactedProject) ? redactedProject : {};
+    const projectIdValue = asRawString(project.projectId) ?? validId;
+    const projectName = asRawString(project.name) ?? "";
+    const projectAgents = Array.isArray(project.agents)
+      ? project.agents.filter(isPlainObject).map((agent) => ({ agentId: asRawString(agent.agentId) ?? "" }))
+      : [];
     const rawLines = [
-      `ID: ${cleanOneLine(project.projectId)}`,
-      `Name: ${cleanOneLine(project.name, "(unnamed)")}`,
-      `Description: ${cleanOneLine(project.description, "(none)", 240)}`,
-      `Created By: ${cleanOneLine(project.createdBy, "(unknown)")}`,
-      `Created At: ${cleanOneLine(project.createdAt, "(unknown)")}`,
-      `Updated At: ${cleanOneLine(project.updatedAt, "(unknown)")}`,
-      `Agents (${project.agents.length}): ${formatProjectAgents(project)}`,
+      `ID: ${cleanOneLine(projectIdValue)}`,
+      `Name: ${cleanOneLine(projectName, "(unnamed)")}`,
+      `Description: ${cleanOneLine(asRawString(project.description) ?? "", "(none)", 240)}`,
+      `Created By: ${cleanOneLine(asRawString(project.createdBy) ?? "", "(unknown)")}`,
+      `Created At: ${cleanOneLine(asRawString(project.createdAt) ?? "", "(unknown)")}`,
+      `Updated At: ${cleanOneLine(asRawString(project.updatedAt) ?? "", "(unknown)")}`,
+      `Agents (${projectAgents.length}): ${formatProjectAgents(projectAgents)}`,
     ];
     return {
-      title: `Project: ${cleanOneLine(project.name || project.projectId, project.projectId, 50)}`,
+      title: `Project: ${cleanOneLine(projectName || projectIdValue, projectIdValue, 50)}`,
       lines: formatUntrustedCardLines(UNTRUSTED_PROJECT_LABEL, rawLines),
     };
   });
@@ -769,36 +785,44 @@ export function inspectCosmosGroup(
       }
       return undefined;
     }
-    const group = redactSecretLeaves(rawGroup);
+    const redactedGroup = redactSecretLeaves(rawGroup);
+    const group = isPlainObject(redactedGroup) ? redactedGroup : {};
+    const groupIdValue = asRawString(group.groupId) ?? validId;
+    const groupName = asRawString(group.name) ?? "";
 
     const rawLines = [
-      `ID: ${cleanOneLine(group.groupId)}`,
-      `Name: ${cleanOneLine(group.name, "(unnamed)")}`,
-      `Description: ${cleanOneLine(group.description, "(none)", 240)}`,
-      `Created By: ${cleanOneLine(group.createdBy, "(unknown)")}`,
-      `Created At: ${cleanOneLine(group.createdAt, "(unknown)")}`,
-      `Updated At: ${cleanOneLine(group.updatedAt, "(unknown)")}`,
+      `ID: ${cleanOneLine(groupIdValue)}`,
+      `Name: ${cleanOneLine(groupName, "(unnamed)")}`,
+      `Description: ${cleanOneLine(asRawString(group.description) ?? "", "(none)", 240)}`,
+      `Created By: ${cleanOneLine(asRawString(group.createdBy) ?? "", "(unknown)")}`,
+      `Created At: ${cleanOneLine(asRawString(group.createdAt) ?? "", "(unknown)")}`,
+      `Updated At: ${cleanOneLine(asRawString(group.updatedAt) ?? "", "(unknown)")}`,
     ];
 
     if (typeof client.listGroupMembers === "function") {
       try {
         const rawMembersRes = await client.listGroupMembers(validId, opSignal);
         if (opSignal.aborted) return undefined;
-        const membersRes = redactSecretLeaves(rawMembersRes);
-        const countLabel = membersRes.truncated
-          ? `at least ${membersRes.members.length}; list truncated`
-          : String(membersRes.members.length);
+        const redactedMembers = redactSecretLeaves(rawMembersRes);
+        const membersRes = isPlainObject(redactedMembers) ? redactedMembers : {};
+        const members = Array.isArray(membersRes.members) ? membersRes.members.filter(isPlainObject) : [];
+        const countLabel = membersRes.truncated === true
+          ? `at least ${members.length}; list truncated`
+          : String(members.length);
         rawLines.push("", `Members (${countLabel}):`);
-        if (membersRes.members.length === 0) {
+        if (members.length === 0) {
           rawLines.push("  (none)");
         } else {
-          for (const member of membersRes.members.slice(0, MAX_INSPECT_GROUP_MEMBERS)) {
-            const alias = member.serviceName || member.email;
-            const aliasPart = alias && alias !== member.userId ? ` · ${cleanOneLine(alias, "", 60)}` : "";
-            rawLines.push(`  - ${cleanOneLine(member.userId, "(unknown)", 80)} [${cleanOneLine(member.principalKind, "unspecified", 24)}]${aliasPart}`);
+          for (const member of members.slice(0, MAX_INSPECT_GROUP_MEMBERS)) {
+            const userId = asRawString(member.userId) ?? "";
+            const alias = asRawString(member.serviceName) || asRawString(member.email);
+            const aliasPart = alias && alias !== userId ? ` · ${cleanOneLine(alias, "", 60)}` : "";
+            rawLines.push(
+              `  - ${cleanOneLine(userId, "(unknown)", 80)} [${cleanOneLine(asRawString(member.principalKind) ?? "", "unspecified", 24)}]${aliasPart}`,
+            );
           }
-          if (membersRes.members.length > MAX_INSPECT_GROUP_MEMBERS) {
-            rawLines.push(`  … (+${membersRes.members.length - MAX_INSPECT_GROUP_MEMBERS} more)`);
+          if (members.length > MAX_INSPECT_GROUP_MEMBERS) {
+            rawLines.push(`  … (+${members.length - MAX_INSPECT_GROUP_MEMBERS} more)`);
           }
         }
       } catch (memberErr) {
@@ -810,7 +834,7 @@ export function inspectCosmosGroup(
     }
 
     return {
-      title: `Group: ${cleanOneLine(group.name || group.groupId, group.groupId, 50)}`,
+      title: `Group: ${cleanOneLine(groupName || groupIdValue, groupIdValue, 50)}`,
       lines: formatUntrustedCardLines(UNTRUSTED_GROUP_LABEL, rawLines),
     };
   });

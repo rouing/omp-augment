@@ -363,6 +363,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       const agentName = validateSingleLineInput(params.agentName, "agentName", {
         required: true,
         maxLength: MAX_AGENT_NAME_CHARS,
+        displayName: true,
       }) as string;
       const model = validateOptionalId(params.model, "model");
       const initialMessage = validateOptionalMessage(params.initialMessage);
@@ -440,6 +441,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       const newName = validateSingleLineInput(params.newName, "newName", {
         required: true,
         maxLength: MAX_AGENT_NAME_CHARS,
+        displayName: true,
       }) as string;
       const agent = await client.getAgent(agentId, signal);
       const prompt = formatApprovalPrompt({

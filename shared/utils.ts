@@ -1,4 +1,4 @@
-// Dependency-free runtime helpers shared by provider/ and shared/.
+// Dependency-free runtime helpers shared by provider/, shared/, and cosmos/.
 
 export interface TokenUsage {
   input: number;

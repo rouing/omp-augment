@@ -5,6 +5,7 @@ import type {
   ExtensionUIContext,
   ToolCallEvent,
 } from "@oh-my-pi/pi-coding-agent";
+import { sanitizeErrorSnippet } from "./client-core.ts";
 import type { CosmosSettings } from "./settings.ts";
 import type { CosmosApprovalPrompt } from "./types.ts";
 
@@ -66,32 +67,8 @@ export const COSMOS_TOOL_TIERS: Readonly<Record<string, CosmosToolTier>> = Objec
   cosmos_upload_local_file: "local_file_upload",
 });
 
-function toolsForTier(tier: CosmosToolTier): ReadonlySet<string> {
-  return new Set(
-    Object.entries(COSMOS_TOOL_TIERS)
-      .filter(([, entryTier]) => entryTier === tier)
-      .map(([name]) => name),
-  );
-}
-
-export const READ_ONLY_COSMOS_TOOLS: ReadonlySet<string> = toolsForTier("read");
-
-export const STANDARD_MUTATING_COSMOS_TOOLS: ReadonlySet<string> = toolsForTier("standard_mutating");
-
-export const RESIDENT_LIFECYCLE_TOOLS: ReadonlySet<string> = toolsForTier("resident_lifecycle");
-
-export const DESTRUCTIVE_SESSION_TOOLS: ReadonlySet<string> = toolsForTier("destructive_session");
-
-export const MUTATING_COSMOS_TOOLS: ReadonlySet<string> = new Set(
-  Object.entries(COSMOS_TOOL_TIERS)
-    .filter(([, entryTier]) => entryTier !== "read")
-    .map(([name]) => name),
-);
-
-export const ALL_COSMOS_TOOLS: ReadonlySet<string> = new Set(Object.keys(COSMOS_TOOL_TIERS));
-
 export function isCosmosToolName(toolName: string): boolean {
-  return toolName.startsWith("cosmos_");
+  return Object.hasOwn(COSMOS_TOOL_TIERS, toolName);
 }
 
 export type CosmosAgentIdentityLike = Partial<ExtensionAgentIdentity>;
@@ -120,13 +97,32 @@ export type CosmosGuardedTuiMutationResult<T> =
   | { ok: true; value: T }
   | { ok: false; reason: string };
 
+export interface CosmosGuardedMutationCancel {
+  readonly cancelled: true;
+  readonly reason: string;
+}
+
+function isPreparedCancelled(value: unknown): value is CosmosGuardedMutationCancel {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "cancelled" in value &&
+    value.cancelled === true &&
+    "reason" in value &&
+    typeof value.reason === "string"
+  );
+}
+
 export interface RunGuardedTuiOnlyMutationOptions<T, TPrepared = undefined> {
   action: string;
   ctx: CosmosExtensionContextLike | undefined;
   getOwnerContext: () => CosmosExtensionContextLike | undefined;
   getSessionEpoch: () => number;
   signal?: AbortSignal;
-  prepare?: () => Promise<TPrepared> | TPrepared;
+  prepare?: () =>
+    | Promise<TPrepared | CosmosGuardedMutationCancel>
+    | TPrepared
+    | CosmosGuardedMutationCancel;
   buildPrompt: (prepared: TPrepared) => CosmosApprovalPrompt;
   execute: (prepared: TPrepared) => Promise<T> | T;
 }
@@ -197,10 +193,11 @@ export async function requestOneShotApproval(
       { signal },
     );
   } catch (err) {
+    const detail = err instanceof Error ? sanitizeErrorSnippet(err.message) : "";
     const message = signal?.aborted
       ? "Approval cancelled (signal aborted)."
-      : err instanceof Error
-        ? `Approval failed: ${err.message}`
+      : detail.length > 0
+        ? `Approval failed: ${detail}`
         : "Approval failed.";
     return { approved: false, reason: message };
   }
@@ -233,7 +230,11 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
   }
   const initialEpoch = opts.getSessionEpoch();
 
-  const prepared = opts.prepare ? await opts.prepare() : (undefined as TPrepared);
+  const preparedResult = opts.prepare ? await opts.prepare() : (undefined as TPrepared);
+  if (isPreparedCancelled(preparedResult)) {
+    return { ok: false, reason: preparedResult.reason };
+  }
+  const prepared = preparedResult;
   if (opts.signal?.aborted) {
     return { ok: false, reason: `Blocked ${opts.action}: cancelled before approval (signal aborted).` };
   }
@@ -306,7 +307,7 @@ function computeDesiredCosmosTools(
   return desired;
 }
 
-// Reconciles active Cosmos tools (stripping unknown cosmos_* names) while preserving every non-Cosmos tool verbatim.
+// Reconciles active Cosmos tools while preserving every non-Cosmos tool verbatim.
 export async function syncCosmosActiveTools(
   pi: CosmosExtensionApiLike,
   ctx: CosmosExtensionContextLike | undefined,
@@ -326,18 +327,15 @@ export async function syncCosmosActiveTools(
   return next;
 }
 
-// Layer 2 guard for tool_call hooks: rejects unknown cosmos_* names, non-main, non-TUI, and disabled opt-in calls.
+// Layer 2 guard for tool_call hooks: rejects non-main, non-TUI, and disabled opt-in calls for registered Cosmos tools.
 export function checkCosmosToolCall(
   toolName: string,
   ctx: CosmosExtensionContextLike | undefined,
   settings: CosmosGuardSettings,
 ): CosmosToolCallBlockResult {
-  if (!isCosmosToolName(toolName)) {
-    return undefined;
-  }
   const tier = Object.hasOwn(COSMOS_TOOL_TIERS, toolName) ? COSMOS_TOOL_TIERS[toolName] : undefined;
-  if (!tier) {
-    return { block: true, reason: `Blocked ${toolName}: unregistered Cosmos tool name.` };
+  if (tier === undefined) {
+    return undefined;
   }
   if (tier === "read") {
     const check = assertMainSession(ctx, toolName);

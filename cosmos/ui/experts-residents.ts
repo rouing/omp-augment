@@ -840,7 +840,7 @@ export async function runLaunchExpertAsSubagent(
   let agentName: string | undefined;
   if (opts.agentName !== undefined) {
     agentName = opts.agentName.trim().length > 0
-      ? validateSingleLineInput(opts.agentName, "agentName", { maxLength: MAX_AGENT_NAME_CHARS })
+      ? validateSingleLineInput(opts.agentName, "agentName", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true })
       : undefined;
   }
   if (opts.agentName === undefined && typeof opts.ctx.ui?.input === "function") {
@@ -851,7 +851,7 @@ export async function runLaunchExpertAsSubagent(
     );
     if (rawName === undefined || opts.opSignal.aborted) return { cancelled: true };
     if (rawName.trim().length > 0) {
-      agentName = validateSingleLineInput(rawName, "agentName", { maxLength: MAX_AGENT_NAME_CHARS });
+      agentName = validateSingleLineInput(rawName, "agentName", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
     }
   }
 
@@ -1020,7 +1020,7 @@ export async function runCreateExpertFlow(
   if (rawName === undefined || opSignal.aborted) return undefined;
   let name: string;
   try {
-    const validated = validateSingleLineInput(rawName, "name", { required: true, maxLength: MAX_AGENT_NAME_CHARS });
+    const validated = validateSingleLineInput(rawName, "name", { required: true, maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
     if (validated === undefined) return undefined;
     name = validated;
   } catch (err) {
@@ -1598,7 +1598,7 @@ export async function runEditExpert(
       nextValue = meta.singleLine
         ? validateSingleLineInput(raw, meta.label, {
           required: true,
-          ...(choice === "name" ? { maxLength: MAX_AGENT_NAME_CHARS } : {}),
+          ...(choice === "name" ? { maxLength: MAX_AGENT_NAME_CHARS, displayName: true } : {}),
         })
         : raw;
     } catch (err) {
@@ -1835,7 +1835,7 @@ export async function runCreateResidentFlow(
   if (rawName === undefined || opSignal.aborted) return undefined;
   let name: string;
   try {
-    const validated = validateSingleLineInput(rawName, "name", { required: true, maxLength: MAX_AGENT_NAME_CHARS });
+    const validated = validateSingleLineInput(rawName, "name", { required: true, maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
     if (validated === undefined) return undefined;
     name = validated;
   } catch (err) {
@@ -2116,7 +2116,7 @@ export async function runEditResidentFlow(
     if (raw === undefined || opSignal.aborted) return;
     if (raw.length === 0) continue;
     try {
-      const next = validateSingleLineInput(raw, "name", { required: true, maxLength: MAX_AGENT_NAME_CHARS });
+      const next = validateSingleLineInput(raw, "name", { required: true, maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
       if (next === undefined) continue;
       stagedName = next === cfg?.name ? undefined : next;
     } catch (err) {

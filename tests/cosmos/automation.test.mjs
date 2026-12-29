@@ -16,11 +16,11 @@ import {
   UNTRUSTED_WEBHOOK_LABEL,
   UNTRUSTED_WORKFLOW_LABEL,
 } from "../../cosmos/format.ts";
+import { checkCosmosToolCall } from "../../cosmos/guards.ts";
 import {
   ALL_COSMOS_TOOLS,
   READ_ONLY_COSMOS_TOOLS,
-  checkCosmosToolCall,
-} from "../../cosmos/guards.ts";
+} from "./helpers.mjs";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
 import { MAX_RESOURCE_ID_CHARS, OVERSIZED_URL_MARKER, boundedUrl } from "../../cosmos/tools-shared.ts";
 import {

@@ -555,6 +555,7 @@ export class CosmosClient {
         code: "INVALID_ORIGIN",
         retryable: false,
         endpoint,
+        notDispatched: true,
       });
     }
     let parsedUrl: URL | undefined;
@@ -572,6 +573,7 @@ export class CosmosClient {
         code: "INVALID_ORIGIN",
         retryable: false,
         endpoint,
+        notDispatched: true,
       });
     }
     const url = parsedUrl.toString();
@@ -679,6 +681,7 @@ export class CosmosClient {
           code: info.code,
           retryable: info.retryable,
           endpoint,
+          fromServer: true,
         });
         if (info.retryable && attempt < opts.maxRetries) continue;
         throw httpErr;

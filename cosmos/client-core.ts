@@ -1,5 +1,11 @@
-// Leaf module: error class, linear-time redaction, field helpers, core wire parsers, and transport contract.
+// Error class, field helpers, core wire parsers, validation helpers, and transport contract.
 
+import {
+  REDACTION_MARKER_RE,
+  SINGLE_LINE_DISALLOWED_RE,
+  hasDisallowedDisplayNameChars,
+  isPlainObject,
+} from "./redaction.ts";
 import {
   COSMOS_AGENT_STATUSES,
   COSMOS_EXECUTION_ENV_BY_CODE,
@@ -29,20 +35,6 @@ import {
   type CosmosVmConfig,
 } from "./types.ts";
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-export const DEFAULT_RETRY_BASE_DELAY_MS = 200;
-export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-export const DEFAULT_MAX_ERROR_BODY_BYTES = 64 * 1024;
-export const MAX_READ_RETRIES = 2;
-export const MAX_AGENT_NAME_CHARS = 120;
-export const MAX_ENV_VAR_NAME_CHARS = 128;
-export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-import {
-  REDACTED_VALUE,
-  SINGLE_LINE_DISALLOWED_RE,
-  isPlainObject,
-} from "./redaction.ts";
-
 export {
   CONTROL_CHAR_RE,
   MAX_ERROR_SNIPPET_CHARS,
@@ -51,7 +43,9 @@ export {
   REDACTED_VALUE,
   REDACTION_MARKER_RE,
   SINGLE_LINE_DISALLOWED_RE,
+  canonicalizeKey,
   canonicalizeSecurityKey,
+  hasDisallowedDisplayNameChars,
   isPlainObject,
   isRedactedOutputKey,
   isSecretLikeKey,
@@ -60,12 +54,22 @@ export {
   sanitizeCosmosErrorMessage,
   sanitizeErrorSnippet,
   sanitizeForDisplay,
-  scrubPemBlocks,
   scrubSecretStrings,
+  sliceSafeUtf16,
   stripControlChars,
 } from "./redaction.ts";
-export const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
-export const OPTIONAL_UNAVAILABLE_STATUSES = new Set([403, 404, 501]);
+
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_RETRY_BASE_DELAY_MS = 200;
+export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_MAX_ERROR_BODY_BYTES = 64 * 1024;
+export const MAX_READ_RETRIES = 2;
+export const MAX_AGENT_NAME_CHARS = 120;
+export const MAX_ENV_VAR_NAME_CHARS = 128;
+export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
+export const OPTIONAL_UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([403, 404, 501]);
 
 export const SUPPRESS_ERROR_BODY_PREFIXES = [
   "/cloud-agents/artifacts/",
@@ -143,7 +147,8 @@ export interface CosmosApiErrorInit {
   code: string;
   retryable: boolean;
   endpoint: string;
-  notDispatched?: boolean;
+  readonly fromServer?: boolean;
+  readonly notDispatched?: boolean;
 }
 
 export class CosmosApiError extends Error {
@@ -152,6 +157,7 @@ export class CosmosApiError extends Error {
   readonly code: string;
   readonly retryable: boolean;
   readonly endpoint: string;
+  readonly fromServer?: boolean;
   readonly notDispatched?: boolean;
 
   constructor(init: CosmosApiErrorInit) {
@@ -164,27 +170,27 @@ export class CosmosApiError extends Error {
     this.retryable = init.retryable;
     this.endpoint = init.endpoint;
     this.remoteDetail = remoteDetail;
+    if (init.fromServer) this.fromServer = true;
     if (init.notDispatched) this.notDispatched = true;
   }
 }
 
-const NON_AMBIGUOUS_ERROR_CODES: Readonly<Record<string, true>> = {
-  MUTATION_REJECTED: true,
-  CONFLICT: true,
-  BAD_REQUEST: true,
-  INVALID_INPUT: true,
-  INVALID_ORIGIN: true,
-  NOT_FOUND: true,
-  FORBIDDEN: true,
-  UNAUTHORIZED: true,
-  UNSUPPORTED_TRANSPORT: true,
-};
-
+// Strict classification order:
+// 1. notDispatched -> not applied (never sent)
+// 2. MUTATION_REJECTED at any status (e.g. 2xx success:false or 502) -> rejected
+// 3. fromServer HTTP 4xx (except 408/429) -> rejected
+// 4. Everything else -> ambiguous
 export function isExplicitRejectionError(err: unknown): boolean {
   if (!(err instanceof CosmosApiError)) return false;
   if (err.notDispatched === true) return true;
-  if (Object.prototype.hasOwnProperty.call(NON_AMBIGUOUS_ERROR_CODES, err.code)) return true;
-  return err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+  if (err.code === "MUTATION_REJECTED") return true;
+  return (
+    err.fromServer === true &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    err.status !== 408 &&
+    err.status !== 429
+  );
 }
 
 export function asString(value: unknown): string | undefined {
@@ -220,10 +226,6 @@ export function lookupField(obj: JsonRecord, keys: readonly string[]): unknown {
 
 export function lookupString(obj: JsonRecord, keys: readonly string[]): string | undefined {
   return asRawString(lookupField(obj, keys));
-}
-
-export function canonicalizeKey(key: string): string {
-  return key.toLowerCase().replace(/[_-]/g, "");
 }
 
 export function classifyHttpStatus(status: number): { code: string; hint: string; retryable: boolean } {
@@ -450,6 +452,20 @@ export function parseAgent(raw: unknown): CosmosAgent {
   };
 }
 
+function lookupWireField(obj: JsonRecord, snake: string, alias?: string): unknown {
+  const camel = snake.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());
+  const pascal = `${camel[0]?.toUpperCase() ?? ""}${camel.slice(1)}`;
+  if (Object.hasOwn(obj, snake) && obj[snake] !== undefined) return obj[snake];
+  if (camel !== snake && Object.hasOwn(obj, camel) && obj[camel] !== undefined) return obj[camel];
+  if (pascal !== camel && Object.hasOwn(obj, pascal) && obj[pascal] !== undefined) return obj[pascal];
+  if (alias !== undefined && Object.hasOwn(obj, alias) && obj[alias] !== undefined) return obj[alias];
+  return undefined;
+}
+
+function lookupWireString(obj: JsonRecord, snake: string, alias?: string): string | undefined {
+  return asRawString(lookupWireField(obj, snake, alias));
+}
+
 export function parseContentBlock(raw: unknown): CosmosContentBlock | null {
   if (typeof raw === "string") {
     return raw.trim().length > 0 ? { kind: "text", text: raw } : null;
@@ -457,18 +473,18 @@ export function parseContentBlock(raw: unknown): CosmosContentBlock | null {
   if (!isRecord(raw)) return null;
   const container = isRecord(raw.block) ? raw.block : raw;
 
-  const textVariant = lookupField(container, ["text", "Text"]);
+  const textVariant = lookupWireField(container, "text");
   if (typeof textVariant === "string") return { kind: "text", text: textVariant };
   if (isRecord(textVariant)) {
-    const text = lookupString(textVariant, ["text", "content"]);
+    const text = lookupWireString(textVariant, "text", "content");
     return text === undefined ? null : { kind: "text", text };
   }
 
-  const toolUse = lookupField(container, ["tool_use", "toolUse", "ToolUse"]);
+  const toolUse = lookupWireField(container, "tool_use");
   if (isRecord(toolUse)) {
-    const toolUseId = lookupString(toolUse, ["tool_use_id", "toolUseId", "id"]) ?? "";
-    const toolName = lookupString(toolUse, ["tool_name", "toolName", "name"]) ?? "";
-    const rawInput = lookupField(toolUse, ["input_json", "inputJson", "input"]);
+    const toolUseId = lookupWireString(toolUse, "tool_use_id", "id") ?? "";
+    const toolName = lookupWireString(toolUse, "tool_name", "name") ?? "";
+    const rawInput = lookupWireField(toolUse, "input_json", "input");
     const inputJson = typeof rawInput === "string"
       ? (rawInput.trim().length > 0 ? rawInput : "{}")
       : rawInput === undefined ? "{}" : JSON.stringify(rawInput);
@@ -476,25 +492,24 @@ export function parseContentBlock(raw: unknown): CosmosContentBlock | null {
     return { kind: "tool_use", toolUseId, toolName, inputJson };
   }
 
-  const toolResult = lookupField(container, ["tool_result", "toolResult", "ToolResult"]);
+  const toolResult = lookupWireField(container, "tool_result");
   if (isRecord(toolResult)) {
-    const toolUseId = lookupString(toolResult, ["tool_use_id", "toolUseId", "id"]);
+    const toolUseId = lookupWireString(toolResult, "tool_use_id", "id");
     if (!toolUseId) return null;
-    const isErrRaw = lookupField(toolResult, ["is_error", "isError"]);
     return {
       kind: "tool_result",
       toolUseId,
-      content: lookupString(toolResult, ["content", "text"]) ?? "",
-      isError: isErrRaw === true,
+      content: lookupWireString(toolResult, "content", "text") ?? "",
+      isError: lookupWireField(toolResult, "is_error") === true,
     };
   }
 
   // Thinking blocks deliberately drop encrypted_content / encryptedContent.
-  const thinking = lookupField(container, ["thinking", "Thinking"]);
+  const thinking = lookupWireField(container, "thinking");
   if (isRecord(thinking)) {
-    const content = lookupString(thinking, ["content", "text"]);
-    const summary = lookupString(thinking, ["summary"]);
-    const provider = lookupString(thinking, ["provider"]);
+    const content = lookupWireString(thinking, "content", "text");
+    const summary = lookupWireString(thinking, "summary");
+    const provider = lookupWireString(thinking, "provider");
     if (content === undefined && summary === undefined) return null;
     return {
       kind: "thinking",
@@ -504,11 +519,11 @@ export function parseContentBlock(raw: unknown): CosmosContentBlock | null {
     };
   }
 
-  const externalEvent = lookupField(container, ["external_event", "externalEvent", "ExternalEvent"]);
+  const externalEvent = lookupWireField(container, "external_event");
   if (isRecord(externalEvent)) {
-    const source = lookupString(externalEvent, ["source"]) ?? "";
-    const eventType = lookupString(externalEvent, ["event_type", "eventType"]) ?? "";
-    const summary = lookupString(externalEvent, ["summary"]) ?? "";
+    const source = lookupWireString(externalEvent, "source") ?? "";
+    const eventType = lookupWireString(externalEvent, "event_type") ?? "";
+    const summary = lookupWireString(externalEvent, "summary") ?? "";
     if (!source && !eventType && !summary) return null;
     return { kind: "external_event", source, eventType, summary };
   }
@@ -539,14 +554,114 @@ export function parseMessage(raw: unknown): CosmosMessage {
   return { id, role, createdAt, blocks, text };
 }
 
+const VM_CONFIG_RECOGNIZED_KEYS: readonly string[] = [
+  "base_image", "baseImage",
+  "base_image_id", "baseImageId",
+  "snapshot_id", "snapshotId",
+  "image_source", "imageSource",
+  "cpu_cores", "cpuCores",
+  "memory_mib", "memoryMib",
+  "timeout_seconds", "timeoutSeconds",
+  "idle_timeout_seconds", "idleTimeoutSeconds",
+  "install_git_credentials", "installGitCredentials",
+  "install_user_secrets", "installUserSecrets",
+  "clone_repos", "cloneRepos",
+  "env_vars", "envVars",
+  "environment_variables",
+];
+
+const MAX_VM_CONFIG_INSPECT_NODES = 1_024;
+
+function hasRecognizedValue(val: unknown): boolean {
+  return val !== undefined && val !== null && !(typeof val === "string" && val.length === 0);
+}
+
+function isDefaultScalar(val: unknown): boolean {
+  return val === undefined || val === null || val === false || val === 0 || val === "";
+}
+
+// Returns -1 when a direct non-default scalar or non-empty array is found, otherwise the count
+// of direct nested records to enqueue on the next BFS frontier.
+function countNestedOrDetectNonDefault(record: JsonRecord): number {
+  let nestedCount = 0;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue;
+    const child = record[key];
+    if (isDefaultScalar(child)) continue;
+    if (Array.isArray(child)) {
+      if (child.length > 0) return -1;
+      continue;
+    }
+    if (isRecord(child)) {
+      nestedCount += 1;
+      continue;
+    }
+    return -1;
+  }
+  return nestedCount;
+}
+
+// Iterative level-atomic BFS over nested records: inspects all direct scalars/arrays in the
+// current depth level first and admits the entire next level only if it fits within the node
+// budget, keeping budget exhaustion permutation-invariant across siblings at every depth.
+function hasNonDefaultValue(root: unknown): boolean {
+  if (isDefaultScalar(root)) return false;
+  if (Array.isArray(root)) return root.length > 0;
+  if (!isRecord(root)) return true;
+
+  const queue: JsonRecord[] = [root];
+  let levelStart = 0;
+  while (levelStart < queue.length) {
+    const levelEnd = queue.length;
+    let nextLevelCount = 0;
+    for (let i = levelStart; i < levelEnd; i += 1) {
+      const record = queue[i];
+      if (!record) continue;
+      const count = countNestedOrDetectNonDefault(record);
+      if (count === -1) return true;
+      nextLevelCount += count;
+    }
+    if (nextLevelCount === 0 || queue.length + nextLevelCount > MAX_VM_CONFIG_INSPECT_NODES) {
+      return false;
+    }
+    for (let i = levelStart; i < levelEnd; i += 1) {
+      const record = queue[i];
+      if (!record) continue;
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const child = record[key];
+        if (isRecord(child)) queue.push(child);
+      }
+    }
+    levelStart = levelEnd;
+  }
+  return false;
+}
+
+function hasMatchingVmConfigField(vm: JsonRecord, nonDefaultOnly: boolean): boolean {
+  const check = nonDefaultOnly ? hasNonDefaultValue : hasRecognizedValue;
+  if (isRecord(vm.resources)) {
+    const resMatched = nonDefaultOnly
+      ? hasNonDefaultValue(vm.resources)
+      : Object.keys(vm.resources).length > 0;
+    if (resMatched) return true;
+  }
+  for (const key of VM_CONFIG_RECOGNIZED_KEYS) {
+    if (Object.hasOwn(vm, key) && check(vm[key])) return true;
+  }
+  return false;
+}
+
 export function parseResidentOverrides(raw: unknown): CosmosResidentOverrides | undefined {
   if (!isRecord(raw)) return undefined;
+  const hasDaemonOrPool = Boolean(asString(raw.daemon_vm_id) || asString(raw.daemon_pool_id));
   let environment: CosmosResidentEnvironmentOverride | undefined;
-  if (isRecord(raw.vm_config)) {
-    const resources = isRecord(raw.vm_config.resources) ? raw.vm_config.resources : undefined;
+  if (isRecord(raw.vm_config) && hasMatchingVmConfigField(raw.vm_config, hasDaemonOrPool)) {
+    const vm = raw.vm_config;
+    const resources = isRecord(vm.resources) ? vm.resources : undefined;
     environment = {
       type: "base_image",
-      baseImageId: asString(raw.vm_config.base_image_id),
+      baseImageId: asString(lookupWireField(vm, "base_image_id")),
       cpuCores: resources ? asNumber(resources.cpu_cores) : undefined,
       memoryMib: resources ? asNumber(resources.memory_mib) : undefined,
     };
@@ -683,71 +798,86 @@ export function makeInvalidResponseError(message: string, status: number, endpoi
   });
 }
 
-export function makeInputError(message: string, endpoint: string): CosmosApiError {
+export function makeValidationError(message: string, endpoint: string, status = 400): CosmosApiError {
   return new CosmosApiError({
     message,
-    status: 0,
+    status,
     code: "INVALID_INPUT",
     retryable: false,
     endpoint,
+    notDispatched: true,
   });
 }
 
-export function makeConflictError(message: string, endpoint: string): CosmosApiError {
+export function makeInputError(message: string, endpoint: string): CosmosApiError {
+  return makeValidationError(message, endpoint, 0);
+}
+
+export function makeConflictError(message: string, endpoint: string, notDispatched?: boolean): CosmosApiError {
   return new CosmosApiError({
     message,
     status: 409,
     code: "CONFLICT",
     retryable: false,
     endpoint,
+    notDispatched,
   });
 }
 
-function makeValidationError(message: string, endpoint: string): CosmosApiError {
-  return new CosmosApiError({
-    message,
-    status: 400,
-    code: "INVALID_INPUT",
-    retryable: false,
-    endpoint,
-  });
+function validateSingleLine(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+  opts: {
+    required?: boolean;
+    maxChars?: number;
+    displayName?: boolean;
+    status?: number;
+  } = {},
+): string {
+  if (typeof raw !== "string") {
+    throw makeValidationError(`Invalid ${field}: expected a string.`, endpoint, opts.status);
+  }
+  const hasDisallowed = opts.displayName
+    ? hasDisallowedDisplayNameChars(raw)
+    : SINGLE_LINE_DISALLOWED_RE.test(raw);
+  if (hasDisallowed) {
+    throw makeValidationError(
+      `Invalid ${field}: must be single-line text without control or invisible characters or newlines.`,
+      endpoint,
+      opts.status,
+    );
+  }
+  const trimmed = raw.trim();
+  if (opts.required && trimmed.length === 0) {
+    throw makeValidationError(`Invalid ${field}: must be non-empty single-line text.`, endpoint, opts.status);
+  }
+  if (opts.maxChars !== undefined && trimmed.length > opts.maxChars) {
+    throw makeValidationError(
+      `Invalid ${field}: exceeds maximum length of ${opts.maxChars} characters.`,
+      endpoint,
+      opts.status,
+    );
+  }
+  return trimmed;
 }
 
 export function requireSingleLineText(raw: unknown, field: string, endpoint: string, maxChars?: number): string {
-  if (typeof raw !== "string") {
-    throw makeValidationError(`Invalid ${field}: expected a string.`, endpoint);
-  }
-  if (SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw makeValidationError(
-      `Invalid ${field}: must be single-line text without control characters or newlines.`,
-      endpoint,
-    );
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    throw makeValidationError(`Invalid ${field}: must be non-empty single-line text.`, endpoint);
-  }
-  if (maxChars !== undefined && trimmed.length > maxChars) {
-    throw makeValidationError(`Invalid ${field}: exceeds maximum length of ${maxChars} characters.`, endpoint);
-  }
-  return trimmed;
+  return validateSingleLine(raw, field, endpoint, { required: true, maxChars });
 }
 
 export function validateSingleLineText(raw: unknown, field: string, endpoint: string, maxChars?: number): string {
-  if (typeof raw !== "string") {
-    throw makeValidationError(`Invalid ${field}: expected a string.`, endpoint);
-  }
-  if (SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw makeValidationError(
-      `Invalid ${field}: must be single-line text without control characters or newlines.`,
-      endpoint,
-    );
-  }
-  const trimmed = raw.trim();
-  if (maxChars !== undefined && trimmed.length > maxChars) {
-    throw makeValidationError(`Invalid ${field}: exceeds maximum length of ${maxChars} characters.`, endpoint);
-  }
-  return trimmed;
+  return validateSingleLine(raw, field, endpoint, { maxChars });
+}
+
+/** Validate a human-facing display name; enforces `maxChars` only when explicitly passed. */
+export function validateDisplayName(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+  maxChars?: number,
+): string {
+  return validateSingleLine(raw, field, endpoint, { required: true, maxChars, displayName: true });
 }
 
 export function requirePositiveSafeInt(raw: unknown, field: string, endpoint: string): number {
@@ -772,13 +902,13 @@ export function validateTagRecord(raw: unknown, field: string, endpoint: string)
   for (const [key, value] of Object.entries(raw)) {
     if (key.trim().length === 0 || key !== key.trim() || SINGLE_LINE_DISALLOWED_RE.test(key)) {
       throw makeValidationError(
-        `Invalid ${field}: tag keys must be non-empty single-line text without leading/trailing whitespace or control characters.`,
+        `Invalid ${field}: tag keys must be non-empty single-line text without leading/trailing whitespace or control or invisible characters.`,
         endpoint,
       );
     }
     if (typeof value !== "string" || SINGLE_LINE_DISALLOWED_RE.test(value)) {
       throw makeValidationError(
-        `Invalid ${field}: tag values must be single-line text without control characters or newlines.`,
+        `Invalid ${field}: tag values must be single-line text without control or invisible characters or newlines.`,
         endpoint,
       );
     }
@@ -788,25 +918,12 @@ export function validateTagRecord(raw: unknown, field: string, endpoint: string)
 }
 
 export function validateSingleLineName(raw: unknown, fieldName: string, endpoint: string): string {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
-  if (
-    typeof raw !== "string" ||
-    trimmed.length === 0 ||
-    trimmed.length > MAX_AGENT_NAME_CHARS ||
-    SINGLE_LINE_DISALLOWED_RE.test(raw)
-  ) {
-    throw makeInputError(
-      `Invalid ${fieldName}: must be 1..${MAX_AGENT_NAME_CHARS} printable single-line characters without control characters or newlines.`,
-      endpoint,
-    );
-  }
-  return trimmed;
-}
-
-export function nonEmptyTrimmed(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return validateSingleLine(raw, fieldName, endpoint, {
+    required: true,
+    maxChars: MAX_AGENT_NAME_CHARS,
+    displayName: true,
+    status: 0,
+  });
 }
 
 export function cloneJsonValue(value: unknown): unknown {
@@ -855,7 +972,7 @@ export function validateEnvVarUpserts(
     if (typeof entry.value !== "string") {
       throw makeInputError(`Invalid environment variable value for ${name}: expected a string.`, endpoint);
     }
-    if (entry.value === REDACTED_VALUE) {
+    if (REDACTION_MARKER_RE.test(entry.value)) {
       throw makeInputError("Refusing to write redacted placeholder as environment variable value.", endpoint);
     }
     seen.add(name);
@@ -864,11 +981,16 @@ export function validateEnvVarUpserts(
   return out;
 }
 
+interface CanonicalEnvVarEntry {
+  readonly name: string;
+  readonly record: JsonRecord;
+}
+
 // Fail closed on non-canonical shapes so a delta merge never drops secrets or sibling keys.
 function extractCanonicalEnvVars(
   raw: unknown,
   endpoint: string,
-): { existing: JsonRecord[]; container: JsonRecord } {
+): { existing: CanonicalEnvVarEntry[]; container: JsonRecord } {
   if (raw === undefined || raw === null) {
     return { existing: [], container: {} };
   }
@@ -907,7 +1029,7 @@ function extractCanonicalEnvVars(
       endpoint,
     );
   }
-  const existing: JsonRecord[] = [];
+  const existing: CanonicalEnvVarEntry[] = [];
   for (const item of raw.variables) {
     const hasInvalidValue =
       isPlainObject(item) &&
@@ -926,7 +1048,7 @@ function extractCanonicalEnvVars(
         endpoint,
       );
     }
-    existing.push(item);
+    existing.push({ name: item.name, record: item });
   }
   return { existing, container: raw };
 }
@@ -958,34 +1080,30 @@ export function mergeCanonicalEnvVars(
 
   const { existing, container } = extractCanonicalEnvVars(rawEnvVars, endpoint);
   if (deleteSet.size > 0) {
-    const existingNames = new Set(existing.map((item) => item.name as string));
+    const existingNames = new Set(existing.map((item) => item.name));
     for (const name of deleteSet) {
       if (!existingNames.has(name)) {
-        throw new CosmosApiError({
-          message: `Cannot delete environment variable ${name}: not present in existing configuration.`,
-          status: 400,
-          code: "INVALID_INPUT",
-          retryable: false,
+        throw makeValidationError(
+          `Cannot delete environment variable ${name}: not present in existing configuration.`,
           endpoint,
-        });
+        );
       }
     }
   }
   const upsertByName = new Map(validatedUpserts.map((entry) => [entry.name, entry.value]));
   const applied = new Set<string>();
   const variables: JsonRecord[] = [];
-  for (const item of existing) {
-    const name = item.name as string;
+  for (const { name, record } of existing) {
     if (deleteSet.has(name)) continue;
     const nextValue = upsertByName.get(name);
     if (nextValue !== undefined) {
       if (!applied.has(name)) {
-        variables.push({ ...item, name, value: nextValue });
+        variables.push({ ...record, name, value: nextValue });
         applied.add(name);
       }
       continue;
     }
-    variables.push(item);
+    variables.push(record);
   }
   for (const entry of validatedUpserts) {
     if (!applied.has(entry.name)) {
@@ -1028,6 +1146,7 @@ export function requirePostRaw(
       code: "UNSUPPORTED_TRANSPORT",
       retryable: false,
       endpoint,
+      notDispatched: true,
     });
   }
   return transport.postRaw;

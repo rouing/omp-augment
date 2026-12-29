@@ -74,11 +74,6 @@ import {
 import { COSMOS_EVENT_SOURCE_TYPE_CODE } from "../cosmos/types.ts";
 import { pollAgentUntilSettled } from "../cosmos/poller.ts";
 import {
-  ALL_COSMOS_TOOLS,
-  DESTRUCTIVE_SESSION_TOOLS,
-  MUTATING_COSMOS_TOOLS,
-  READ_ONLY_COSMOS_TOOLS,
-  RESIDENT_LIFECYCLE_TOOLS,
   checkCosmosToolCall,
   isInteractiveTuiMainSession,
   isMainSession,
@@ -86,6 +81,11 @@ import {
   syncCosmosActiveTools,
 } from "../cosmos/guards.ts";
 import {
+  ALL_COSMOS_TOOLS,
+  DESTRUCTIVE_SESSION_TOOLS,
+  MUTATING_COSMOS_TOOLS,
+  READ_ONLY_COSMOS_TOOLS,
+  RESIDENT_LIFECYCLE_TOOLS,
   makeJsonResponse,
   makeMockPi,
   makeSettings,
@@ -414,6 +414,14 @@ test("cosmos/settings: precedence project (.omp only) > global > env > default, 
     const badProj = loadCosmosSettings({ cwd, homeDir, env: { OMP_COSMOS_SPACE_ID: "env-space" } });
     assert.equal(badProj.settings.defaultSpaceId, "env-space");
     assert.equal(badProj.sources.defaultSpaceId, "env");
+
+    // P1-17: empty string saved in global layer must not shadow env fallback.
+    writeJson(path.join(homeDir, ".omp/plugins/omp-plugins.lock.json"), {
+      settings: { "omp-augment": { defaultSpaceId: "" } },
+    });
+    const emptyGlobal = loadCosmosSettings({ cwd, homeDir, env: { OMP_COSMOS_SPACE_ID: "env-space" } });
+    assert.equal(emptyGlobal.settings.defaultSpaceId, "env-space");
+    assert.equal(emptyGlobal.sources.defaultSpaceId, "env");
     assert.equal(badProj.settings.pollIntervalSeconds, 30);
     assert.equal(badProj.sources.pollIntervalSeconds, "global");
     assert.equal(badProj.settings.requestTimeoutMs, 5000);

@@ -15,12 +15,14 @@ import {
   isPlainObject,
   makeConflictError,
   makeInvalidResponseError,
+  makeValidationError,
   mergeCanonicalEnvVars,
   parseProtoInt64,
   parseVersionField,
   redactCosmosSecretObject,
   requireResponseId,
   requireSingleLineText,
+  validateDisplayName,
   validateEnvVarUpserts,
   validateSingleLineText,
   type CosmosTransport,
@@ -118,16 +120,6 @@ interface BaseImageMutationFields {
   envVarDeletes?: string[];
   tags?: Record<string, string>;
   spaceId?: string;
-}
-
-function makeValidationError(message: string, endpoint: string): CosmosApiError {
-  return new CosmosApiError({
-    message,
-    status: 400,
-    code: "INVALID_INPUT",
-    retryable: false,
-    endpoint,
-  });
 }
 
 function resolveIdempotencyKey(raw: unknown, endpoint: string): string {
@@ -530,7 +522,7 @@ function parseBaseImageVersion(raw: JsonRecord, endpoint: string): CosmosBaseIma
 }
 
 function serializeCreateBaseImage(params: CreateBaseImageParams, endpoint: string): JsonRecord {
-  const displayName = requireSingleLineText(params.displayName, "displayName", endpoint);
+  const displayName = validateDisplayName(params.displayName, "displayName", endpoint);
   const sandboxProviderId =
     params.sandboxProviderId !== undefined
       ? requireSingleLineText(params.sandboxProviderId, "sandboxProviderId", endpoint)
@@ -572,7 +564,7 @@ async function serializeUpdateBaseImage(
       ? requireSingleLineText(fields.sandboxProviderId, "sandboxProviderId", endpoint)
       : undefined;
   const displayName =
-    fields.displayName !== undefined ? requireSingleLineText(fields.displayName, "displayName", endpoint) : undefined;
+    fields.displayName !== undefined ? validateDisplayName(fields.displayName, "displayName", endpoint) : undefined;
   const visibility = fields.visibility !== undefined ? serializeVisibility(fields.visibility, endpoint) : undefined;
   const baseImage =
     fields.baseImage !== undefined ? validateSingleLineText(fields.baseImage, "baseImage", endpoint) : undefined;
@@ -1174,7 +1166,7 @@ export async function duplicateBaseImage(
 ): Promise<CosmosBaseImage> {
   const endpoint = "/cloud-environments/base-images/duplicate";
   const sourceImageId = requireSingleLineText(params.sourceImageId, "sourceImageId", endpoint);
-  const newDisplayName = requireSingleLineText(params.newDisplayName, "newDisplayName", endpoint);
+  const newDisplayName = validateDisplayName(params.newDisplayName, "newDisplayName", endpoint);
   const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const data = await transport.postJson(
     endpoint,
@@ -1506,7 +1498,7 @@ export async function createPool(
   params: CreatePoolParams,
 ): Promise<CosmosDaemonPool> {
   const endpoint = "/cloud-environments/pools/create";
-  const displayName = requireSingleLineText(params.displayName, "displayName", endpoint);
+  const displayName = validateDisplayName(params.displayName, "displayName", endpoint);
   const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const connector = serializePoolConnector(params, endpoint);
   const isolation =
@@ -1541,7 +1533,7 @@ export async function updatePool(
     endpoint,
   );
   const displayName =
-    params.displayName !== undefined ? requireSingleLineText(params.displayName, "displayName", endpoint) : undefined;
+    params.displayName !== undefined ? validateDisplayName(params.displayName, "displayName", endpoint) : undefined;
   const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const connector = serializePoolConnector(params, endpoint);
   const isolation =

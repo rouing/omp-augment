@@ -5,9 +5,14 @@ import { open, type FileHandle } from "node:fs/promises";
 import {
   MAX_REDACT_DEPTH,
   REDACTED_VALUE,
+  asNumber,
+  asRawString,
+  asStringArray,
+  isPlainObject,
   isRedactedOutputKey,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
+  type JsonRecord,
 } from "../client-core.ts";
 import {
   MAX_WEBHOOK_CAPTURED_HEADERS,
@@ -364,7 +369,21 @@ function formatInspectHeaderNames(headers: readonly string[]): string {
   return parts.length > 0 ? parts.join(" · ") : "none";
 }
 
-function formatWorkflowBaseLines(workflow: CosmosWorkflow): string[] {
+type WorkflowBaseDisplay = Pick<
+  CosmosWorkflow,
+  | "workflowId"
+  | "slug"
+  | "name"
+  | "enabled"
+  | "eventSourceId"
+  | "expertId"
+  | "resourceVersion"
+  | "actorUserId"
+  | "perMinuteCreateAgentLimit"
+  | "overrideAutoCleanupOnIdle"
+>;
+
+function formatWorkflowBaseLines(workflow: WorkflowBaseDisplay): string[] {
   return [
     `Workflow ID: ${cleanOneLine(workflow.workflowId, "")}`,
     `Slug: ${cleanOneLine(workflow.slug, "-")}`,
@@ -379,11 +398,26 @@ function formatWorkflowBaseLines(workflow: CosmosWorkflow): string[] {
   ];
 }
 
-function formatWorkflowInspectLines(workflow: CosmosWorkflow): string[] {
-  const lines = formatWorkflowBaseLines(workflow);
-  if (workflow.createdAt) lines.push(`Created At: ${cleanOneLine(workflow.createdAt, "", 48)}`);
-  if (workflow.updatedAt) lines.push(`Updated At: ${cleanOneLine(workflow.updatedAt, "", 48)}`);
-  const filterKeys = workflow.eventFilter ? Object.keys(workflow.eventFilter) : [];
+function formatWorkflowInspectLines(workflow: JsonRecord): string[] {
+  const workflowId = asRawString(workflow.workflowId) ?? "";
+  const lines = formatWorkflowBaseLines({
+    workflowId,
+    slug: asRawString(workflow.slug) ?? "",
+    name: asRawString(workflow.name) ?? "",
+    enabled: workflow.enabled === true,
+    eventSourceId: asRawString(workflow.eventSourceId) ?? "",
+    expertId: asRawString(workflow.expertId) ?? "",
+    resourceVersion: asNumber(workflow.resourceVersion),
+    actorUserId: asRawString(workflow.actorUserId) ?? "",
+    perMinuteCreateAgentLimit: asNumber(workflow.perMinuteCreateAgentLimit),
+    overrideAutoCleanupOnIdle:
+      typeof workflow.overrideAutoCleanupOnIdle === "boolean" ? workflow.overrideAutoCleanupOnIdle : undefined,
+  });
+  const createdAt = asRawString(workflow.createdAt);
+  const updatedAt = asRawString(workflow.updatedAt);
+  if (createdAt) lines.push(`Created At: ${cleanOneLine(createdAt, "", 48)}`);
+  if (updatedAt) lines.push(`Updated At: ${cleanOneLine(updatedAt, "", 48)}`);
+  const filterKeys = isPlainObject(workflow.eventFilter) ? Object.keys(workflow.eventFilter) : [];
   if (filterKeys.length > 0) {
     const shownKeys = filterKeys.slice(0, MAX_INSPECT_FILTER_KEYS).map((k) => cleanOneLine(k, "(key)", 64));
     const suffix = filterKeys.length > MAX_INSPECT_FILTER_KEYS ? ` … (+${filterKeys.length - MAX_INSPECT_FILTER_KEYS} more)` : "";
@@ -391,33 +425,39 @@ function formatWorkflowInspectLines(workflow: CosmosWorkflow): string[] {
   } else {
     lines.push("Event Filter Keys: none");
   }
+  const initialInstructions = asRawString(workflow.initialInstructions);
   lines.push(
-    workflow.initialInstructions && workflow.initialInstructions.length > 0
-      ? `Initial Instructions: present (${workflow.initialInstructions.length} chars; content omitted)`
+    initialInstructions && initialInstructions.length > 0
+      ? `Initial Instructions: present (${initialInstructions.length} chars; content omitted)`
       : "Initial Instructions: none",
   );
+  const description = asRawString(workflow.description);
   lines.push(
-    workflow.description && workflow.description.length > 0
-      ? `Description: ${cleanOneLine(workflow.description, "", MAX_DESCRIPTION_CHARS)}`
+    description && description.length > 0
+      ? `Description: ${cleanOneLine(description, "", MAX_DESCRIPTION_CHARS)}`
       : "Description: none",
   );
   return lines;
 }
 
 // Inspector-only summary: omits webhook URL (may carry query secrets) and accepts only RFC header-name tokens.
-function formatWebhookInspectLines(webhook: CosmosWebhook): string[] {
+function formatWebhookInspectLines(webhook: JsonRecord): string[] {
   const lines = [
-    `Webhook ID: ${cleanOneLine(webhook.webhookId, "")}`,
-    `Type: ${cleanOneLine(webhook.type, "unknown", 48)}`,
-    `Active: ${webhook.active ? "yes" : "no"}`,
+    `Webhook ID: ${cleanOneLine(asRawString(webhook.webhookId) ?? "", "")}`,
+    `Type: ${cleanOneLine(asRawString(webhook.type) ?? "", "unknown", 48)}`,
+    `Active: ${webhook.active === true ? "yes" : "no"}`,
   ];
-  if (webhook.userId) lines.push(`User ID: ${cleanOneLine(webhook.userId, "")}`);
-  if (webhook.tenantId) lines.push(`Tenant ID: ${cleanOneLine(webhook.tenantId, "")}`);
-  if (webhook.createdAt) lines.push(`Created At: ${cleanOneLine(webhook.createdAt, "", 48)}`);
-  lines.push(`Captured Headers: ${formatInspectHeaderNames(webhook.capturedHeaders)}`);
+  const userId = asRawString(webhook.userId);
+  const tenantId = asRawString(webhook.tenantId);
+  const createdAt = asRawString(webhook.createdAt);
+  if (userId) lines.push(`User ID: ${cleanOneLine(userId, "")}`);
+  if (tenantId) lines.push(`Tenant ID: ${cleanOneLine(tenantId, "")}`);
+  if (createdAt) lines.push(`Created At: ${cleanOneLine(createdAt, "", 48)}`);
+  lines.push(`Captured Headers: ${formatInspectHeaderNames(asStringArray(webhook.capturedHeaders))}`);
+  const description = asRawString(webhook.description);
   lines.push(
-    webhook.description && webhook.description.length > 0
-      ? `Description: ${cleanOneLine(webhook.description, "", MAX_DESCRIPTION_CHARS)}`
+    description && description.length > 0
+      ? `Description: ${cleanOneLine(description, "", MAX_DESCRIPTION_CHARS)}`
       : "Description: none",
   );
   return lines;
@@ -438,9 +478,12 @@ export function inspectCosmosWorkflow(
     }
     const rawWorkflow = await client.getWorkflow(validId, opSignal);
     if (opSignal.aborted) return undefined;
-    const workflow = redactSecretLeaves(rawWorkflow);
+    const redactedWorkflow = redactSecretLeaves(rawWorkflow);
+    const workflow = isPlainObject(redactedWorkflow) ? redactedWorkflow : {};
+    const workflowIdValue = asRawString(workflow.workflowId) ?? validId;
+    const workflowName = asRawString(workflow.name) ?? "";
     return {
-      title: `Workflow: ${cleanOneLine(workflow.name || workflow.workflowId, workflow.workflowId, 50)}`,
+      title: `Workflow: ${cleanOneLine(workflowName || workflowIdValue, workflowIdValue, 50)}`,
       lines: formatUntrustedCardLines(UNTRUSTED_WORKFLOW_LABEL, formatWorkflowInspectLines(workflow)),
     };
   });
@@ -461,9 +504,11 @@ export function inspectCosmosWebhook(
     }
     const rawWebhook = await client.getWebhook(validId, opSignal);
     if (opSignal.aborted) return undefined;
-    const webhook = redactSecretLeaves(rawWebhook);
+    const redactedWebhook = redactSecretLeaves(rawWebhook);
+    const webhook = isPlainObject(redactedWebhook) ? redactedWebhook : {};
+    const webhookIdValue = asRawString(webhook.webhookId) ?? validId;
     return {
-      title: `Webhook: ${cleanOneLine(webhook.webhookId, validId, 50)}`,
+      title: `Webhook: ${cleanOneLine(webhookIdValue, validId, 50)}`,
       lines: formatUntrustedCardLines(UNTRUSTED_WEBHOOK_LABEL, formatWebhookInspectLines(webhook)),
     };
   });
@@ -789,7 +834,7 @@ async function runCreateEventSourceFlow(
   }
   const rawName = await ctx.ui.input("Event source name", "My trigger", { signal: opSignal });
   if (rawName === undefined || opSignal.aborted) return;
-  const name = validateSingleLineInput(rawName, "name", { required: true });
+  const name = validateSingleLineInput(rawName, "name", { required: true, displayName: true });
   if (!name) return;
 
   const eventSourceType = await pickFromList(
@@ -882,7 +927,7 @@ async function runPatchEventSourceFlow(
       : "";
     if (rawName === undefined || opSignal.aborted) return;
     if (rawName.trim().length > 0) {
-      const candidate = validateSingleLineInput(rawName, "name", { required: true });
+      const candidate = validateSingleLineInput(rawName, "name", { required: true, displayName: true });
       if (candidate && candidate !== detail.name) nextName = candidate;
     }
 
@@ -1318,7 +1363,7 @@ export async function runCreateWorkflowFlow(
 
     const rawName = await ctx.ui.input("Workflow name", "My workflow", { signal: opSignal });
     if (rawName === undefined || opSignal.aborted) return undefined;
-    const validName = validateSingleLineInput(rawName, "name", { required: true });
+    const validName = validateSingleLineInput(rawName, "name", { required: true, displayName: true });
     if (!validName) return undefined;
     name = validName;
 
@@ -1555,7 +1600,7 @@ export async function runEditWorkflowFlow(
       if (raw === undefined || opSignal.aborted) return undefined;
       if (raw.trim().length === 0) continue;
       try {
-        const candidate = validateSingleLineInput(raw, "name", { required: true });
+        const candidate = validateSingleLineInput(raw, "name", { required: true, displayName: true });
         nextName = candidate && candidate !== workflow.name ? candidate : undefined;
       } catch (err) {
         ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");

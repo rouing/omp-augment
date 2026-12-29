@@ -37,6 +37,7 @@ import type { CosmosClientLike } from "../tools-shared.ts";
 import {
   MAX_VFS_BINARY_READ_BYTES,
   VFS_COMMENT_KIND,
+  isRecord,
   type CosmosVfsChange,
   type CosmosVfsCommentEvent,
   type CosmosVfsScope,
@@ -365,9 +366,6 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     if (signal.aborted) return;
     const formatted = formatUntrustedVfsText(versionContent.content, {
       path: validPath,
-      seq: versionContent.seq,
-      size: versionContent.size,
-      ...(versionContent.modifiedBy ? { modifiedBy: versionContent.modifiedBy } : {}),
       maxChars: MAX_VFS_DISPLAY_CHARS,
     });
     const notes: string[] = [];
@@ -1181,8 +1179,6 @@ async function fetchAndFormatVfsFile(
   const formatted = formatUntrustedVfsText(file.content, {
     path: file.path || validPath,
     ...(file.fileId ? { fileId: file.fileId } : {}),
-    ...(file.seq !== undefined ? { seq: file.seq } : {}),
-    ...(file.size !== undefined ? { size: file.size } : {}),
     maxChars: MAX_VFS_DISPLAY_CHARS,
     redactSecrets,
   });
@@ -1210,24 +1206,30 @@ export async function inspectCosmosVfsFile(
       return undefined;
     }
     const { file, formatted } = result;
-    const safeMeta = redactSecretLeaves({
+    const redactedMeta = redactSecretLeaves({
       path: file.path || validPath,
       fileId: file.fileId,
       mtime: file.mtime,
       seq: file.seq,
       size: file.size,
     });
-    const displayPath = cleanOneLine(safeMeta.path, validPath, 160);
-    const title = `VFS File · ${cleanOneLine(safeMeta.path, validPath, 60)}`;
+    const safeMeta = isRecord(redactedMeta) ? redactedMeta : {};
+    const safePath = typeof safeMeta.path === "string" ? safeMeta.path : undefined;
+    const safeFileId = typeof safeMeta.fileId === "string" ? safeMeta.fileId : undefined;
+    const safeMtime = typeof safeMeta.mtime === "string" ? safeMeta.mtime : undefined;
+    const safeSeq = typeof safeMeta.seq === "number" ? safeMeta.seq : undefined;
+    const safeSize = typeof safeMeta.size === "number" ? safeMeta.size : undefined;
+    const displayPath = cleanOneLine(safePath, validPath, 160);
+    const title = `VFS File · ${cleanOneLine(safePath, validPath, 60)}`;
     if (formatted.binary) {
       const sha256 = createHash("sha256").update(file.content).digest("hex");
       const metadataLines = [
         `Scope: ${formatVfsScopeLabel(scope)}`,
         `Path: ${displayPath}`,
-        `Size: ${formatBytes(safeMeta.size ?? file.content.byteLength)} (${String(file.content.byteLength)} bytes)`,
-        `Seq: ${safeMeta.seq !== undefined ? String(safeMeta.seq) : "unknown"}`,
-        ...(safeMeta.fileId ? [`File ID: ${cleanOneLine(safeMeta.fileId)}`] : []),
-        ...(safeMeta.mtime ? [`Modified: ${cleanOneLine(safeMeta.mtime, "", 64)}`] : []),
+        `Size: ${formatBytes(safeSize ?? file.content.byteLength)} (${String(file.content.byteLength)} bytes)`,
+        `Seq: ${safeSeq !== undefined ? String(safeSeq) : "unknown"}`,
+        ...(safeFileId ? [`File ID: ${cleanOneLine(safeFileId)}`] : []),
+        ...(safeMtime ? [`Modified: ${cleanOneLine(safeMtime, "", 64)}`] : []),
         `SHA-256: ${sha256}`,
         "",
         "Binary / non-UTF-8 content (raw bytes omitted).",

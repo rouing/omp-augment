@@ -517,6 +517,7 @@ export async function updateResident(
     throw makeConflictError(
       `Resident ${residentId} resource_version mismatch (expected ${expectedVersion}, actual ${currentVersion ?? "missing"}).`,
       updateEndpoint,
+      true,
     );
   }
   let scopeWire: 1 | 2;

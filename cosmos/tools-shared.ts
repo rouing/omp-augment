@@ -8,6 +8,7 @@ import type {
 import type { CosmosClient } from "./client.ts";
 import {
   CosmosApiError,
+  hasDisallowedDisplayNameChars,
   MAX_AGENT_NAME_CHARS,
   sanitizeErrorSnippet,
   scrubSecretStrings,
@@ -307,6 +308,7 @@ export type CosmosDefaultClientFactory = (
 export interface SingleLineValidationOptions {
   maxLength?: number;
   required?: boolean;
+  readonly displayName?: boolean;
 }
 
 // Validates printable single-line text, rejecting control/format/newline chars and enforcing optional length cap.
@@ -324,10 +326,13 @@ export function validateSingleLineInput(
   if (typeof raw !== "string") {
     throw new Error(`Invalid ${fieldName}: expected a string.`);
   }
-  if (SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw new Error(`Invalid ${fieldName}: must be printable single-line text without control characters or newlines.`);
-  }
   const trimmed = raw.trim();
+  const disallowed = opts.displayName
+    ? hasDisallowedDisplayNameChars(raw)
+    : SINGLE_LINE_DISALLOWED_RE.test(raw);
+  if (disallowed) {
+    throw new Error(`Invalid ${fieldName}: must be printable single-line text without control or invisible characters.`);
+  }
   if (trimmed.length === 0) {
     throw new Error(`Invalid ${fieldName}: value must not be empty.`);
   }
@@ -346,7 +351,7 @@ export function validateOptionalId(raw: unknown, fieldName: string): string | un
 }
 
 export function validateAgentName(raw: unknown): string | undefined {
-  return validateSingleLineInput(raw, "agentName", { maxLength: MAX_AGENT_NAME_CHARS });
+  return validateSingleLineInput(raw, "agentName", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
 }
 
 export function assertAllowedKeys(

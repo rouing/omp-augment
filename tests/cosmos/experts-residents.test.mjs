@@ -40,9 +40,9 @@ import {
 } from "../../cosmos/format.ts";
 import {
   COSMOS_TOOL_TIERS,
-  RESIDENT_LIFECYCLE_TOOLS,
   checkCosmosToolCall,
 } from "../../cosmos/guards.ts";
+import { RESIDENT_LIFECYCLE_TOOLS } from "./helpers.mjs";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
 import {
   budgetedListPayload,

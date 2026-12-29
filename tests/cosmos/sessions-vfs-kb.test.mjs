@@ -54,6 +54,7 @@ import {
 } from "../../cosmos/types/vfs-kb.ts";
 import { createCosmosCommandHandler } from "../../cosmos/ui.ts";
 import { parseCosmosCommandArgs } from "../../cosmos/ui/hub.ts";
+import { runRenameSession } from "../../cosmos/ui/sessions.ts";
 import { createVfsKbFlows } from "../../cosmos/ui/vfs-kb.ts";
 import {
   isDeniedLlmUploadPath,
@@ -504,6 +505,9 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
         if (targetPath === "conflict.md") {
           return { new_seq: 50, skipped_files: [{ path: "conflict.md", reason: "seq_mismatch" }] };
         }
+        if (targetPath === "partial-a.md") {
+          return { new_seq: 50, skipped_files: [{ path: "partial-a.md", reason: "seq_mismatch" }] };
+        }
         if (targetPath === "skip-null.md") return { new_seq: 50, skipped_files: [null] };
         if (targetPath === "skip-str.md") return { new_seq: 50, skipped_files: ["a.md"] };
         if (targetPath === "skip-bad-type.md") return { new_seq: 50, skipped_files: "oops" };
@@ -579,15 +583,37 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   assert.equal(Buffer.from(verRead.content).toString("utf8"), "old");
   assert.equal(verRead.mtime, "1700000002");
 
-  // skipped_files object, [null], ["a.md"], and non-array all fail with CONFLICT.
-  for (const badPath of ["conflict.md", "skip-null.md", "skip-str.md", "skip-bad-type.md", "skip-bad-obj.md"]) {
+  // S1A-Ctx-2: all requested changes skipped -> MUTATION_REJECTED (unambiguous rejection);
+  // malformed or partially skipped skipped_files -> CONFLICT (ambiguous, notDispatched unset).
+  await assert.rejects(
+    () => commitVfsChanges(transport, {
+      filesystemId: "user",
+      modifiedBy: "user",
+      fileChanges: [{ path: "conflict.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
+    }),
+    (err) => err.code === "MUTATION_REJECTED" && err.notDispatched === undefined,
+    "expected MUTATION_REJECTED with notDispatched unset when every change is skipped",
+  );
+  await assert.rejects(
+    () => commitVfsChanges(transport, {
+      filesystemId: "user",
+      modifiedBy: "user",
+      fileChanges: [
+        { path: "partial-a.md", content: Buffer.from("x"), deleted: false, baseSeq: 1 },
+        { path: "partial-b.md", content: Buffer.from("y"), deleted: false, baseSeq: 1 },
+      ],
+    }),
+    (err) => err.code === "CONFLICT" && err.notDispatched === undefined,
+    "expected CONFLICT with notDispatched unset for partial skip",
+  );
+  for (const badPath of ["skip-null.md", "skip-str.md", "skip-bad-type.md", "skip-bad-obj.md"]) {
     await assert.rejects(
       () => commitVfsChanges(transport, {
         filesystemId: "user",
         modifiedBy: "user",
         fileChanges: [{ path: badPath, content: Buffer.from("x"), deleted: false, baseSeq: 1 }],
       }),
-      (err) => err.code === "CONFLICT",
+      (err) => err.code === "CONFLICT" && err.notDispatched === undefined,
       `expected CONFLICT for ${badPath}`,
     );
   }
@@ -2559,4 +2585,62 @@ test("wave0 A-7: cosmos_vfs_write keeps confirmed write successful when remote f
   assert.equal(res.details.fileIdOmitted, true);
   assert.equal("fileId" in res.details, false);
   assert.ok(JSON.stringify(res.details).length <= 32_000);
+});
+
+test("wave2 D-1: tool and TUI allow displayName variation selector while rejecting ZWJ in identifier fields", async () => {
+  const renamed = [];
+  const client = {
+    getAgent: async (agentId) => ({ agentId, agentName: "Old", status: "IDLE" }),
+    renameAgent: async (agentId, newName) => {
+      renamed.push({ agentId, newName });
+      return { agentId, agentName: newName, status: "IDLE" };
+    },
+  };
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings() }),
+    clientFactory: async () => client,
+  });
+  const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
+  const renameTool = mock.state.tools.get("cosmos_rename_session");
+
+  const okTool = await renameTool.execute(
+    "d1-tool-ok",
+    { agentId: "agent-01", newName: "Deploy ❤️" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(okTool.isError, undefined);
+  assert.deepEqual(renamed[0], { agentId: "agent-01", newName: "Deploy ❤️" });
+
+  const badTool = await renameTool.execute(
+    "d1-tool-bad",
+    { agentId: "api\u200Dkey", newName: "Deploy ❤️" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(badTool.isError, true);
+  assert.match(badTool.content[0].text, /control or invisible characters/i);
+
+  const deps = {
+    loadSettings: () => makeSettings(),
+    getClient: async () => client,
+    runtime: {
+      getAttachment: () => undefined,
+      setAttachment: () => {},
+      getOwnerContext: () => ctx,
+      getSessionEpoch: () => 1,
+    },
+  };
+  const ac = new AbortController();
+  await runRenameSession(deps, ctx, "agent-02", "Deploy ❤️", ac.signal, "Old");
+  assert.deepEqual(renamed[1], { agentId: "agent-02", newName: "Deploy ❤️" });
+
+  await assert.rejects(
+    () => runRenameSession(deps, ctx, "api\u200Dkey", "Deploy ❤️", ac.signal, "Old"),
+    /control or invisible characters/i,
+  );
+  assert.equal(renamed.length, 2);
 });

@@ -89,7 +89,7 @@ function validateOptionalOrgId(raw: unknown, fieldName: string): string | undefi
 
 function validateOrgName(raw: unknown, fieldName: string): string {
   return rejectRedacted(
-    validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_ORG_NAME_CHARS }) as string,
+    validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_ORG_NAME_CHARS, displayName: true }) as string,
     fieldName,
   );
 }

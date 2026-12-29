@@ -980,6 +980,7 @@ export async function runRenameSession(
   const validNewName = validateSingleLineInput(rawName, "newName", {
     required: true,
     maxLength: MAX_AGENT_NAME_CHARS,
+    displayName: true,
   });
   if (!validNewName) return;
 
@@ -1173,6 +1174,7 @@ export async function runStandaloneLaunch(
   const agentName = validateSingleLineInput(rawName, "agentName", {
     required: true,
     maxLength: MAX_AGENT_NAME_CHARS,
+    displayName: true,
   });
   if (!agentName) return;
 

@@ -9,12 +9,20 @@ import {
   MAX_ENV_VAR_NAME_CHARS,
   MAX_REDACT_DEPTH,
   REDACTED_VALUE,
+  asNumber,
+  asRawString,
+  asString,
+  asStringArray,
+  asStringRecord,
+  isPlainObject,
   isRedactedOutputKey,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
+  type JsonRecord,
 } from "../client-core.ts";
 import { validateLoopbackTunnelHost } from "../client/env.ts";
 import {
+  isNetworkRedactedKey,
   validateCertificatePem,
   validateJwksJson,
   validateNetworkPrincipal,
@@ -51,7 +59,6 @@ import {
   type CosmosBaseImageVersion,
   type CosmosBaseImageVisibility,
   type CosmosCloudEnvironment,
-  type CosmosDaemonPool,
   type CosmosEnvironmentOperation,
   type CosmosNetworkGrant,
   type CosmosNetworkPrincipal,
@@ -458,6 +465,7 @@ async function promptOptionalSingleLine(
   title: string,
   placeholder: string,
   opSignal: AbortSignal,
+  displayName = false,
 ): Promise<{ cancelled: true } | { cancelled: false; value: string | undefined }> {
   if (typeof ctx.ui?.input !== "function") {
     ctx.ui?.notify?.("This action requires interactive input support.", "warning");
@@ -467,7 +475,10 @@ async function promptOptionalSingleLine(
   if (raw === undefined || opSignal.aborted) return { cancelled: true };
   if (raw.trim().length === 0) return { cancelled: false, value: undefined };
   try {
-    return { cancelled: false, value: validateSingleLineInput(raw, title) };
+    return {
+      cancelled: false,
+      value: validateSingleLineInput(raw, title, displayName ? { displayName: true } : {}),
+    };
   } catch (err) {
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
     return { cancelled: true };
@@ -479,6 +490,7 @@ async function promptRequiredSingleLine(
   title: string,
   placeholder: string,
   opSignal: AbortSignal,
+  displayName = false,
 ): Promise<string | undefined> {
   if (typeof ctx.ui?.input !== "function") {
     ctx.ui?.notify?.("This action requires interactive input support.", "warning");
@@ -487,7 +499,9 @@ async function promptRequiredSingleLine(
   const raw = await ctx.ui.input(title, placeholder, { signal: opSignal });
   if (raw === undefined || opSignal.aborted) return undefined;
   try {
-    return validateRequiredId(raw, title);
+    return displayName
+      ? validateSingleLineInput(raw, title, { required: true, displayName: true })
+      : validateRequiredId(raw, title);
   } catch (err) {
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
     return undefined;
@@ -553,13 +567,21 @@ async function readBoundedUtf8File(
   }
 }
 
-function formatBudgetedDetailLines(value: unknown): string[] {
-  const redacted = redactCosmosSecretObject(value);
+function formatBudgetedDetailLines(value: unknown, isSecretKey?: (key: string) => boolean): string[] {
+  const redacted = redactCosmosSecretObject(value, MAX_REDACT_DEPTH, isSecretKey);
   const json = JSON.stringify(redacted, null, 2) ?? "null";
   return clipTextToBudget(neutralizeUntrustedMarkers(json), MAX_TRANSCRIPT_TOTAL_CHARS).text.split("\n");
 }
 
-function formatReposSummary(repos: readonly CosmosBaseImageRepo[] | undefined): string {
+interface RepoDisplay {
+  readonly owner: string;
+  readonly name: string;
+  readonly branch?: string;
+  readonly host?: string;
+  readonly project?: string;
+}
+
+function formatReposSummary(repos: readonly RepoDisplay[] | undefined): string {
   if (!repos || repos.length === 0) return "(none)";
   return repos
     .map((r) => {
@@ -665,7 +687,24 @@ function parseVisibility(raw: string | undefined): CosmosBaseImageVisibility | u
   return undefined;
 }
 
-function formatBaseImageDetailLines(img: CosmosBaseImage): string[] {
+interface BaseImageDisplay {
+  readonly imageId: string;
+  readonly displayName: string;
+  readonly status?: string;
+  readonly currentVersion?: string | number;
+  readonly resourceVersion?: string | number;
+  readonly visibility?: string;
+  readonly spaceId?: string;
+  readonly repos?: readonly RepoDisplay[];
+  readonly envVarNames: readonly string[];
+  readonly tags: Readonly<Record<string, string>>;
+  readonly baseImage?: string;
+  readonly refreshEnabled?: boolean;
+  readonly sandboxProviderId?: string;
+  readonly description?: string;
+}
+
+function formatBaseImageDetailLines(img: BaseImageDisplay): string[] {
   return [
     `Image ID: ${cleanOneLine(img.imageId, "")}`,
     `Display Name: ${cleanOneLine(img.displayName, "(unnamed)")}`,
@@ -710,7 +749,170 @@ function formatOperationDetailLines(op: CosmosEnvironmentOperation): string[] {
   return lines;
 }
 
-function formatDaemonPoolDetailLines(pool: CosmosDaemonPool, summary?: CosmosCloudEnvironment): string[] {
+interface PoolStatusDisplay {
+  readonly daemonsOnline?: number;
+  readonly slotsInUse?: number;
+  readonly slotsTotal?: number;
+}
+
+interface DaemonPoolDisplay {
+  readonly id: string;
+  readonly displayName: string;
+  readonly visibility?: string;
+  readonly workspaceIsolation: string;
+  readonly daemonConnectorUserId?: string;
+  readonly daemonConnectorServiceAccountName?: string;
+  readonly resourceVersion?: string | number;
+  readonly spaceId?: string;
+  readonly description?: string;
+}
+
+interface EnvironmentSummaryDisplay {
+  readonly id: string;
+  readonly displayName: string;
+  readonly kind: string;
+  readonly visibility?: string;
+  readonly status?: string;
+  readonly sandboxProviderId?: string;
+  readonly currentVersion?: string | number;
+  readonly poolStatus?: PoolStatusDisplay;
+  readonly unpooled?: {
+    readonly vmId?: string;
+    readonly workspacePath?: string;
+    readonly currentAgentCount?: number;
+    readonly maxAgents?: number;
+  };
+  readonly description?: string;
+}
+
+interface PrivateNetworkDetailDisplay {
+  readonly network: {
+    readonly tunnelId: string;
+    readonly name: string;
+    readonly status?: string;
+    readonly version?: number;
+    readonly tunnelDomain?: string;
+    readonly autoApproveCa?: boolean;
+    readonly sourceCidrs: readonly string[];
+    readonly health?: { readonly status?: string; readonly reasons: readonly string[] };
+    readonly createdAt?: string;
+    readonly updatedAt?: string;
+    readonly archivedAt?: string;
+  };
+  readonly cas: readonly unknown[];
+  readonly federationRules: readonly unknown[];
+  readonly defaultGrants: readonly unknown[];
+}
+
+function toPoolStatusDisplay(raw: unknown): PoolStatusDisplay | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  return {
+    daemonsOnline: asNumber(raw.daemonsOnline),
+    slotsInUse: asNumber(raw.slotsInUse),
+    slotsTotal: asNumber(raw.slotsTotal),
+  };
+}
+
+function toEnvironmentSummaryDisplay(raw: unknown): EnvironmentSummaryDisplay {
+  const obj: JsonRecord = isPlainObject(raw) ? raw : {};
+  const unpooledRaw = isPlainObject(obj.unpooled) ? obj.unpooled : undefined;
+  return {
+    id: asRawString(obj.id) ?? "",
+    displayName: asRawString(obj.displayName) ?? "",
+    kind: asRawString(obj.kind) ?? "unknown",
+    visibility: asRawString(obj.visibility) ?? "unknown",
+    status: asRawString(obj.status) ?? "unknown",
+    sandboxProviderId: asString(obj.sandboxProviderId),
+    currentVersion: asNumber(obj.currentVersion) ?? asString(obj.currentVersion),
+    poolStatus: toPoolStatusDisplay(obj.poolStatus),
+    unpooled: unpooledRaw
+      ? {
+          vmId: asString(unpooledRaw.vmId),
+          workspacePath: asString(unpooledRaw.workspacePath),
+          currentAgentCount: asNumber(unpooledRaw.currentAgentCount),
+          maxAgents: asNumber(unpooledRaw.maxAgents),
+        }
+      : undefined,
+    description: asString(obj.description),
+  };
+}
+
+function toBaseImageDisplay(raw: unknown, safeTags: Readonly<Record<string, string>>): BaseImageDisplay {
+  const obj: JsonRecord = isPlainObject(raw) ? raw : {};
+  const repos = Array.isArray(obj.repos)
+    ? obj.repos.filter(isPlainObject).map((r) => ({
+        owner: asRawString(r.owner) ?? "",
+        name: asRawString(r.name) ?? "",
+        branch: asString(r.branch),
+        host: asString(r.host),
+        project: asString(r.project),
+      }))
+    : undefined;
+  return {
+    imageId: asRawString(obj.imageId) ?? "",
+    displayName: asRawString(obj.displayName) ?? "",
+    status: asRawString(obj.status) ?? "unknown",
+    currentVersion: asNumber(obj.currentVersion) ?? asString(obj.currentVersion),
+    resourceVersion: asNumber(obj.resourceVersion) ?? asString(obj.resourceVersion),
+    visibility: asRawString(obj.visibility) ?? "unknown",
+    spaceId: asRawString(obj.spaceId) ?? "",
+    repos,
+    envVarNames: asStringArray(obj.envVarNames),
+    tags: safeTags,
+    baseImage: asString(obj.baseImage),
+    refreshEnabled: typeof obj.refreshEnabled === "boolean" ? obj.refreshEnabled : undefined,
+    sandboxProviderId: asString(obj.sandboxProviderId),
+    description: asString(obj.description),
+  };
+}
+
+function toDaemonPoolDisplay(raw: JsonRecord): DaemonPoolDisplay {
+  return {
+    id: asRawString(raw.id) ?? "",
+    displayName: asRawString(raw.displayName) ?? "",
+    visibility: asRawString(raw.visibility) ?? "unknown",
+    workspaceIsolation: asRawString(raw.workspaceIsolation) ?? "unspecified",
+    daemonConnectorUserId: asRawString(raw.daemonConnectorUserId) ?? "",
+    daemonConnectorServiceAccountName: asRawString(raw.daemonConnectorServiceAccountName) ?? "",
+    resourceVersion: asNumber(raw.resourceVersion) ?? asString(raw.resourceVersion),
+    spaceId: asString(raw.spaceId),
+    description: asString(raw.description),
+  };
+}
+
+function toPrivateNetworkDetailDisplay(raw: unknown): PrivateNetworkDetailDisplay {
+  const obj: JsonRecord = isPlainObject(raw) ? raw : {};
+  const net: JsonRecord = isPlainObject(obj.network) ? obj.network : {};
+  const healthRaw = isPlainObject(net.health) ? net.health : undefined;
+  return {
+    network: {
+      tunnelId: asRawString(net.tunnelId) ?? "",
+      name: asRawString(net.name) ?? "",
+      status: asRawString(net.status) ?? "unknown",
+      version: asNumber(net.version),
+      tunnelDomain: asString(net.tunnelDomain),
+      autoApproveCa: typeof net.autoApproveCa === "boolean" ? net.autoApproveCa : undefined,
+      sourceCidrs: asStringArray(net.sourceCidrs),
+      health: healthRaw
+        ? {
+            status: asRawString(healthRaw.status) ?? "unknown",
+            reasons: asStringArray(healthRaw.reasons),
+          }
+        : undefined,
+      createdAt: asString(net.createdAt),
+      updatedAt: asString(net.updatedAt),
+      archivedAt: asString(net.archivedAt),
+    },
+    cas: Array.isArray(obj.cas) ? obj.cas : [],
+    federationRules: Array.isArray(obj.federationRules) ? obj.federationRules : [],
+    defaultGrants: Array.isArray(obj.defaultGrants) ? obj.defaultGrants : [],
+  };
+}
+
+function formatDaemonPoolDetailLines(
+  pool: DaemonPoolDisplay,
+  summary?: { readonly poolStatus?: PoolStatusDisplay },
+): string[] {
   const statusLine = summary?.poolStatus
     ? `daemonsOnline:${summary.poolStatus.daemonsOnline ?? "?"} · slots:${summary.poolStatus.slotsInUse ?? "?"}/${summary.poolStatus.slotsTotal ?? "?"}`
     : "unknown";
@@ -1050,6 +1252,7 @@ async function runEditBaseImageFlow(
     `Display name (current: ${cleanOneLine(img.displayName, "(unnamed)", 40)})`,
     img.displayName,
     opSignal,
+    true,
   );
   if (displayNameRes.cancelled) return;
   const descRes = await promptOptionalSingleLine(
@@ -1186,7 +1389,7 @@ async function runCreateBaseImageFlow(
     return;
   }
   const startCreateFn = client.startCreateBaseImage;
-  const displayName = await promptRequiredSingleLine(ctx, "Base image display name", "my-env", opSignal);
+  const displayName = await promptRequiredSingleLine(ctx, "Base image display name", "my-env", opSignal, true);
   if (!displayName) return;
   const descRes = await promptOptionalSingleLine(ctx, "Description (optional)", "", opSignal);
   if (descRes.cancelled) return;
@@ -1671,7 +1874,7 @@ async function runBaseImageDetailFlow(
         continue;
       }
       const dupFn = client.duplicateBaseImage;
-      const newName = await promptRequiredSingleLine(ctx, "New display name", `${img.displayName}-copy`, opSignal);
+      const newName = await promptRequiredSingleLine(ctx, "New display name", `${img.displayName}-copy`, opSignal, true);
       if (!newName) continue;
       const visChoice = await pickFromList(
         ctx,
@@ -1808,7 +2011,7 @@ async function runCreateDaemonPoolFlow(
     return;
   }
   const createFn = client.createPool;
-  const displayName = await promptRequiredSingleLine(ctx, "Daemon pool display name", "my-pool", opSignal);
+  const displayName = await promptRequiredSingleLine(ctx, "Daemon pool display name", "my-pool", opSignal, true);
   if (!displayName) return;
   const descRes = await promptOptionalSingleLine(ctx, "Description (optional)", "", opSignal);
   if (descRes.cancelled) return;
@@ -1945,6 +2148,7 @@ async function runDaemonPoolDetailFlow(
         `Display name (current: ${cleanOneLine(pool.displayName, "(unnamed)", 40)})`,
         pool.displayName,
         opSignal,
+        true,
       );
       if (nameRes.cancelled) continue;
       const descRes = await promptOptionalSingleLine(ctx, "Description (blank to keep current)", pool.description ?? "", opSignal);
@@ -2399,7 +2603,7 @@ function formatReplicaDetailLines(replicas: readonly CosmosPrivateNetworkReplica
   return clipTextToBudget(neutralizeUntrustedMarkers(lines.join("\n")), MAX_TRANSCRIPT_TOTAL_CHARS).text.split("\n");
 }
 
-function formatPrivateNetworkDetailLines(detail: GetPrivateNetworkResult): string[] {
+function formatPrivateNetworkDetailLines(detail: PrivateNetworkDetailDisplay): string[] {
   const n = detail.network;
   const healthText = n.health
     ? `${cleanOneLine(n.health.status, "unknown")}${n.health.reasons.length > 0 ? ` (${n.health.reasons.map((r) => cleanOneLine(r)).join("; ")})` : ""}`
@@ -2756,7 +2960,7 @@ async function runNetworkInstallTokensSubmenu(
     const tok = picked.token;
     const choice = await showDetailCard(ctx, {
       title: `Install Token: ${cleanOneLine(tok.tokenId, tok.tokenId, 48)}`,
-      lines: formatBudgetedDetailLines(tok),
+      lines: formatBudgetedDetailLines(tok, isNetworkRedactedKey),
       acceptLabel: "Revoke token",
       backLabel: "Back",
       signal: opSignal,
@@ -3390,6 +3594,7 @@ async function runNetworkDetailFlow(
         `Network name (current: ${cleanOneLine(net.name, "(unnamed)", 40)})`,
         net.name,
         opSignal,
+        true,
       );
       if (nameRes.cancelled) continue;
       const autoApproveChoice = await pickFromList(
@@ -3546,7 +3751,7 @@ export async function browseNetworks(
         ctx.ui?.notify?.("Cosmos client does not support creating private networks.", "warning");
         continue;
       }
-      const name = await promptRequiredSingleLine(ctx, "Private network name", "corp-net", opSignal);
+      const name = await promptRequiredSingleLine(ctx, "Private network name", "corp-net", opSignal, true);
       if (!name) continue;
       const autoApproveCa = await promptYesNo(ctx, "Auto-approve connector CAs?", "Yes", "No", opSignal);
       if (autoApproveCa === undefined || opSignal.aborted) continue;
@@ -3587,7 +3792,7 @@ export async function browseNetworks(
 
 const MAX_INSPECT_ROUTES = 20;
 
-function formatEnvironmentSummaryDetailLines(env: CosmosCloudEnvironment): string[] {
+function formatEnvironmentSummaryDetailLines(env: EnvironmentSummaryDisplay): string[] {
   const lines = [
     `ID: ${cleanOneLine(env.id, "")}`,
     `Display Name: ${cleanOneLine(env.displayName, "(unnamed)")}`,
@@ -3638,7 +3843,7 @@ export async function inspectCosmosEnvironment(
       return undefined;
     }
 
-    const safeMatched = redactSecretLeaves(matched);
+    const safeMatched = toEnvironmentSummaryDisplay(redactSecretLeaves(matched));
     let title = `Environment: ${cleanOneLine(safeMatched.displayName || safeMatched.id, safeMatched.id, 50)}`;
     let detailLines: string[] | undefined;
 
@@ -3651,20 +3856,23 @@ export async function inspectCosmosEnvironment(
         if (opSignal.aborted) return undefined;
         const rawImage = res.baseImage;
         if (matched.kind === "base_image" && rawImage) {
-          const safeImage = {
-            ...redactSecretLeaves(rawImage),
-            tags: redactCosmosSecretObject(rawImage.tags, MAX_REDACT_DEPTH, isRedactedOutputKey) as Record<string, string>,
-          };
+          const safeTags = asStringRecord(
+            redactCosmosSecretObject(rawImage.tags, MAX_REDACT_DEPTH, isRedactedOutputKey),
+          );
+          const safeImage = toBaseImageDisplay(redactSecretLeaves(rawImage), safeTags);
           title = `Environment: ${cleanOneLine(safeImage.displayName || safeImage.imageId, safeImage.imageId, 50)}`;
           detailLines = ["Kind: base_image", ...formatBaseImageDetailLines(safeImage)];
         } else {
-          const safeRes = redactSecretLeaves(res);
-          if (matched.kind === "daemon_pool" && safeRes.pool) {
-            title = `Environment: ${cleanOneLine(safeRes.pool.displayName || safeRes.pool.id, safeRes.pool.id, 50)}`;
-            detailLines = ["Kind: daemon_pool", ...formatDaemonPoolDetailLines(safeRes.pool, safeRes.summary)];
+          const redactedRes = redactSecretLeaves(res);
+          const safeRes = isPlainObject(redactedRes) ? redactedRes : {};
+          const safeSummary = toEnvironmentSummaryDisplay(safeRes.summary);
+          if (matched.kind === "daemon_pool" && isPlainObject(safeRes.pool)) {
+            const safePool = toDaemonPoolDisplay(safeRes.pool);
+            title = `Environment: ${cleanOneLine(safePool.displayName || safePool.id, safePool.id, 50)}`;
+            detailLines = ["Kind: daemon_pool", ...formatDaemonPoolDetailLines(safePool, safeSummary)];
           } else {
-            title = `Environment: ${cleanOneLine(safeRes.summary.displayName || safeRes.summary.id, safeRes.summary.id, 50)}`;
-            detailLines = formatEnvironmentSummaryDetailLines(safeRes.summary);
+            title = `Environment: ${cleanOneLine(safeSummary.displayName || safeSummary.id, safeSummary.id, 50)}`;
+            detailLines = formatEnvironmentSummaryDetailLines(safeSummary);
           }
         }
       } catch (err) {
@@ -3697,7 +3905,9 @@ export async function inspectCosmosNetwork(
       ctx.ui?.notify?.("Cosmos client does not support inspecting private networks.", "warning");
       return undefined;
     }
-    const detail = redactSecretLeaves(await client.getPrivateNetwork(validId, opSignal));
+    const detail = toPrivateNetworkDetailDisplay(
+      redactSecretLeaves(await client.getPrivateNetwork(validId, opSignal)),
+    );
     if (opSignal.aborted) return undefined;
 
     const lines = formatPrivateNetworkDetailLines(detail);
@@ -3705,19 +3915,24 @@ export async function inspectCosmosNetwork(
       try {
         const routesRes = await client.listPrivateNetworkRoutes(validId, opSignal);
         if (opSignal.aborted) return undefined;
-        const routes = redactSecretLeaves(routesRes.routes);
+        const redactedRoutes = redactSecretLeaves(routesRes.routes);
+        const routes = Array.isArray(redactedRoutes) ? redactedRoutes.filter(isPlainObject) : [];
         if (routes.length === 0) {
           lines.push("Routes: (none)");
         } else {
           lines.push("", `Routes (${routes.length}):`);
           for (const route of routes.slice(0, MAX_INSPECT_ROUTES)) {
+            const routeGen = asNumber(route.routeGeneration);
+            const grantCount = Array.isArray(route.grants) ? route.grants.length : 0;
+            const status = asRawString(route.status);
+            const upstream = asRawString(route.upstream);
             const parts = [
-              `gen:${route.routeGeneration ?? "?"}`,
-              `grants:${String(route.grants.length)}`,
+              `gen:${routeGen ?? "?"}`,
+              `grants:${String(grantCount)}`,
+              ...(status ? [cleanOneLine(status, "", 32)] : []),
+              ...(upstream ? [`upstream:${cleanOneLine(upstream, "", 120)}`] : []),
             ];
-            if (route.status) parts.push(cleanOneLine(route.status, "", 32));
-            if (route.upstream) parts.push(`upstream:${cleanOneLine(route.upstream, "", 120)}`);
-            lines.push(`  - ${cleanOneLine(route.name, "(route)", 60)} (${parts.join(" · ")})`);
+            lines.push(`  - ${cleanOneLine(asRawString(route.name) ?? "", "(route)", 60)} (${parts.join(" · ")})`);
           }
           if (routes.length > MAX_INSPECT_ROUTES) {
             lines.push(`  … (+${routes.length - MAX_INSPECT_ROUTES} more)`);

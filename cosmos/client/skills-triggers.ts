@@ -16,7 +16,6 @@ import {
   makeConflictError,
   makeInputError,
   makeInvalidResponseError,
-  nonEmptyTrimmed,
   parseProtoInt64,
   redactCosmosSecretObject,
   requireEntityRecord,
@@ -25,6 +24,7 @@ import {
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
+import { nonEmptyString } from "../../shared/utils.ts";
 import {
   COSMOS_EVENT_SOURCE_TYPE_CODE,
   isRecord,
@@ -370,7 +370,7 @@ export async function previewSkillImport(
   signal?: AbortSignal,
 ): Promise<CosmosSkillImportPreview> {
   const endpoint = "/cloud-agents/skills/preview-import";
-  const trimmedSource = nonEmptyTrimmed(source);
+  const trimmedSource = nonEmptyString(source);
   if (!trimmedSource) {
     throw makeInputError("Invalid source: must be a non-empty string.", endpoint);
   }
@@ -409,7 +409,7 @@ export async function importSkills(
   params: ImportSkillsParams,
 ): Promise<CosmosSkillImportResult> {
   const endpoint = "/cloud-agents/skills/import";
-  const trimmedSource = nonEmptyTrimmed(params.source);
+  const trimmedSource = nonEmptyString(params.source);
   if (!trimmedSource) {
     throw makeInputError("Invalid source: must be a non-empty string.", endpoint);
   }
@@ -681,6 +681,7 @@ export async function patchEventSource(
     throw makeConflictError(
       `Event source ${params.eventSourceId} resource_version mismatch (expected ${params.expectedResourceVersion}, actual ${currentVersion ?? "missing"}).`,
       updateEndpoint,
+      true,
     );
   }
   const sourceType = normalizeEventSourceType(rawSource.event_source_type ?? rawSource.eventSourceType);

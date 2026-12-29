@@ -94,6 +94,7 @@ const SETTING_KEYS = Object.keys(COSMOS_SETTINGS_SCHEMA) as (keyof CosmosSetting
 function readJsonObject(filePath: string): Record<string, unknown> | undefined {
   let raw: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads fixed .omp settings files under resolved cwd/homeDir
     raw = readFileSync(filePath, "utf8");
   } catch {
     return undefined;
@@ -191,29 +192,35 @@ export function loadCosmosSettings(opts?: {
   ];
 
   for (const key of SETTING_KEYS) {
+    const def = COSMOS_SETTINGS_SCHEMA[key];
+    const hasEnvFallback = def.type === "string" && "env" in def;
     let resolved: CosmosSettingSource = "default";
     for (const layer of baseLayers) {
       const raw = layer.read(key);
       const coerced = raw !== undefined ? coerceValue(key, raw) : undefined;
-      if (coerced !== undefined) {
+      if (coerced !== undefined && !(hasEnvFallback && coerced === "")) {
         settingsRecord[key] = coerced;
         resolved = layer.source;
         break;
       }
     }
-    if (Object.hasOwn(projectSettings, key)) {
-      const projectValue = coerceValue(key, projectSettings[key]);
-      if (projectValue !== undefined) {
-        if (GLOBAL_ONLY_ENABLE_SETTINGS.has(key)) {
-          if (projectValue === false && settingsRecord[key] === true) {
-            settingsRecord[key] = false;
-            resolved = "project";
-          }
-        } else {
-          settingsRecord[key] = projectValue;
-          resolved = "project";
-        }
+    if (!Object.hasOwn(projectSettings, key)) {
+      sources[key] = resolved;
+      continue;
+    }
+    const projectValue = coerceValue(key, projectSettings[key]);
+    if (projectValue === undefined) {
+      sources[key] = resolved;
+      continue;
+    }
+    if (GLOBAL_ONLY_ENABLE_SETTINGS.has(key)) {
+      if (projectValue === false && settingsRecord[key] === true) {
+        settingsRecord[key] = false;
+        resolved = "project";
       }
+    } else {
+      settingsRecord[key] = projectValue;
+      resolved = "project";
     }
     sources[key] = resolved;
   }

@@ -3150,3 +3150,56 @@ test("wave0 S3-11: cosmos_list_environments returns untrusted: true, cleaned dae
   const poolErr = res.details.environments[1];
   assert.equal(poolErr.daemonsError.includes(secretCanary), false);
 });
+
+test("wave2 L-6: install token detail card keeps tokenId visible while redacting installToken", async () => {
+  const rendered = [];
+  const client = {
+    listPrivateNetworks: async () => ({
+      networks: [{ tunnelId: "net-tok-01", name: "Synth Net", version: 1 }],
+    }),
+    getPrivateNetwork: async () => ({
+      network: { tunnelId: "net-tok-01", name: "Synth Net", version: 1, autoApproveCa: false, sourceCidrs: [] },
+      cas: [],
+      federationRules: [],
+      defaultGrants: [],
+    }),
+    listPrivateNetworkInstallTokens: async () => ({
+      tokens: [{
+        tokenId: "tok-detail-01",
+        status: "active",
+        expiresAt: "2099-01-01T00:00:00Z",
+        installToken: INSTALL_TOKEN_CANARY,
+      }],
+    }),
+  };
+
+  let visitedTokens = false;
+  const ctx = makeTuiCtx({
+    ui: {
+      select: async (title, options) => {
+        const labels = options.map((o) => (typeof o === "string" ? o : o.label));
+        if (title.startsWith("Install Token:")) {
+          rendered.push(title);
+          return "Back";
+        }
+        if (visitedTokens) return undefined;
+        if (title.startsWith("Network:")) return labels.find((l) => l === "Actions");
+        if (title.startsWith("Actions:")) return labels.find((l) => /manage install tokens/i.test(l));
+        if (title.startsWith("Install Tokens:")) {
+          visitedTokens = true;
+          return labels.find((l) => l.includes("tok-detail-01"));
+        }
+        return labels.find((l) => l.includes("Synth Net"));
+      },
+    },
+  });
+
+  const { deps } = makeFlowDeps(client, { ownerCtx: ctx });
+  const ac = new AbortController();
+  await browseNetworks(deps, ctx, ac.signal);
+
+  const output = rendered.join("\n");
+  assert.ok(output.includes('"tokenId": "tok-detail-01"'), `tokenId JSON detail must stay visible: ${output}`);
+  assert.equal(output.includes(INSTALL_TOKEN_CANARY), false, "installToken canary must be redacted");
+  assert.ok(output.includes('"installToken": "[REDACTED]"'), `installToken JSON detail must render [REDACTED]: ${output}`);
+});

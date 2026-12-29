@@ -1650,6 +1650,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const displayName = validateSingleLineInput(params.displayName, "displayName", {
             required: true,
             maxLength: MAX_METADATA_FIELD_CHARS,
+            displayName: true,
           }) as string;
           const description = parseOptionalRawDescription(params.description);
           const visibility = parseVisibility(params.visibility);
@@ -1747,7 +1748,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const imageId = validateRequiredId(params.imageId, "imageId");
           const suppliedRv = parseOptionalResourceVersion(params.expectedResourceVersion, "expectedResourceVersion");
           const sandboxProviderId = validateOptionalId(params.sandboxProviderId, "sandboxProviderId");
-          const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS });
+          const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS, displayName: true });
           const description = parseOptionalRawDescription(params.description);
           const visibility = parseVisibility(params.visibility);
           const baseImage = validateSingleLineInput(params.baseImage, "baseImage", { maxLength: MAX_METADATA_FIELD_CHARS });
@@ -1881,6 +1882,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const newDisplayName = validateSingleLineInput(params.newDisplayName, "newDisplayName", {
             required: true,
             maxLength: MAX_METADATA_FIELD_CHARS,
+            displayName: true,
           }) as string;
           const visibility = parseVisibility(params.visibility);
           return {
@@ -2157,7 +2159,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           );
           const idempotencyKey = parseOptionalEnvIdempotencyKey(params.idempotencyKey) ?? randomUUID();
           const sandboxProviderId = validateOptionalId(params.sandboxProviderId, "sandboxProviderId");
-          const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS });
+          const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS, displayName: true });
           const description = parseOptionalRawDescription(params.description);
           const visibility = parseVisibility(params.visibility);
           const baseImage = validateSingleLineInput(params.baseImage, "baseImage", { maxLength: MAX_METADATA_FIELD_CHARS });
@@ -2267,6 +2269,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const displayName = validateSingleLineInput(params.displayName, "displayName", {
             required: true,
             maxLength: MAX_METADATA_FIELD_CHARS,
+            displayName: true,
           }) as string;
           const description = parseOptionalRawDescription(params.description);
           const visibility = parseVisibility(params.visibility);
@@ -2319,7 +2322,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const updatePool = client.updatePool.bind(client);
           const poolId = validateRequiredId(params.poolId, "poolId");
           const suppliedRv = parseOptionalResourceVersion(params.expectedResourceVersion, "expectedResourceVersion");
-          const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS });
+          const displayName = validateSingleLineInput(params.displayName, "displayName", { maxLength: MAX_METADATA_FIELD_CHARS, displayName: true });
           const description = parseOptionalRawDescription(params.description);
           const visibility = parseVisibility(params.visibility);
           const { connectorUserId, connectorServiceAccount } = parseConnectorXor(params);
@@ -2608,6 +2611,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           const name = validateSingleLineInput(params.name, "name", {
             required: true,
             maxLength: MAX_METADATA_FIELD_CHARS,
+            displayName: true,
           }) as string;
           const autoApproveCa = readOptionalBoolean(params, "autoApproveCa");
           const idempotencyKey = validateNetworkIdempotencyKey(
@@ -2654,7 +2658,7 @@ export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSc
           }
           const updateNet = client.updatePrivateNetwork.bind(client);
           const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
-          const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_METADATA_FIELD_CHARS });
+          const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_METADATA_FIELD_CHARS, displayName: true });
           const autoApproveCa = readOptionalBoolean(params, "autoApproveCa");
           if (name === undefined && autoApproveCa === undefined) {
             throw new Error("Invalid update: specify at least one of name or autoApproveCa.");

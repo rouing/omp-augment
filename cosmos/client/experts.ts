@@ -10,7 +10,6 @@ import {
   makeInvalidResponseError,
   makeNotFoundError,
   mergeCanonicalEnvVars,
-  nonEmptyTrimmed,
   normalizeScope,
   parseExpert,
   parseExpertConfig,
@@ -28,6 +27,7 @@ import {
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
+import { nonEmptyString } from "../../shared/utils.ts";
 import {
   COSMOS_SCOPE_WIRE_BY_FILTER,
   isRecord,
@@ -382,10 +382,10 @@ function normalizeExpertConfigForUpdate(rawConfig: JsonRecord, params: CosmosExp
   }
 
   const routing = isRecord(config.routing_target) ? config.routing_target : undefined;
-  const poolId = routing ? nonEmptyTrimmed(routing.pool_id) : undefined;
+  const poolId = routing ? nonEmptyString(routing.pool_id) : undefined;
   const daemonVmId = poolId
     ? undefined
-    : ((routing ? nonEmptyTrimmed(routing.daemon_vm_id) : undefined) ?? nonEmptyTrimmed(config.daemon_vm_id));
+    : ((routing ? nonEmptyString(routing.daemon_vm_id) : undefined) ?? nonEmptyString(config.daemon_vm_id));
   if (poolId !== undefined) {
     config.routing_target = { pool_id: poolId };
     delete config.daemon_vm_id;
@@ -567,6 +567,7 @@ export async function patchExpert(
     throw makeConflictError(
       `Expert ${expertId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${currentVersion ?? "missing"}).`,
       updateEndpoint,
+      true,
     );
   }
   const normalizedScope = normalizeScope(rawExpert.scope);

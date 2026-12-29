@@ -901,6 +901,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
           maxLength: MAX_AGENT_NAME_CHARS,
+          displayName: true,
         }) as string;
         const description = readOptionalString(params, "description");
         const userInstructions = readOptionalString(params, "userInstructions");
@@ -996,7 +997,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           "expectedResourceVersion",
           "cosmos_manage_expert",
         );
-        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS });
+        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
         const description = readOptionalString(params, "description");
         const userInstructions = readOptionalString(params, "userInstructions");
         const model = validateOptionalId(params.model, "model");
@@ -1221,6 +1222,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
           maxLength: MAX_AGENT_NAME_CHARS,
+          displayName: true,
         }) as string;
         const expertId = validateRequiredId(params.expertId, "expertId");
         const description = readOptionalString(params, "description");
@@ -1285,7 +1287,7 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
           "cosmos_manage_resident",
         );
         const scope = parseScope(params.scope, false);
-        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS });
+        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
         const expertId = validateOptionalId(params.expertId, "expertId");
         const description = readOptionalString(params, "description");
         const initialMessage = readOptionalString(params, "initialMessage");

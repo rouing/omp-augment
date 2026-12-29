@@ -29,7 +29,6 @@ import {
   makeConflictError,
   makeInputError,
   makeInvalidResponseError,
-  nonEmptyTrimmed,
   parseProtoInt64,
   requirePostRaw,
   sanitizeErrorSnippet,
@@ -37,6 +36,7 @@ import {
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
+import { nonEmptyString } from "../../shared/utils.ts";
 import { isRecord } from "../types/core.ts";
 import {
   MAX_KB_SYNC_FILES,
@@ -163,7 +163,7 @@ function decodeSha256Value(raw: unknown, endpoint: string): Uint8Array {
 }
 
 function requireNonEmptyString(raw: unknown, field: string, endpoint: string): string {
-  const value = nonEmptyTrimmed(raw);
+  const value = nonEmptyString(raw);
   if (!value) {
     throw makeInputError(`Invalid ${field}: must be a non-empty string.`, endpoint);
   }
@@ -355,9 +355,9 @@ function serializeCommentEvent(
   if (!isCommentKind(event.kind)) {
     throw makeInputError(`Invalid comment event kind: expected integer 1..7.`, endpoint);
   }
-  const commentId = nonEmptyTrimmed(event.commentId);
-  const parentId = nonEmptyTrimmed(event.parentId);
-  const reactionEmoji = nonEmptyTrimmed(event.reactionEmoji);
+  const commentId = nonEmptyString(event.commentId);
+  const parentId = nonEmptyString(event.parentId);
+  const reactionEmoji = nonEmptyString(event.reactionEmoji);
 
   if (event.kind === VFS_COMMENT_KIND.EDITED && !commentId) {
     throw makeInputError("EDITED comment event (kind 2) requires commentId.", endpoint);
@@ -505,7 +505,7 @@ export async function listVfsVersionedFiles(
   const endpoint = `${VFS_BASE}/list-versioned-files`;
   const scope = validateVfsScope(params, endpoint);
   const pathPrefix = params.pathPrefix ? validateVfsPathPrefix(params.pathPrefix, endpoint) : undefined;
-  const pageToken = nonEmptyTrimmed(params.pageToken);
+  const pageToken = nonEmptyString(params.pageToken);
   const body: JsonRecord = {
     filesystem_id: scope.filesystemId,
     space_id: scope.spaceId,
@@ -543,7 +543,7 @@ export async function listVfsFileVersions(
   const endpoint = `${VFS_BASE}/list-file-versions`;
   const scope = validateVfsScope(params, endpoint);
   const validPath = validateVfsPath(params.path, endpoint);
-  const pageToken = nonEmptyTrimmed(params.pageToken);
+  const pageToken = nonEmptyString(params.pageToken);
   const body: JsonRecord = {
     filesystem_id: scope.filesystemId,
     space_id: scope.spaceId,
@@ -633,8 +633,10 @@ export async function commitVfsChanges(
   if (!Array.isArray(params.fileChanges) || params.fileChanges.length === 0) {
     throw makeInputError("fileChanges must be a non-empty array.", endpoint);
   }
+  const requestedCounts = new Map<string, number>();
   const serializedChanges: JsonRecord[] = params.fileChanges.map((change) => {
     const validPath = validateVfsPath(change.path, endpoint);
+    requestedCounts.set(validPath, (requestedCounts.get(validPath) ?? 0) + 1);
     if (!Number.isSafeInteger(change.baseSeq)) {
       throw makeInputError(`Invalid baseSeq for ${validPath}: must be a safe integer.`, endpoint);
     }
@@ -654,7 +656,7 @@ export async function commitVfsChanges(
       base_seq: change.baseSeq,
     };
   });
-  const agentId = nonEmptyTrimmed(params.agentId);
+  const agentId = nonEmptyString(params.agentId);
   const body: JsonRecord = {
     filesystem_id: scope.filesystemId,
     space_id: scope.spaceId,
@@ -669,20 +671,41 @@ export async function commitVfsChanges(
     }
     if (raw.skipped_files.length > 0) {
       const parts: string[] = [];
+      const skippedCounts = new Map<string, number>();
+      let malformed = false;
       for (const item of raw.skipped_files) {
-        if (isRecord(item)) {
-          const p = sanitizeErrorSnippet(asRawString(item.path) ?? "unknown");
-          const r = sanitizeErrorSnippet(asRawString(item.reason) ?? "skipped");
-          parts.push(`${p} (${r})`);
-        } else {
+        if (!isRecord(item)) {
+          malformed = true;
           parts.push("unknown entry");
+          continue;
         }
+        const rawPath = asRawString(item.path);
+        if (!rawPath) {
+          malformed = true;
+        } else {
+          skippedCounts.set(rawPath, (skippedCounts.get(rawPath) ?? 0) + 1);
+        }
+        const p = sanitizeErrorSnippet(rawPath ?? "unknown");
+        const r = sanitizeErrorSnippet(asRawString(item.reason) ?? "skipped");
+        parts.push(`${p} (${r})`);
       }
       const detail = sanitizeErrorSnippet(parts.join(", "));
-      throw makeConflictError(
-        `VFS commit skipped ${raw.skipped_files.length} file(s): ${detail}`,
-        endpoint,
-      );
+      const message = `VFS commit skipped ${raw.skipped_files.length} file(s): ${detail}`;
+      const allSkipped =
+        !malformed &&
+        requestedCounts.size > 0 &&
+        skippedCounts.size === requestedCounts.size &&
+        [...requestedCounts].every(([reqPath, reqCount]) => skippedCounts.get(reqPath) === reqCount);
+      if (allSkipped) {
+        throw new CosmosApiError({
+          message,
+          status: 409,
+          code: "MUTATION_REJECTED",
+          retryable: false,
+          endpoint,
+        });
+      }
+      throw makeConflictError(message, endpoint);
     }
   }
   const newSeq = parseProtoInt64(raw.new_seq);
@@ -755,7 +778,7 @@ export async function listVfsComments(
 ): Promise<{ events: CosmosVfsCommentEvent[]; nextPageToken?: string }> {
   const endpoint = `${VFS_BASE}/list-comments`;
   const target = resolveVfsTarget(params, { endpoint });
-  const pageToken = nonEmptyTrimmed(params.pageToken);
+  const pageToken = nonEmptyString(params.pageToken);
   const body: JsonRecord = {
     filesystem_id: target.filesystemId,
     space_id: target.spaceId,
@@ -1283,7 +1306,7 @@ export async function downloadVfsFiles(
   let filesystemId = "";
   let spaceId = "";
   if (hasFileId) {
-    if (nonEmptyTrimmed(params.filesystemId) || nonEmptyTrimmed(params.spaceId)) {
+    if (nonEmptyString(params.filesystemId) || nonEmptyString(params.spaceId)) {
       throw makeInputError("Cannot specify filesystemId or spaceId with fileId selectors.", endpoint);
     }
   } else {
@@ -1350,7 +1373,7 @@ export async function uploadVfsFile(
   if (params.bytes.byteLength > maxBytes) {
     throw makeInputError(`Upload payload (${params.bytes.byteLength} bytes) exceeds limit (${maxBytes} bytes).`, endpoint);
   }
-  const requestId = nonEmptyTrimmed(params.requestId) ?? randomUUID();
+  const requestId = nonEmptyString(params.requestId) ?? randomUUID();
 
   const header: JsonRecord = {
     filesystem_id: scope.filesystemId,
@@ -1397,6 +1420,8 @@ export async function uploadVfsFile(
         code: err.code,
         retryable: false,
         endpoint,
+        ...(err.fromServer ? { fromServer: true } : {}),
+        ...(err.notDispatched ? { notDispatched: true } : {}),
       });
     }
     throw err;
@@ -1778,6 +1803,7 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
     throw makeConflictError(
       "KB targetDir changed since approval; re-run sync to re-approve the new target.",
       endpoint,
+      true,
     );
   }
 
@@ -1855,6 +1881,7 @@ export function applyKbSnapshotToDir(params: ApplyKbSnapshotParams): CosmosKbLoc
       throw makeConflictError(
         `KB sync aborted: ${unapproved.length} unapproved local file removal(s) appeared after approval.`,
         endpoint,
+        true,
       );
     }
     localFilesRemoved = currentRemovals.length;

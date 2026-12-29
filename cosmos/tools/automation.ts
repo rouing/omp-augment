@@ -1187,6 +1187,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
           maxLength: MAX_AGENT_NAME_CHARS,
+          displayName: true,
         }) as string;
         const eventSourceType = validateEventSourceType(params.eventSourceType);
         const desiredSlug = validateOptionalId(params.desiredSlug, "desiredSlug");
@@ -1239,7 +1240,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           "expectedResourceVersion",
           "cosmos_manage_triggers",
         );
-        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS });
+        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
         const active = readOptionalBoolean(params, "active");
         const hasConfigPatch = params.configPatch !== undefined;
         if (name === undefined && active === undefined && !hasConfigPatch) {
@@ -1312,6 +1313,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
         const name = validateSingleLineInput(params.name, "name", {
           required: true,
           maxLength: MAX_AGENT_NAME_CHARS,
+          displayName: true,
         }) as string;
         const expertId = validateRequiredId(params.expertId, "expertId");
         const enabled = readOptionalBoolean(params, "enabled") ?? true;
@@ -1397,7 +1399,7 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
           "expectedResourceVersion",
           "cosmos_manage_triggers",
         );
-        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS });
+        const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
         const enabled = readOptionalBoolean(params, "enabled");
         const overrideAutoCleanupOnIdle = readOptionalBoolean(params, "overrideAutoCleanupOnIdle");
         const initialInstructions = readOptionalString(params, "initialInstructions");

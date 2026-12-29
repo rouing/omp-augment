@@ -89,8 +89,14 @@ const DENIED_PREFIXES: readonly string[] = [
 ];
 
 const BACKUP_SUFFIXES: readonly string[] = [".bak", ".old", ".orig", ".backup"];
-const ROTATED_KEY_SEGMENT_RE =
-  /^(?:\d+(?:[-_]\d+)*|bak|old|orig|backup|prev|save|sav|tmp|rot|rotated|new|copy|disabled|enc)$/;
+const ROTATED_KEY_WORD_RE =
+  /^(?:bak|old|orig|backup|prev|save|sav|tmp|rot|rotated|new|copy|disabled|enc)$/;
+const DIGITS_ONLY_RE = /^\d+$/;
+
+function isRotatedKeySegment(part: string): boolean {
+  if (ROTATED_KEY_WORD_RE.test(part)) return true;
+  return part.split(/[-_]/).every((sub) => DIGITS_ONLY_RE.test(sub));
+}
 
 function isRotatedKeyFilename(seg: string): boolean {
   const keyIdx = seg.lastIndexOf(".key.");
@@ -99,7 +105,7 @@ function isRotatedKeyFilename(seg: string): boolean {
   if (idx === -1) return false;
   const tail = seg.slice(idx + 5);
   if (tail.length === 0) return false;
-  return tail.split(".").every((part) => ROTATED_KEY_SEGMENT_RE.test(part));
+  return tail.split(".").every(isRotatedKeySegment);
 }
 
 function matchDeniedFileSegment(seg: string): string | undefined {
@@ -183,7 +189,7 @@ const MAX_MARKDOWN_FILENAME_CHARS = 120;
 const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
 const READ_CHUNK_BYTES = 64 * 1024;
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
-const MARKDOWN_URL_FORBIDDEN_RE = /[\s\x00-\x1f\x7f()[\]\\]/;
+const MARKDOWN_URL_FORBIDDEN_RE = /[\s()[\]\\]/;
 const MARKDOWN_NAME_FORBIDDEN_RE = /[[\]()\\]/g;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -661,13 +667,14 @@ async function readHandleBytesCapped(handle: FileHandle, maxBytes: number): Prom
   return chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks, totalBytes);
 }
 
-function isStrictlyInsideDir(target: string, root: string): boolean {
+export function isStrictlyInsideDir(target: string, root: string): boolean {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   return target.startsWith(prefix);
 }
 
 export async function readLocalFileForUpload(filePath: string): Promise<PreparedUploadPayload> {
   const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- opened with O_RDONLY | O_NOFOLLOW | O_NONBLOCK and verified as a bounded regular file
   const handle = await openFile(filePath, flags);
   let bytes: Buffer;
   try {
@@ -717,7 +724,6 @@ export async function readLocalFileForLlmUpload(
   if (
     typeof filePath !== "string" ||
     filePath.trim().length === 0 ||
-    CONTROL_CHAR_RE.test(filePath) ||
     SINGLE_LINE_DISALLOWED_RE.test(filePath)
   ) {
     throw new Error("Blocked local file upload: file path must be non-empty and free of control characters.");
@@ -725,7 +731,9 @@ export async function readLocalFileForLlmUpload(
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     throw new Error("Blocked local file upload: maxBytes must be a positive safe integer.");
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing caller-supplied cwd before containment checks
   const cwdReal = await realpath(cwd);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- verifying canonicalized cwdReal is a directory
   const cwdStat = await stat(cwdReal);
   if (!cwdStat.isDirectory()) {
     throw new Error("Blocked local file upload: working directory (cwd) is not a directory.");
@@ -738,6 +746,7 @@ export async function readLocalFileForLlmUpload(
   if (candidateDenied) {
     throw new Error(`Blocked local file upload (${candidateDenied}).`);
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- candidatePath is inside cwdReal and opened with O_NOFOLLOW | O_NONBLOCK
   const fh = await openFile(
     candidatePath,
     fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
@@ -755,11 +764,14 @@ export async function readLocalFileForLlmUpload(
     }
     const fdReal =
       process.platform === "linux"
-        ? await realpath(`/proc/self/fd/${fh.fd}`)
-        : await realpath(candidatePath);
+        ? // eslint-disable-next-line security/detect-non-literal-fs-filename -- resolving open file descriptor via /proc/self/fd
+          await realpath(`/proc/self/fd/${fh.fd}`)
+        : // eslint-disable-next-line security/detect-non-literal-fs-filename -- candidatePath verified inside cwdReal above
+          await realpath(candidatePath);
     if (!isStrictlyInsideDir(fdReal, cwdReal)) {
       throw new Error("Blocked local file upload: resolved file path escapes the working directory.");
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fdReal verified inside cwdReal and compared against open handle dev/ino
     const realSt = await stat(fdReal);
     if (st.dev !== realSt.dev || st.ino !== realSt.ino) {
       throw new Error("Blocked local file upload: file identity changed while opening.");

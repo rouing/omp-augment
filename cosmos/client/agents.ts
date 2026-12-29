@@ -11,7 +11,6 @@ import {
   isOptionalUnavailable,
   makeInputError,
   makeInvalidResponseError,
-  nonEmptyTrimmed,
   parseAgent,
   requirePostRaw,
   sanitizeErrorSnippet,
@@ -19,6 +18,7 @@ import {
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
+import { nonEmptyString } from "../../shared/utils.ts";
 import {
   isRecord,
   type CosmosAgent,
@@ -82,7 +82,7 @@ export interface RefreshGitCredentialsParams {
 }
 
 function requireSingleLine(raw: unknown, fieldName: string, endpoint: string): string {
-  const trimmed = nonEmptyTrimmed(raw);
+  const trimmed = nonEmptyString(raw);
   if (!trimmed || typeof raw !== "string" || SINGLE_LINE_DISALLOWED_RE.test(raw)) {
     throw makeInputError(
       `Invalid ${fieldName}: must be a non-empty printable single-line string without control characters or newlines.`,

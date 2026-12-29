@@ -2,15 +2,16 @@
 // Acyclic leaf over client-core/types; org routes are not in SUPPRESS_ERROR_BODY_PREFIXES (transport sanitizes error bodies; local errors never echo raw remote values).
 
 import {
-  CosmosApiError,
   MAX_READ_RETRIES,
   REDACTED_VALUE,
   asRawString,
   asStringArray,
   makeInvalidResponseError,
+  makeValidationError,
   parseSpace,
   requireResponseId,
   requireSingleLineText,
+  validateDisplayName,
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
@@ -45,19 +46,9 @@ import {
 const MAX_ORG_ID_CHARS = 2_048;
 const MEMBERS_REQUIRED_RE = /\bmembers is required\b/i;
 
-function badRequest(message: string, endpoint: string): CosmosApiError {
-  return new CosmosApiError({
-    message,
-    status: 400,
-    code: "INVALID_INPUT",
-    retryable: false,
-    endpoint,
-  });
-}
-
 function rejectRedacted(value: string, field: string, endpoint: string): string {
   if (value === REDACTED_VALUE) {
-    throw badRequest(`Refusing to send redacted placeholder as ${field}.`, endpoint);
+    throw makeValidationError(`Refusing to send redacted placeholder as ${field}.`, endpoint);
   }
   return value;
 }
@@ -65,25 +56,25 @@ function rejectRedacted(value: string, field: string, endpoint: string): string 
 function requireOrgId(raw: unknown, field: string, endpoint: string): string {
   const value = requireSingleLineText(raw, field, endpoint, MAX_ORG_ID_CHARS);
   if (value !== raw) {
-    throw badRequest(`Invalid ${field}: must not have leading or trailing whitespace.`, endpoint);
+    throw makeValidationError(`Invalid ${field}: must not have leading or trailing whitespace.`, endpoint);
   }
   return rejectRedacted(value, field, endpoint);
 }
 
 function requireOrgName(raw: unknown, field: string, endpoint: string): string {
-  return rejectRedacted(requireSingleLineText(raw, field, endpoint, MAX_ORG_NAME_CHARS), field, endpoint);
+  return rejectRedacted(validateDisplayName(raw, field, endpoint, MAX_ORG_NAME_CHARS), field, endpoint);
 }
 
 function validateDescription(raw: unknown, endpoint: string): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string") {
-    throw badRequest("Invalid description: expected a string.", endpoint);
+    throw makeValidationError("Invalid description: expected a string.", endpoint);
   }
   if (raw.includes("\0")) {
-    throw badRequest("Invalid description: must not contain NUL bytes.", endpoint);
+    throw makeValidationError("Invalid description: must not contain NUL bytes.", endpoint);
   }
   if (raw.length > MAX_ORG_DESCRIPTION_CHARS) {
-    throw badRequest(
+    throw makeValidationError(
       `Invalid description: exceeds maximum length of ${MAX_ORG_DESCRIPTION_CHARS} characters.`,
       endpoint,
     );
@@ -94,7 +85,7 @@ function validateDescription(raw: unknown, endpoint: string): string | undefined
 function validateGroupMemberList(raw: unknown, field: string, endpoint: string): string[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
-    throw badRequest(`Invalid ${field}: expected an array of strings.`, endpoint);
+    throw makeValidationError(`Invalid ${field}: expected an array of strings.`, endpoint);
   }
   const seen = new Set<string>();
   const out: string[] = [];
@@ -114,17 +105,17 @@ function validateGroupMemberMutation(
 ): { groupId: string; members: string[]; serviceAccounts: string[] } {
   const groupId = requireOrgId(params.groupId, "groupId", endpoint);
   if (params.members !== undefined && !Array.isArray(params.members)) {
-    throw badRequest("Invalid members: expected an array of strings.", endpoint);
+    throw makeValidationError("Invalid members: expected an array of strings.", endpoint);
   }
   if (params.serviceAccounts !== undefined && !Array.isArray(params.serviceAccounts)) {
-    throw badRequest("Invalid serviceAccounts: expected an array of strings.", endpoint);
+    throw makeValidationError("Invalid serviceAccounts: expected an array of strings.", endpoint);
   }
   const rawTotal = (params.members?.length ?? 0) + (params.serviceAccounts?.length ?? 0);
   if (rawTotal === 0) {
-    throw badRequest("Provide at least one member or serviceAccount.", endpoint);
+    throw makeValidationError("Provide at least one member or serviceAccount.", endpoint);
   }
   if (rawTotal > MAX_GROUP_MEMBERS_BATCH) {
-    throw badRequest(
+    throw makeValidationError(
       `Group member mutation exceeds maximum batch size of ${MAX_GROUP_MEMBERS_BATCH} entries.`,
       endpoint,
     );
@@ -502,7 +493,7 @@ export async function updateGroup(
   const name = params.name !== undefined ? requireOrgName(params.name, "name", endpoint) : undefined;
   const description = validateDescription(params.description, endpoint);
   if (name === undefined && description === undefined) {
-    throw badRequest("At least one of name or description must be provided.", endpoint);
+    throw makeValidationError("At least one of name or description must be provided.", endpoint);
   }
   const body: JsonRecord = {
     group_id: groupId,
