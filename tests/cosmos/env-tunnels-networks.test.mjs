@@ -1740,20 +1740,18 @@ test("cosmos/tools: env-net tools enforce secret rejections, global-only enableI
   // Disabled enableInfraNetworkTools blocks execution before any HTTP dispatch
   const disabledMock = makeRegisterMock(transport, { enableInfraNetworkTools: false });
   const disabledCtx = makeTuiCtx({ ui: { approve: async () => "once" } });
-  const disabledRes = await disabledMock.state.tools
-    .get("cosmos_manage_environment")
-    .execute(
-      "e-disabled",
-      {
-        action: "update_base_image",
-        imageId: "img-synth-01",
-        expectedResourceVersion: 7,
-        envVarDeletes: ["DROP_KEY"],
-      },
-      undefined,
-      undefined,
-      disabledCtx,
-    );
+  const disabledRes = await disabledMock.state.tools.get("cosmos_manage_environment").execute(
+    "e-disabled",
+    {
+      action: "update_base_image",
+      imageId: "img-synth-01",
+      expectedResourceVersion: 7,
+      envVarDeletes: ["DROP_KEY"],
+    },
+    undefined,
+    undefined,
+    disabledCtx,
+  );
   assert.equal(disabledRes.isError, true);
   assert.equal(calls.length, 0);
 
@@ -2346,19 +2344,17 @@ test("A-2 & A-3: environment GET identity check, pool summary merge, environment
       },
     },
   });
-  const recRes = await mock.state.tools
-    .get("cosmos_manage_environment")
-    .execute(
-      "rec-preflight",
-      {
-        action: "reconcile_repositories",
-        environmentId: "img-synth-01",
-        envVarDeletes: ["DROP_KEY"],
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const recRes = await mock.state.tools.get("cosmos_manage_environment").execute(
+    "rec-preflight",
+    {
+      action: "reconcile_repositories",
+      environmentId: "img-synth-01",
+      envVarDeletes: ["DROP_KEY"],
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.notEqual(recRes.isError, true);
   assert.ok(prompts[0].includes('Expected Resource Version: "9"'));
   assert.ok(prompts[0].includes("KEEP_KEY"));

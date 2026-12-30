@@ -3773,13 +3773,11 @@ test("B-1 & B-2: total output budgets <= 32,000 chars and untrusted framing acro
         "/cloud-experts/experts/get": { expert: toRawExpert(hugeExpert) },
         "/cloud-experts/experts/list": { experts: manyExperts.map(toRawExpert) },
         "/cloud-experts/experts/list-with-usage": {
-          recently_used: manyExperts
-            .slice(0, 8)
-            .map((expert) => ({
-              expert: toRawExpert(expert),
-              last_used_at: "2026-12-01T00:00:00Z",
-              weekly_active_users: 5,
-            })),
+          recently_used: manyExperts.slice(0, 8).map((expert) => ({
+            expert: toRawExpert(expert),
+            last_used_at: "2026-12-01T00:00:00Z",
+            weekly_active_users: 5,
+          })),
           popular: manyExperts
             .slice(8, 16)
             .map((expert) => ({ expert: toRawExpert(expert), weekly_active_users: 12 })),
@@ -5245,20 +5243,18 @@ test("wave0 S2-3: base_image resident patch deep-merges vm_config/resources, pre
       },
     },
   });
-  const toolRes = await mock.state.tools
-    .get("cosmos_manage_resident")
-    .execute(
-      "w0-res-merge",
-      {
-        action: "update",
-        residentId: SYNTHETIC_IDS.resident,
-        expectedResourceVersion: 1,
-        overrides: { environment: { type: "base_image", cpuCores: 8 } },
-      },
-      undefined,
-      undefined,
-      toolCtx,
-    );
+  const toolRes = await mock.state.tools.get("cosmos_manage_resident").execute(
+    "w0-res-merge",
+    {
+      action: "update",
+      residentId: SYNTHETIC_IDS.resident,
+      expectedResourceVersion: 1,
+      overrides: { environment: { type: "base_image", cpuCores: 8 } },
+    },
+    undefined,
+    undefined,
+    toolCtx,
+  );
   assert.equal(toolRes.isError, undefined);
   assert.ok(
     toolPrompts[0].full.includes('base_image(id="img-1", cpu=8, mem=8192)'),
@@ -5395,20 +5391,18 @@ test("wave0 A-8/A-12/A-13: mixed vm_config + stale daemon_vm_id agrees across wi
       },
     },
   });
-  const toolRes = await mock.state.tools
-    .get("cosmos_manage_resident")
-    .execute(
-      "w0-a8-mixed",
-      {
-        action: "update",
-        residentId: SYNTHETIC_IDS.resident,
-        expectedResourceVersion: 1,
-        overrides: { environment: { type: "base_image", cpuCores: 8 } },
-      },
-      undefined,
-      undefined,
-      toolCtx,
-    );
+  const toolRes = await mock.state.tools.get("cosmos_manage_resident").execute(
+    "w0-a8-mixed",
+    {
+      action: "update",
+      residentId: SYNTHETIC_IDS.resident,
+      expectedResourceVersion: 1,
+      overrides: { environment: { type: "base_image", cpuCores: 8 } },
+    },
+    undefined,
+    undefined,
+    toolCtx,
+  );
   assert.equal(toolRes.isError, undefined);
   assert.ok(
     toolPrompts[0].full.includes('base_image(id="img-mix", cpu=8, mem=8192)'),

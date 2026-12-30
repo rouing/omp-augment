@@ -3812,23 +3812,19 @@ test("cosmos/ui: /cosmos send parses, checks guards, and skips approval when att
   assert.ok(sentChat[0].msg.content.includes("/cosmos detach"));
   assert.equal(rt.getAttachment()?.agentId, AGENT_ID);
 
-  await mock.state.commands
-    .get("cosmos")
-    .handler("send nope", {
-      agent: { kind: "main" },
-      hasUI: true,
-      mode: "rpc",
-      ui: { notify: (m, t) => notes.push([m, t]) },
-    });
+  await mock.state.commands.get("cosmos").handler("send nope", {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "rpc",
+    ui: { notify: (m, t) => notes.push([m, t]) },
+  });
   assert.ok(notes.at(-1)[0].includes("interactive TUI main session"));
-  await mock.state.commands
-    .get("cosmos")
-    .handler("send nope", {
-      agent: { kind: "sub" },
-      hasUI: true,
-      mode: "tui",
-      ui: { notify: (m, t) => notes.push([m, t]) },
-    });
+  await mock.state.commands.get("cosmos").handler("send nope", {
+    agent: { kind: "sub" },
+    hasUI: true,
+    mode: "tui",
+    ui: { notify: (m, t) => notes.push([m, t]) },
+  });
   assert.ok(notes.at(-1)[0].includes("main"));
 
   let approveCalled = false;
@@ -5658,21 +5654,19 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
       notify: () => {},
     },
   };
-  const createRes = await toolMock.state.tools
-    .get("cosmos_create_session")
-    .execute(
-      "tc1",
-      {
-        agentName: "Tool Standalone",
-        model: "model-alpha",
-        initialMessage: "Go",
-        tags: ["t1"],
-        wait: false,
-      },
-      undefined,
-      undefined,
-      tuiCtx,
-    );
+  const createRes = await toolMock.state.tools.get("cosmos_create_session").execute(
+    "tc1",
+    {
+      agentName: "Tool Standalone",
+      model: "model-alpha",
+      initialMessage: "Go",
+      tags: ["t1"],
+      wait: false,
+    },
+    undefined,
+    undefined,
+    tuiCtx,
+  );
   assert.equal(createRes.isError, undefined);
   assert.equal(createRes.details.agentId, AGENT_ID);
 

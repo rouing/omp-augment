@@ -3022,39 +3022,35 @@ test("cosmos/round2 A-4 & A-9: missing/blank/control-char response IDs fail with
         "patch_event_source",
         "/cloud-triggers/event-sources/get",
         () =>
-          state.tools
-            .get("cosmos_manage_triggers")
-            .execute(
-              "p-es",
-              {
-                action: "patch_event_source",
-                eventSourceId: "es-1",
-                expectedResourceVersion: 1,
-                name: "X",
-              },
-              undefined,
-              undefined,
-              ctx,
-            ),
+          state.tools.get("cosmos_manage_triggers").execute(
+            "p-es",
+            {
+              action: "patch_event_source",
+              eventSourceId: "es-1",
+              expectedResourceVersion: 1,
+              name: "X",
+            },
+            undefined,
+            undefined,
+            ctx,
+          ),
       ],
       [
         "update_workflow",
         "/cloud-triggers/workflows/get",
         () =>
-          state.tools
-            .get("cosmos_manage_triggers")
-            .execute(
-              "u-wf",
-              {
-                action: "update_workflow",
-                workflowId: "wf-1",
-                expectedResourceVersion: 1,
-                name: "X",
-              },
-              undefined,
-              undefined,
-              ctx,
-            ),
+          state.tools.get("cosmos_manage_triggers").execute(
+            "u-wf",
+            {
+              action: "update_workflow",
+              workflowId: "wf-1",
+              expectedResourceVersion: 1,
+              name: "X",
+            },
+            undefined,
+            undefined,
+            ctx,
+          ),
       ],
       [
         "update_webhook",
@@ -3572,36 +3568,32 @@ test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit acro
       },
     },
   });
-  await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "rl-c",
-      {
-        action: "create_workflow",
-        eventSourceId: "es-1",
-        name: "RL",
-        expertId: SYNTHETIC_IDS.expert,
-        perMinuteCreateAgentLimit: 0,
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  await state.tools.get("cosmos_manage_triggers").execute(
+    "rl-c",
+    {
+      action: "create_workflow",
+      eventSourceId: "es-1",
+      name: "RL",
+      expertId: SYNTHETIC_IDS.expert,
+      perMinuteCreateAgentLimit: 0,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.match(prompts.at(-1).full, /0 \(clears limit\)/);
-  await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "rl-u",
-      {
-        action: "update_workflow",
-        workflowId: "wf-rl",
-        expectedResourceVersion: 2,
-        perMinuteCreateAgentLimit: 0,
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  await state.tools.get("cosmos_manage_triggers").execute(
+    "rl-u",
+    {
+      action: "update_workflow",
+      workflowId: "wf-rl",
+      expectedResourceVersion: 2,
+      perMinuteCreateAgentLimit: 0,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.match(prompts.at(-1).full, /0 \(clears limit\)/);
 
   // TUI create & edit workflow accept 0 and disclose "0 (clears limit)".
@@ -3976,19 +3968,17 @@ test("cosmos/round2 A-14: cosmos_manage_skills(propose_version) locks detail.ski
       },
     }).transport,
   );
-  const res = await state.tools
-    .get("cosmos_manage_skills")
-    .execute(
-      "pv-1",
-      {
-        action: "propose_version",
-        skillId: "sk-1",
-        files: [{ path: "SKILL.md", content: "# Hi" }],
-      },
-      undefined,
-      undefined,
-      makeTuiCtx({ ui: { approve: async () => "once" } }),
-    );
+  const res = await state.tools.get("cosmos_manage_skills").execute(
+    "pv-1",
+    {
+      action: "propose_version",
+      skillId: "sk-1",
+      files: [{ path: "SKILL.md", content: "# Hi" }],
+    },
+    undefined,
+    undefined,
+    makeTuiCtx({ ui: { approve: async () => "once" } }),
+  );
   assert.equal(Boolean(res.isError), false);
   assert.equal(sentArgs.expectedResourceVersion, 42);
 });
@@ -4688,39 +4678,35 @@ test("cosmos/round3 B-12: patch_event_source approval shows Current Config JSON 
     },
   });
 
-  const patchRes = await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "b12-patch",
-      {
-        action: "patch_event_source",
-        eventSourceId: "es-1",
-        expectedResourceVersion: 3,
-        configPatch: { github_config: { filter_payload: '{"ref":"main"}' } },
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const patchRes = await state.tools.get("cosmos_manage_triggers").execute(
+    "b12-patch",
+    {
+      action: "patch_event_source",
+      eventSourceId: "es-1",
+      expectedResourceVersion: 3,
+      configPatch: { github_config: { filter_payload: '{"ref":"main"}' } },
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(patchRes.isError), false);
   assert.match(prompts.at(-1).full, /Current Config:/);
   assert.match(prompts.at(-1).full, /\\"ref\\":\\"old\\"|ref.*old/);
 
-  const wfRes = await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "b12-wf",
-      {
-        action: "update_workflow",
-        workflowId: "wf-1",
-        expectedResourceVersion: 2,
-        actorUserId: "user-new",
-        initialInstructions: "NEW_INST",
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const wfRes = await state.tools.get("cosmos_manage_triggers").execute(
+    "b12-wf",
+    {
+      action: "update_workflow",
+      workflowId: "wf-1",
+      expectedResourceVersion: 2,
+      actorUserId: "user-new",
+      initialInstructions: "NEW_INST",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(wfRes.isError), false);
   assert.match(prompts.at(-1).full, /Current Actor User ID:\s*"?\(none\)"?/);
   assert.match(
@@ -6151,20 +6137,18 @@ test("wave0 S3-2: shortening oversized workflow instructions and deleting webhoo
     },
   });
 
-  const wfRes = await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "w0-wf-shorten",
-      {
-        action: "update_workflow",
-        workflowId: "wf-w0",
-        expectedResourceVersion: 4,
-        initialInstructions: "short",
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const wfRes = await state.tools.get("cosmos_manage_triggers").execute(
+    "w0-wf-shorten",
+    {
+      action: "update_workflow",
+      workflowId: "wf-w0",
+      expectedResourceVersion: 4,
+      initialInstructions: "short",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(wfRes.isError, undefined);
   assert.equal(updateWfCalls, 1);
   assert.match(prompts[0].full, /existing remote value truncated/);
@@ -6347,20 +6331,18 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
       },
     },
   });
-  const res = await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "s2-4-tool",
-      {
-        action: "patch_event_source",
-        eventSourceId: "es-unk",
-        expectedResourceVersion: 5,
-        active: true,
-      },
-      undefined,
-      undefined,
-      toolCtx,
-    );
+  const res = await state.tools.get("cosmos_manage_triggers").execute(
+    "s2-4-tool",
+    {
+      action: "patch_event_source",
+      eventSourceId: "es-unk",
+      expectedResourceVersion: 5,
+      active: true,
+    },
+    undefined,
+    undefined,
+    toolCtx,
+  );
   assert.equal(Boolean(res.isError), false);
   assert.match(prompts[0].full, /Current Active:\s*unknown/);
   assert.equal(updatedActive, true);
@@ -6839,20 +6821,18 @@ test("cosmos/wave4r2 A-10/A-17: missing active renders 'unknown', explicit false
   assert.doesNotMatch(prompts[0].full, /Active:\s*undefined/);
 
   const promptsBeforePatch = prompts.length;
-  const patchRes = await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "r2-patch-unk",
-      {
-        action: "patch_event_source",
-        eventSourceId: "es-unk-1",
-        expectedResourceVersion: 1,
-        name: "Renamed",
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const patchRes = await state.tools.get("cosmos_manage_triggers").execute(
+    "r2-patch-unk",
+    {
+      action: "patch_event_source",
+      eventSourceId: "es-unk-1",
+      expectedResourceVersion: 1,
+      name: "Renamed",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(patchRes.isError, true);
   assert.match(patchRes.content[0].text, /unknown active state.*active: true or active: false/i);
   assert.equal(
@@ -7151,20 +7131,18 @@ test("cosmos/wave5 S3-8: cosmos_manage_triggers create_workflow discloses Expert
     },
   });
 
-  const res = await state.tools
-    .get("cosmos_manage_triggers")
-    .execute(
-      "s3-8-wf",
-      {
-        action: "create_workflow",
-        eventSourceId: "es-s3-8",
-        name: "Auto Triage",
-        expertId: SYNTHETIC_IDS.expert,
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const res = await state.tools.get("cosmos_manage_triggers").execute(
+    "s3-8-wf",
+    {
+      action: "create_workflow",
+      eventSourceId: "es-s3-8",
+      name: "Auto Triage",
+      expertId: SYNTHETIC_IDS.expert,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(res.isError), false);
   assert.equal(prompts.length, 1);
   const full = prompts[0].full;
@@ -7188,20 +7166,18 @@ test("cosmos/wave5 S3-9: registerMutatingTool distinguishes rejected, notDispatc
     });
     const { state } = makeRegisterMock(transport);
     const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
-    const res = await state.tools
-      .get("cosmos_manage_triggers")
-      .execute(
-        "s3-9-403",
-        {
-          action: "create_event_source",
-          name: "GH",
-          eventSourceType: "github",
-          config: { github_config: { event_type: "push" } },
-        },
-        undefined,
-        undefined,
-        ctx,
-      );
+    const res = await state.tools.get("cosmos_manage_triggers").execute(
+      "s3-9-403",
+      {
+        action: "create_event_source",
+        name: "GH",
+        eventSourceType: "github",
+        config: { github_config: { event_type: "push" } },
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /was rejected by Cosmos \(not applied\)/);
   }
@@ -7240,20 +7216,18 @@ test("cosmos/wave5 S3-9: registerMutatingTool distinguishes rejected, notDispatc
     });
     const { state } = makeRegisterMock(transport);
     const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
-    const res = await state.tools
-      .get("cosmos_manage_triggers")
-      .execute(
-        "s3-9-500",
-        {
-          action: "create_event_source",
-          name: "GH",
-          eventSourceType: "github",
-          config: { github_config: { event_type: "push" } },
-        },
-        undefined,
-        undefined,
-        ctx,
-      );
+    const res = await state.tools.get("cosmos_manage_triggers").execute(
+      "s3-9-500",
+      {
+        action: "create_event_source",
+        name: "GH",
+        eventSourceType: "github",
+        config: { github_config: { event_type: "push" } },
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /the event source may already have been created/);
   }

@@ -2852,19 +2852,17 @@ async function runCommentDeletePreflight(handlers, opts = {}) {
       },
     },
   });
-  const res = await mock.state.tools
-    .get("cosmos_delete_resource")
-    .execute(
-      opts.id ?? "a7-cmt",
-      {
-        resourceType: "vfs_comment",
-        id: opts.commentId ?? "cmt-1",
-        fileId: opts.fileId ?? "file-paged-1",
-      },
-      undefined,
-      undefined,
-      ctx,
-    );
+  const res = await mock.state.tools.get("cosmos_delete_resource").execute(
+    opts.id ?? "a7-cmt",
+    {
+      resourceType: "vfs_comment",
+      id: opts.commentId ?? "cmt-1",
+      fileId: opts.fileId ?? "file-paged-1",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(res.isError, true);
   assert.equal(prompts.length, 1);
   return prompts[0];
