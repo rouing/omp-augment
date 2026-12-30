@@ -355,7 +355,7 @@ export function parseSpace(raw: unknown): CosmosSpace {
   };
 }
 
-/** Extracts only env-var names so secret values never enter memory, prompts, or transcripts. */
+/** Extracts and returns only env-var names so secret values are never forwarded into prompts, cards, or transcripts. */
 export function extractEnvVarNames(raw: unknown): string[] {
   const names = new Set<string>();
   const add = (candidate: unknown): void => {

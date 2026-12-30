@@ -985,7 +985,7 @@ export function formatSessionTranscript(
   };
 }
 
-/** Frames remote skill files inside untrusted headers/footers; `maxCharsPerFile` (default 8,000) and `maxTotalChars` (default 32,000) bound the body budget (clamped to 0) while fixed framing headers/footers are still emitted. */
+/** Frames remote skill files inside untrusted headers/footers; `maxCharsPerFile` (default 8,000, minimum 1) caps each file's content, while `maxTotalChars` (default 32,000) bounds the body budget (clamped to 0). Fixed framing headers/footers and empty/omitted placeholders are still emitted. */
 export function formatUntrustedSkillFiles(
   files: readonly CosmosSkillFile[],
   opts: { maxCharsPerFile?: number; maxTotalChars?: number } = {},
@@ -1089,7 +1089,7 @@ export function formatUntrustedTriggerConfig(
   return assembleUntrustedFrame(UNTRUSTED_TRIGGER_HEADER, body, UNTRUSTED_TRIGGER_FOOTER);
 }
 
-/** Decodes `content` as strict UTF-8 (flagging binary payloads), optionally scrubs secrets, and frames it as untrusted VFS text; `meta.maxChars` bounds the body budget (clamped to 0) while fixed framing headers/footers and binary/empty-content placeholders are still emitted. */
+/** Decodes `content` as strict UTF-8 (flagging binary payloads), optionally scrubs secrets, and frames it as untrusted VFS text; `meta.maxChars` bounds the body budget (clamped to 0) while fixed framing headers/footers and the binary-content placeholder are still emitted. */
 export function formatUntrustedVfsText(
   content: Uint8Array,
   meta: {
@@ -1162,7 +1162,7 @@ function formatUntrustedCommentMeta(event: CosmosVfsCommentEvent): string {
   return `- ${parts.join(" ")}`;
 }
 
-/** Neutralizes and frames remote VFS comment events; `maxChars` (default `MAX_VFS_LLM_READ_CHARS`) bounds the body budget (clamped to 0) while fixed framing headers/footers and empty-content placeholders are still emitted. */
+/** Neutralizes and frames remote VFS comment events; `maxChars` (default `MAX_VFS_LLM_READ_CHARS`) bounds the body budget (clamped to 0) while fixed framing headers/footers are still emitted. */
 export function formatUntrustedVfsComments(
   events: readonly CosmosVfsCommentEvent[],
   maxChars = MAX_VFS_LLM_READ_CHARS,
@@ -1218,7 +1218,7 @@ export function formatUntrustedVfsComments(
   return assembleUntrustedFrame(UNTRUSTED_VFS_COMMENTS_HEADER, body, UNTRUSTED_VFS_COMMENTS_FOOTER);
 }
 
-/** Summarizes and frames a KB snapshot preview with `opts.maxItems`; `opts.maxChars` bounds the body budget (clamped to 0) while fixed framing headers/footers and empty-content placeholders are still emitted. Reports truncation and omitted file counts. */
+/** Summarizes and frames a KB snapshot preview with `opts.maxItems`; `opts.maxChars` bounds the body budget (clamped to 0) while fixed framing headers/footers are still emitted. Reports truncation and omitted file counts. */
 export function formatUntrustedKbPreview(
   snapshot: CosmosKbPreview,
   opts?: { readonly maxChars?: number; readonly maxItems?: number },
