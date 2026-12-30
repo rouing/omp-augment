@@ -4444,7 +4444,11 @@ test("package.json#omp, marketplace manifest & provider-only manifest: both feat
   const mkt = JSON.parse(
     fs.readFileSync(path.join(PLUGIN_DIR, ".omp-plugin/marketplace.json"), "utf8"),
   );
+  const lock = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "package-lock.json"), "utf8"));
+  assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.omp.version, pkg.version);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages?.[""]?.version, pkg.version);
   assert.equal(mkt.name, pkg.name);
   assert.equal(mkt.metadata?.version, pkg.version);
   assert.equal(mkt.plugins.length, 1);
