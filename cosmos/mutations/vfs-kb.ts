@@ -7,13 +7,14 @@ import {
   appendVfsComment,
   ensureVfsFileIdentity,
   fetchKbSyncSnapshot,
+  fetchVfsChanges,
   formatVfsScopeLabel,
   resolveVfsTarget,
   uploadVfsFile,
   validateVfsPath,
   validateVfsScope,
 } from "../client/vfs-kb.ts";
-import type { ApprovalPromptField } from "../format.ts";
+import { formatExactIdentifier, type ApprovalPromptField } from "../format.ts";
 import {
   applyKbSnapshotToDir,
   planKbLocalChanges,
@@ -43,6 +44,7 @@ import {
 import {
   readLocalFileForLlmUpload,
   uploadHostedBytes,
+  type PreparedUploadPayload,
 } from "../uploads.ts";
 import {
   preparedMutation,
@@ -104,10 +106,30 @@ export type VfsWriteMutationResult =
       readonly event: CosmosVfsCommentEvent;
     };
 
+export type KbSyncRootPolicy =
+  | { readonly kind: "confined"; readonly allowedRoot: string }
+  | { readonly kind: "interactive" };
+
 export interface SyncKbMutationInput {
   readonly candidateDir: string;
-  readonly allowedRoot: string;
+  readonly rootPolicy: KbSyncRootPolicy;
 }
+
+export type VfsUploadSource =
+  | {
+      readonly kind: "llm_path";
+      readonly filePath: string;
+      readonly cwd: string | undefined;
+    }
+  | {
+      readonly kind: "interactive";
+      readonly localPath: string;
+      readonly prepared: PreparedUploadPayload;
+    };
+
+export type VfsUploadBaseSeq =
+  | { readonly kind: "explicit"; readonly value: number }
+  | { readonly kind: "lookup" };
 
 export type UploadLocalFileMutationInput =
   | {
@@ -118,12 +140,12 @@ export type UploadLocalFileMutationInput =
     }
   | {
       readonly target: "vfs";
-      readonly filePath: string;
-      readonly cwd: string | undefined;
+      readonly source: VfsUploadSource;
       readonly scope: CosmosVfsScope;
       readonly scopeLabel: string;
       readonly vfsPath: string;
-      readonly baseSeq: number;
+      readonly baseSeq: VfsUploadBaseSeq;
+      readonly modifiedBy: string;
     };
 
 export type UploadLocalFileMutationResult =
@@ -433,9 +455,12 @@ export const syncKbMutationSpec: CosmosMutationSpec<SyncKbMutationInput, CosmosK
   channel: "shared",
   actionLabel: "Cosmos KB sync",
   async prepare({ input, transport, signal }) {
+    const rootOptions =
+      input.rootPolicy.kind === "confined"
+        ? { allowedRoot: input.rootPolicy.allowedRoot, restrictToRoot: true as const }
+        : {};
     const validatedTargetDir = await validateKbTargetDir(input.candidateDir, {
-      allowedRoot: input.allowedRoot,
-      restrictToRoot: true,
+      ...rootOptions,
       signal,
     });
     const snapshot = await fetchKbSyncSnapshot(transport, { signal });
@@ -474,8 +499,7 @@ export const syncKbMutationSpec: CosmosMutationSpec<SyncKbMutationInput, CosmosK
           targetDir: validatedTargetDir,
           snapshot,
           approvedPlan: plan,
-          allowedRoot: input.allowedRoot,
-          restrictToRoot: true,
+          ...rootOptions,
           signal: opSignal,
         }),
     });
@@ -505,13 +529,111 @@ export function parseUploadLocalFileMutationInput(
   }
   return {
     target,
-    filePath,
-    cwd,
+    source: { kind: "llm_path", filePath, cwd },
     scope,
     scopeLabel: formatVfsScopeLabel(scope),
     vfsPath: validateVfsPath(rawVfsPath),
-    baseSeq: parseVfsBaseSeq(params.baseSeq, -1),
+    baseSeq: { kind: "explicit", value: parseVfsBaseSeq(params.baseSeq, -1) },
+    modifiedBy: "user",
   };
+}
+
+async function resolveVfsUploadBaseSeq(
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  vfsPath: string,
+  baseSeq: VfsUploadBaseSeq,
+  signal: AbortSignal,
+): Promise<{ readonly value: number; readonly label: string }> {
+  if (baseSeq.kind === "explicit") {
+    const valid = parseVfsBaseSeq(baseSeq.value, -1);
+    return { value: valid, label: String(valid) };
+  }
+  const changes = await fetchVfsChanges(transport, {
+    filesystemId: scope.filesystemId,
+    spaceId: scope.spaceId,
+    afterSeq: 0,
+    pathPrefix: vfsPath,
+    signal,
+  });
+  const existing = changes.changes.find((c) => c.path === vfsPath && !c.deleted);
+  if (existing && (!Number.isSafeInteger(existing.seq) || existing.seq <= 0)) {
+    throw new Error(
+      `Invalid existing VFS sequence for ${formatExactIdentifier(vfsPath)}: refusing to upload with baseSeq=-1.`,
+    );
+  }
+  const resolved = existing ? existing.seq : -1;
+  return {
+    value: resolved,
+    label: resolved === -1 ? "-1 (create new file)" : String(resolved),
+  };
+}
+
+async function prepareVfsUpload(
+  input: Extract<UploadLocalFileMutationInput, { target: "vfs" }>,
+  transport: CosmosTransport,
+  signal: AbortSignal,
+): Promise<MutationPrepareOutcome<PreparedCosmosMutation<UploadLocalFileMutationResult>>> {
+  const file =
+    input.source.kind === "llm_path"
+      ? await readLocalFileForLlmUpload(input.source.filePath, input.source.cwd, MAX_VFS_BINARY_READ_BYTES)
+      : (() => {
+          if (input.source.prepared.sizeBytes > MAX_VFS_BINARY_READ_BYTES) {
+            throw new Error(
+              `File exceeds VFS upload limit (${input.source.prepared.sizeBytes} > ${MAX_VFS_BINARY_READ_BYTES} bytes).`,
+            );
+          }
+          return {
+            relativePath: input.source.localPath,
+            sizeBytes: input.source.prepared.sizeBytes,
+            mediaType: input.source.prepared.mediaType,
+            sha256Hex: input.source.prepared.sha256Hex,
+            bytes: input.source.prepared.bytes,
+          };
+        })();
+  const resolvedBaseSeq = await resolveVfsUploadBaseSeq(
+    transport,
+    input.scope,
+    input.vfsPath,
+    input.baseSeq,
+    signal,
+  );
+  const pathLabel = input.source.kind === "llm_path" ? "Relative Path" : "Local Path";
+  return preparedMutation({
+    prompt: {
+      actionLabel: "Upload Local File to VFS",
+      fields: [
+        { label: pathLabel, value: file.relativePath, exact: true },
+        { label: "Size", value: `${file.sizeBytes} bytes` },
+        { label: "MIME Type", value: file.mediaType },
+        { label: "SHA-256", value: file.sha256Hex, exact: true },
+        { label: "Scope", value: input.scopeLabel, exact: true },
+        { label: "VFS Path", value: input.vfsPath, exact: true },
+        { label: "Base Seq", value: resolvedBaseSeq.label, exact: true },
+      ],
+    },
+    ambiguousNote: "the remote VFS upload may already have completed",
+    dispatch: async (_freshSettings, opSignal) => {
+      const uploaded = await uploadVfsFile(transport, {
+        filesystemId: input.scope.filesystemId,
+        spaceId: input.scope.spaceId,
+        path: input.vfsPath,
+        baseSeq: resolvedBaseSeq.value,
+        bytes: file.bytes,
+        modifiedBy: input.modifiedBy,
+        signal: opSignal,
+      });
+      return {
+        target: "vfs",
+        relativePath: file.relativePath,
+        sizeBytes: file.sizeBytes,
+        mediaType: file.mediaType,
+        scopeLabel: input.scopeLabel,
+        vfsPath: input.vfsPath,
+        uploaded,
+      };
+    },
+  });
 }
 
 export const uploadLocalFileMutationSpec: CosmosMutationSpec<
@@ -520,81 +642,45 @@ export const uploadLocalFileMutationSpec: CosmosMutationSpec<
 > = {
   channel: "shared",
   actionLabel: "Cosmos local file upload",
-  async prepare({ input, transport }) {
-    if (input.target === "hosted_artifact") {
-      const file = await readLocalFileForLlmUpload(input.filePath, input.cwd);
-      if (file.sizeBytes === 0) {
-        throw new Error("Cannot upload an empty file to hosted artifact.");
-      }
-      const fields: ApprovalPromptField[] = [
-        { label: "Relative Path", value: file.relativePath, exact: true },
-        { label: "Size", value: `${file.sizeBytes} bytes` },
-        { label: "MIME Type", value: file.mediaType },
-        { label: "SHA-256", value: file.sha256Hex, exact: true },
-        { label: "Destination", value: "hosted_artifact" },
-      ];
-      if (input.agentId) fields.push({ label: "Target Session ID", value: input.agentId, exact: true });
-      fields.push({ label: "Disclosure", value: UPLOAD_VISIBILITY_DISCLOSURE });
-      const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
-      return preparedMutation({
-        prompt: { actionLabel: "Upload Local File to Hosted Artifact", fields },
-        ambiguousNote: "the remote artifact upload may already have completed",
-        dispatch: async (_freshSettings, opSignal) => {
-          const artifact = await uploadHostedBytes({
-            transport,
-            bytes,
-            mediaType: file.mediaType,
-            filename: file.filename,
-            sha256Hex: file.sha256Hex,
-            label: input.agentId ? `agent:${input.agentId}` : undefined,
-            signal: opSignal,
-          });
-          return {
-            target: "hosted_artifact",
-            relativePath: file.relativePath,
-            sizeBytes: file.sizeBytes,
-            mediaType: file.mediaType,
-            sha256Hex: file.sha256Hex,
-            artifact,
-            ...(input.agentId ? { agentId: input.agentId } : {}),
-          };
-        },
-      });
+  async prepare({ input, transport, signal }) {
+    if (input.target === "vfs") {
+      return prepareVfsUpload(input, transport, signal);
     }
-
-    const file = await readLocalFileForLlmUpload(input.filePath, input.cwd, MAX_VFS_BINARY_READ_BYTES);
+    const file = await readLocalFileForLlmUpload(input.filePath, input.cwd);
+    if (file.sizeBytes === 0) {
+      throw new Error("Cannot upload an empty file to hosted artifact.");
+    }
+    const fields: ApprovalPromptField[] = [
+      { label: "Relative Path", value: file.relativePath, exact: true },
+      { label: "Size", value: `${file.sizeBytes} bytes` },
+      { label: "MIME Type", value: file.mediaType },
+      { label: "SHA-256", value: file.sha256Hex, exact: true },
+      { label: "Destination", value: "hosted_artifact" },
+    ];
+    if (input.agentId) fields.push({ label: "Target Session ID", value: input.agentId, exact: true });
+    fields.push({ label: "Disclosure", value: UPLOAD_VISIBILITY_DISCLOSURE });
+    const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
     return preparedMutation({
-      prompt: {
-        actionLabel: "Upload Local File to VFS",
-        fields: [
-          { label: "Relative Path", value: file.relativePath, exact: true },
-          { label: "Size", value: `${file.sizeBytes} bytes` },
-          { label: "MIME Type", value: file.mediaType },
-          { label: "SHA-256", value: file.sha256Hex, exact: true },
-          { label: "Scope", value: input.scopeLabel, exact: true },
-          { label: "VFS Path", value: input.vfsPath, exact: true },
-          { label: "Base Seq", value: String(input.baseSeq) },
-        ],
-      },
-      ambiguousNote: "the remote VFS upload may already have completed",
+      prompt: { actionLabel: "Upload Local File to Hosted Artifact", fields },
+      ambiguousNote: "the remote artifact upload may already have completed",
       dispatch: async (_freshSettings, opSignal) => {
-        const uploaded = await uploadVfsFile(transport, {
-          filesystemId: input.scope.filesystemId,
-          spaceId: input.scope.spaceId,
-          path: input.vfsPath,
-          baseSeq: input.baseSeq,
-          bytes: file.bytes,
-          modifiedBy: "user",
+        const artifact = await uploadHostedBytes({
+          transport,
+          bytes,
+          mediaType: file.mediaType,
+          filename: file.filename,
+          sha256Hex: file.sha256Hex,
+          label: input.agentId ? `agent:${input.agentId}` : undefined,
           signal: opSignal,
         });
         return {
-          target: "vfs",
+          target: "hosted_artifact",
           relativePath: file.relativePath,
           sizeBytes: file.sizeBytes,
           mediaType: file.mediaType,
-          scopeLabel: input.scopeLabel,
-          vfsPath: input.vfsPath,
-          uploaded,
+          sha256Hex: file.sha256Hex,
+          artifact,
+          ...(input.agentId ? { agentId: input.agentId } : {}),
         };
       },
     });

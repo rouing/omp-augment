@@ -1,20 +1,16 @@
-// UI domain module: interactive /cosmos vfs and /cosmos kb flows (strictly acyclic leaf over ui-core/guards/format/client-vfs-kb/uploads/client-core/types).
+// UI domain module: interactive /cosmos vfs and /cosmos kb flows (strictly acyclic over ui-core/mutations/format/client-vfs-kb/uploads/client-core/types).
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
-  CONTROL_CHAR_RE,
+  SINGLE_LINE_DISALLOWED_RE,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
-  sanitizeForDisplay,
   type CosmosTransport,
 } from "../client-core.ts";
 import {
-  appendVfsComment,
-  deleteVfsFile,
   fetchKbSyncPreview,
-  fetchKbSyncSnapshot,
   fetchVfsChanges,
   fetchVfsContent,
   formatVfsScopeLabel,
@@ -24,30 +20,25 @@ import {
   listVfsVersionedFiles,
   readVfsFileVersion,
   resolveVfsTarget,
-  uploadVfsFile,
   validateVfsPath,
   validateVfsScope,
 } from "../client/vfs-kb.ts";
 import {
-  applyKbSnapshotToDir,
-  planKbLocalChanges,
-  validateKbTargetDir,
-} from "../kb-sync.ts";
-import {
   UNTRUSTED_VFS_TEXT_FOOTER,
   UNTRUSTED_VFS_TEXT_HEADER,
-  buildActionApprovalPrompt,
   cleanOneLine,
-  formatExactIdentifier,
   formatUntrustedCardLines,
   formatUntrustedKbPreview,
   formatUntrustedVfsComments,
   formatUntrustedVfsText,
 } from "../format.ts";
+import { isInteractiveTuiMainSession } from "../guards.ts";
+import { deleteResourceMutationSpec } from "../mutations/destructive.ts";
 import {
-  isInteractiveTuiMainSession,
-  runGuardedTuiOnlyMutation,
-} from "../guards.ts";
+  syncKbMutationSpec,
+  uploadLocalFileMutationSpec,
+  vfsWriteMutationSpec,
+} from "../mutations/vfs-kb.ts";
 import {
   MAX_VFS_BINARY_READ_BYTES,
   VFS_COMMENT_KIND,
@@ -60,13 +51,17 @@ import {
 import {
   MAX_LABEL_CHARS,
   pickFromList,
+  promptOptionalLineInput,
+  promptSingleLineInput,
+  promptTextContent,
   resolveUiSpaceId,
   runLinkInspection,
+  runUiMutation,
   showDetailCard,
   type CosmosCommandContextLike,
   type CosmosLinkInspectorDeps,
   type CosmosListItem,
-  type CosmosUiRuntime,
+  type CosmosUiFlowDeps,
 } from "../ui-core.ts";
 import { readLocalFileForUpload } from "../uploads.ts";
 
@@ -76,11 +71,7 @@ const DESTRUCTIVE_HEADER = "DESTRUCTIVE — CANNOT BE UNDONE";
 const VFS_USAGE = "Usage: /cosmos vfs [user | org | space <spaceId>]";
 const KB_USAGE = "Usage: /cosmos kb [manifest | preview | sync]";
 
-export interface VfsKbFlowsDeps<TSettings extends { defaultSpaceId: string } = { defaultSpaceId: string }> {
-  runtime: CosmosUiRuntime;
-  loadSettings: (ctx?: CosmosCommandContextLike) => TSettings;
-  getTransport: (ctx: CosmosCommandContextLike, settings: TSettings) => Promise<CosmosTransport>;
-}
+type CommentAction = "add" | "reply" | "resolve" | "reopen" | "delete";
 
 async function collectAllPages<T>(
   fetchPage: (pageToken: string | undefined) => Promise<{ items: readonly T[]; nextPageToken?: string }>,
@@ -91,13 +82,9 @@ async function collectAllPages<T>(
   let pageToken: string | undefined;
 
   for (let page = 0; page < MAX_VFS_PAGES; page++) {
-    if (signal.aborted) {
-      return { items, truncated: false };
-    }
+    if (signal.aborted) return { items, truncated: false };
     const res = await fetchPage(pageToken);
-    if (signal.aborted) {
-      return { items, truncated: false };
-    }
+    if (signal.aborted) return { items, truncated: false };
     items.push(...res.items);
     const nextToken = res.nextPageToken;
     if (!nextToken || nextToken.trim().length === 0) {
@@ -113,35 +100,6 @@ async function collectAllPages<T>(
   return { items, truncated: true };
 }
 
-function commentTargetParams(target: ResolvedVfsTarget): {
-  fileId?: string;
-  filesystemId?: string;
-  spaceId?: string;
-  path?: string;
-} {
-  if (target.mode === "file_id" && target.fileId) {
-    return { fileId: target.fileId };
-  }
-  return {
-    filesystemId: target.filesystemId,
-    spaceId: target.spaceId,
-    ...(target.path ? { path: target.path } : {}),
-  };
-}
-
-function commentTargetFields(target: ResolvedVfsTarget): Array<{ label: string; value: string; exact: true }> {
-  if (target.mode === "file_id" && target.fileId) {
-    return [{ label: "File ID", value: target.fileId, exact: true }];
-  }
-  const fields: Array<{ label: string; value: string; exact: true }> = [
-    { label: "Scope", value: target.scopeLabel, exact: true },
-  ];
-  if (target.path) {
-    fields.push({ label: "Path", value: target.path, exact: true });
-  }
-  return fields;
-}
-
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "unknown";
   if (bytes < 1024) return `${bytes} B`;
@@ -152,31 +110,29 @@ function formatBytes(bytes: number): string {
 function resolveModifiedBy(ctx: CosmosCommandContextLike): string {
   const candidate = (ctx.agent?.name || ctx.agent?.id || "tui-user").trim();
   const safe = cleanOneLine(candidate, "tui-user", 80);
-  return safe.length > 0 && !CONTROL_CHAR_RE.test(safe) ? safe : "tui-user";
+  return safe.length > 0 && !SINGLE_LINE_DISALLOWED_RE.test(safe) ? safe : "tui-user";
 }
 
 function requireTextInput(raw: string, fieldName: string): string {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || CONTROL_CHAR_RE.test(trimmed)) {
+  if (trimmed.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(trimmed)) {
     throw new Error(`Invalid ${fieldName}: must be a non-empty single-line value.`);
   }
   return trimmed;
 }
 
-async function promptText(
+async function promptSpaceId(
   ctx: CosmosCommandContextLike,
-  title: string,
   placeholder: string,
   signal: AbortSignal,
-): Promise<string | undefined> {
-  if (typeof ctx.ui?.input !== "function") {
-    ctx.ui?.notify?.("Interactive text input is unavailable.", "warning");
-    return undefined;
-  }
-  const raw = await ctx.ui.input(title, placeholder, { signal });
-  if (signal.aborted || raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+): Promise<{ readonly cancelled: true } | { readonly cancelled: false; readonly value: string }> {
+  const res = await promptOptionalLineInput(ctx, "VFS Space ID", {
+    placeholder,
+    signal,
+    validate: false,
+    blankAsEmpty: true,
+  });
+  return res.cancelled ? res : { cancelled: false, value: res.value ?? "" };
 }
 
 async function promptCommentBody(
@@ -184,14 +140,9 @@ async function promptCommentBody(
   title: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const raw = typeof ctx.ui?.editor === "function"
-    ? await ctx.ui.editor(title, "", { signal }, { promptStyle: true })
-    : typeof ctx.ui?.input === "function"
-      ? await ctx.ui.input(title, "Enter comment…", { signal })
-      : undefined;
+  const raw = await promptTextContent(ctx, title, "", signal, { inputPlaceholder: "Enter comment…" });
   if (signal.aborted || raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
+  if (raw.trim().length === 0) {
     ctx.ui?.notify?.("Cancelled (empty comment).", "info");
     return undefined;
   }
@@ -216,927 +167,783 @@ function commentKindLabel(kind: number): string {
   return `kind:${kind}`;
 }
 
-export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = { defaultSpaceId: string }>(
-  deps: VfsKbFlowsDeps<TSettings>,
-) {
-  const { runtime, loadSettings, getTransport } = deps;
+function resolveCommentEventTarget(
+  scope: CosmosVfsScope,
+  validPath: string | undefined,
+  ev: CosmosVfsCommentEvent,
+  requirePathOrFileId: boolean,
+): ResolvedVfsTarget {
+  const eventPath = ev.path && ev.path.trim().length > 0 ? ev.path : undefined;
+  const eventFileId = ev.fileId && ev.fileId.trim().length > 0 ? ev.fileId : undefined;
+  if (eventPath) {
+    return resolveVfsTarget(
+      { filesystemId: scope.filesystemId, spaceId: scope.spaceId, path: eventPath },
+      { requirePathOrFileId },
+    );
+  }
+  if (eventFileId) {
+    return resolveVfsTarget({ fileId: eventFileId }, { requirePathOrFileId });
+  }
+  return resolveVfsTarget(
+    { filesystemId: scope.filesystemId, spaceId: scope.spaceId, ...(validPath ? { path: validPath } : {}) },
+    { requirePathOrFileId },
+  );
+}
 
-  const resolveScope = async (
-    ctx: CosmosCommandContextLike,
-    rawArgs: string | undefined,
-    signal: AbortSignal,
-  ): Promise<CosmosVfsScope | undefined> => {
-    const trimmed = rawArgs?.trim() ?? "";
-    const settings = loadSettings(ctx);
-    const activeSpaceId = (() => {
-      try {
-        return resolveUiSpaceId(settings, runtime);
-      } catch {
-        return undefined;
-      }
-    })();
+function pickCommentEvent(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  commentIds: readonly CosmosVfsCommentEvent[],
+  signal: AbortSignal,
+): Promise<CosmosVfsCommentEvent | undefined> {
+  const items: CosmosListItem<CosmosVfsCommentEvent>[] = commentIds.map((ev) => {
+    const author = ev.authorDisplayName ?? ev.authorId ?? ev.agentId;
+    const meta = [
+      author ? cleanOneLine(author, "", 40) : undefined,
+      ev.createdAt ? cleanOneLine(ev.createdAt, "", 32) : undefined,
+    ].filter((part): part is string => part !== undefined && part.length > 0);
+    const bodyOrTarget = ev.body || ev.path || (ev.fileId ? `file:${ev.fileId}` : "");
+    const desc = [
+      ...meta,
+      bodyOrTarget ? cleanOneLine(bodyOrTarget, "", 100) : undefined,
+    ].filter((part): part is string => part !== undefined && part.length > 0).join(" · ");
+    return {
+      label: `${cleanOneLine(ev.commentId, "comment", 40)} [${commentKindLabel(ev.kind)}]`,
+      description: desc,
+      value: ev,
+    };
+  });
+  return pickFromList(ctx, title, items, { noun: "comments", signal });
+}
 
-    if (trimmed.length > 0) {
-      const { head, tail } = splitFirstToken(trimmed);
-      const lower = head.toLowerCase();
-      if (lower === "user" || lower === "org" || lower === "tenant") {
-        if (tail.length > 0) {
-          ctx.ui?.notify?.(`Scope "${lower}" does not accept extra arguments.\n${VFS_USAGE}`, "warning");
-          return undefined;
-        }
-        return validateVfsScope({ filesystemId: lower });
-      }
-      if (lower === "space") {
-        const spaceId = tail.length > 0 ? tail : activeSpaceId;
-        if (!spaceId) {
-          const prompted = await promptText(ctx, "VFS Space ID", "Enter Space ID…", signal);
-          if (!prompted) return undefined;
-          return validateVfsScope({ filesystemId: "space", spaceId: prompted });
-        }
-        return validateVfsScope({ filesystemId: "space", spaceId });
-      }
-      ctx.ui?.notify?.(`Unknown VFS scope "${cleanOneLine(head, "unknown", 40)}".\n${VFS_USAGE}`, "warning");
+async function resolveScopeFromArgs(
+  ctx: CosmosCommandContextLike,
+  trimmed: string,
+  activeSpaceId: string | undefined,
+  signal: AbortSignal,
+): Promise<CosmosVfsScope | undefined> {
+  const { head, tail } = splitFirstToken(trimmed);
+  const lower = head.toLowerCase();
+  if (lower === "user" || lower === "org" || lower === "tenant") {
+    if (tail.length > 0) {
+      ctx.ui?.notify?.(`Scope "${lower}" does not accept extra arguments.\n${VFS_USAGE}`, "warning");
       return undefined;
     }
-
-    const scopeChoice = await pickFromList(
-      ctx,
-      "Cosmos VFS Scope",
-      [
-        { label: "user", description: "Personal user filesystem", value: "user" as const },
-        { label: "org", description: "Organization-wide shared filesystem", value: "org" as const },
-        {
-          label: "space",
-          description: activeSpaceId ? `Space filesystem (active: ${cleanOneLine(activeSpaceId)})` : "Space filesystem (prompt for Space ID)",
-          value: "space" as const,
-        },
-      ],
-      { noun: "scopes", signal },
-    );
-    if (!scopeChoice || signal.aborted) return undefined;
-    if (scopeChoice !== "space") {
-      return validateVfsScope({ filesystemId: scopeChoice });
+    return validateVfsScope({ filesystemId: lower });
+  }
+  if (lower === "space") {
+    const spaceId = tail.length > 0 ? tail : activeSpaceId;
+    if (!spaceId) {
+      const prompted = await promptSpaceId(ctx, "Enter Space ID…", signal);
+      if (prompted.cancelled || prompted.value.length === 0) return undefined;
+      return validateVfsScope({ filesystemId: "space", spaceId: prompted.value });
     }
-    const hint = activeSpaceId ? `Leave blank or enter Space ID (active: ${cleanOneLine(activeSpaceId)})` : "Enter Space ID…";
-    const entered = await promptText(ctx, "VFS Space ID", hint, signal);
-    const spaceId = entered ?? activeSpaceId;
-    if (!spaceId || signal.aborted) return undefined;
     return validateVfsScope({ filesystemId: "space", spaceId });
-  };
+  }
+  ctx.ui?.notify?.(`Unknown VFS scope "${cleanOneLine(head, "unknown", 40)}".\n${VFS_USAGE}`, "warning");
+  return undefined;
+}
 
-  const readFileFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    rawPath: string | undefined,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const pathInput = rawPath ?? await promptText(ctx, "Read VFS File", "path/to/file.md", signal);
-    if (!pathInput || signal.aborted) return;
-    const validPath = validateVfsPath(pathInput);
-    const result = await fetchAndFormatVfsFile(transport, scope, validPath, signal, false);
-    if (result.status === "aborted") return;
-    if (result.status === "missing") {
-      ctx.ui?.notify?.(`VFS file not found: ${cleanOneLine(validPath)}.`, "info");
-      return;
+async function runAddOrReplyComment(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  validPath: string | undefined,
+  commentIds: readonly CosmosVfsCommentEvent[],
+  action: "add" | "reply",
+  signal: AbortSignal,
+): Promise<void> {
+  if (action === "add") {
+    const commentPath = validPath ?? (await promptSingleLineInput(ctx, "Comment VFS Path", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true }));
+    const normalizedPath = commentPath ? validateVfsPath(commentPath) : undefined;
+    if (!normalizedPath || signal.aborted) return;
+    const target = resolveVfsTarget(
+      { filesystemId: scope.filesystemId, spaceId: scope.spaceId, path: normalizedPath },
+      { requirePathOrFileId: true },
+    );
+    const body = await promptCommentBody(ctx, `Add Comment on ${cleanOneLine(normalizedPath)}`, signal);
+    if (!body || signal.aborted) return;
+    await runUiMutation({
+      spec: vfsWriteMutationSpec,
+      input: {
+        action: "append_comment",
+        target,
+        kind: VFS_COMMENT_KIND.CREATED,
+        body,
+        event: { kind: VFS_COMMENT_KIND.CREATED, body },
+      },
+      deps,
+      ctx,
+      transport,
+      opSignal: signal,
+      notifyMessage: () => "Added VFS comment.",
+    });
+    return;
+  }
+  const parent = await pickCommentEvent(ctx, "Reply to VFS Comment", commentIds, signal);
+  if (!parent?.commentId || signal.aborted) return;
+  const parentId = requireTextInput(parent.commentId, "commentId");
+  const target = resolveCommentEventTarget(scope, validPath, parent, true);
+  const body = await promptCommentBody(ctx, `Reply to ${cleanOneLine(parentId)}`, signal);
+  if (!body || signal.aborted) return;
+  await runUiMutation({
+    spec: vfsWriteMutationSpec,
+    input: {
+      action: "append_comment",
+      target,
+      kind: VFS_COMMENT_KIND.CREATED,
+      parentId,
+      body,
+      event: { kind: VFS_COMMENT_KIND.CREATED, parentId, body },
+    },
+    deps,
+    ctx,
+    transport,
+    opSignal: signal,
+    notifyMessage: () => "Posted VFS comment reply.",
+  });
+}
+
+async function runCommentMutationAction(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  validPath: string | undefined,
+  commentIds: readonly CosmosVfsCommentEvent[],
+  action: CommentAction,
+  signal: AbortSignal,
+): Promise<void> {
+  if (action === "add" || action === "reply") {
+    await runAddOrReplyComment(deps, ctx, transport, scope, validPath, commentIds, action, signal);
+    return;
+  }
+  const label = action === "delete" ? "Delete" : action === "resolve" ? "Resolve" : "Reopen";
+  const selected = await pickCommentEvent(
+    ctx,
+    action === "delete" ? `Delete VFS Comment (${DESTRUCTIVE_HEADER})` : `${label} VFS Comment`,
+    commentIds,
+    signal,
+  );
+  if (!selected?.commentId || signal.aborted) return;
+  const commentId = requireTextInput(selected.commentId, "commentId");
+  const target = resolveCommentEventTarget(scope, validPath, selected, false);
+
+  if (action === "delete") {
+    const params: Record<string, unknown> = { resourceType: "vfs_comment", id: commentId };
+    if (target.mode === "file_id" && target.fileId) {
+      params.fileId = target.fileId;
+    } else {
+      params.filesystemId = target.filesystemId;
+      if (target.spaceId) params.spaceId = target.spaceId;
+      if (target.path) params.vfsPath = target.path;
     }
-    const { file, formatted } = result;
-    const notes: string[] = [];
-    if (formatted.binary) notes.push("binary content");
-    if (formatted.truncated) notes.push(`truncated to ${MAX_VFS_DISPLAY_CHARS} chars`);
-    const lines = [
+    await runUiMutation({
+      spec: deleteResourceMutationSpec,
+      input: { params },
+      deps,
+      ctx,
+      transport,
+      opSignal: signal,
+      notifyMessage: () => `Deleted VFS comment ${cleanOneLine(commentId)}.`,
+    });
+    return;
+  }
+  const kind = action === "resolve" ? VFS_COMMENT_KIND.RESOLVED : VFS_COMMENT_KIND.REOPENED;
+  await runUiMutation({
+    spec: vfsWriteMutationSpec,
+    input: {
+      action: "append_comment",
+      target,
+      kind,
+      commentId,
+      event: { kind, commentId },
+    },
+    deps,
+    ctx,
+    transport,
+    opSignal: signal,
+    notifyMessage: () => `${action === "resolve" ? "Resolved" : "Reopened"} VFS comment ${cleanOneLine(commentId)}.`,
+  });
+}
+
+async function resolveScope(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  rawArgs: string | undefined,
+  signal: AbortSignal,
+): Promise<CosmosVfsScope | undefined> {
+  const trimmed = rawArgs?.trim() ?? "";
+  const settings = deps.loadSettings(ctx);
+  let activeSpaceId: string | undefined;
+  try {
+    activeSpaceId = resolveUiSpaceId(settings, deps.runtime);
+  } catch {
+    activeSpaceId = undefined;
+  }
+  if (trimmed.length > 0) {
+    return resolveScopeFromArgs(ctx, trimmed, activeSpaceId, signal);
+  }
+  const scopeChoice = await pickFromList(
+    ctx,
+    "Cosmos VFS Scope",
+    [
+      { label: "user", description: "Personal user filesystem", value: "user" as const },
+      { label: "org", description: "Organization-wide shared filesystem", value: "org" as const },
+      {
+        label: "space",
+        description: activeSpaceId ? `Space filesystem (active: ${cleanOneLine(activeSpaceId)})` : "Space filesystem (prompt for Space ID)",
+        value: "space" as const,
+      },
+    ],
+    { noun: "scopes", signal },
+  );
+  if (!scopeChoice || signal.aborted) return undefined;
+  if (scopeChoice !== "space") {
+    return validateVfsScope({ filesystemId: scopeChoice });
+  }
+  const hint = activeSpaceId
+    ? `Leave blank or enter Space ID (active: ${cleanOneLine(activeSpaceId)})`
+    : "Enter Space ID…";
+  const entered = await promptSpaceId(ctx, hint, signal);
+  if (entered.cancelled || signal.aborted) return undefined;
+  const spaceId = entered.value.length > 0 ? entered.value : activeSpaceId;
+  if (!spaceId) return undefined;
+  return validateVfsScope({ filesystemId: "space", spaceId });
+}
+
+async function readFileFlow(
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  rawPath: string | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  const pathInput = rawPath ?? await promptSingleLineInput(ctx, "Read VFS File", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true });
+  if (!pathInput || signal.aborted) return;
+  const validPath = validateVfsPath(pathInput);
+  const result = await fetchAndFormatVfsFile(transport, scope, validPath, signal, false);
+  if (result.status === "aborted") return;
+  if (result.status === "missing") {
+    ctx.ui?.notify?.(`VFS file not found: ${cleanOneLine(validPath)}.`, "info");
+    return;
+  }
+  const { file, formatted } = result;
+  const notes: string[] = [];
+  if (formatted.binary) notes.push("binary content");
+  if (formatted.truncated) notes.push(`truncated to ${MAX_VFS_DISPLAY_CHARS} chars`);
+  await showDetailCard(ctx, {
+    title: `VFS File · ${cleanOneLine(file.path || validPath, validPath, 60)}`,
+    lines: [
       `Scope: ${formatVfsScopeLabel(scope)} · seq:${file.seq ?? "unknown"}${notes.length > 0 ? ` · ${notes.join(", ")}` : ""}`,
       "",
       ...formatted.text.split("\n"),
-    ];
-    await showDetailCard(ctx, {
-      title: `VFS File · ${cleanOneLine(file.path || validPath, validPath, 60)}`,
-      lines,
-      signal,
-    });
-  };
+    ],
+    signal,
+  });
+}
 
-  const fileVersionsFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    rawPath: string | undefined,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const pathInput = rawPath ?? await promptText(ctx, "VFS File Versions", "path/to/file.md", signal);
-    if (!pathInput || signal.aborted) return;
-    const validPath = validateVfsPath(pathInput);
-    const { items: versions, truncated } = await collectAllPages(
-      async (pageToken) => {
-        const res = await listVfsFileVersions(transport, {
-          filesystemId: scope.filesystemId,
-          spaceId: scope.spaceId,
-          path: validPath,
-          ...(pageToken ? { pageToken } : {}),
-          signal,
-        });
-        return { items: res.versions, nextPageToken: res.nextPageToken };
-      },
-      signal,
-    );
-    if (signal.aborted) return;
-    if (truncated) {
-      ctx.ui?.notify?.(`Version history truncated after ${versions.length} versions loaded; more may exist.`, "warning");
-    }
-    if (versions.length === 0) {
-      ctx.ui?.notify?.(`No version history found for ${cleanOneLine(validPath)}.`, "info");
-      return;
-    }
-    const picked = await pickFromList(
-      ctx,
-      `Versions · ${cleanOneLine(validPath, validPath, 48)}${truncated ? " (truncated)" : ""}`,
-      versions.map((v) => ({
-        label: `${cleanOneLine(v.timestamp, "(no timestamp)", 40)} [seq:${v.seq}]${v.deleted ? " [deleted]" : ""}`,
-        description: `${formatBytes(v.size)}${v.modifiedByUserName || v.modifiedBy ? ` · by:${cleanOneLine(v.modifiedByUserName || v.modifiedBy, "", 40)}` : ""}`,
-        value: v,
-      })),
-      { noun: "versions", signal },
-    );
-    if (!picked || signal.aborted) return;
-    const versionContent = await readVfsFileVersion(transport, {
-      filesystemId: scope.filesystemId,
-      spaceId: scope.spaceId,
-      path: validPath,
-      timestamp: picked.timestamp,
-      ...(picked.seq > 0 ? { seq: picked.seq } : {}),
-      signal,
-    });
-    if (signal.aborted) return;
-    const formatted = formatUntrustedVfsText(versionContent.content, {
-      path: validPath,
-      maxChars: MAX_VFS_DISPLAY_CHARS,
-    });
-    const notes: string[] = [];
-    if (formatted.binary) notes.push("binary content");
-    if (formatted.truncated) notes.push(`truncated to ${MAX_VFS_DISPLAY_CHARS} chars`);
-    await showDetailCard(ctx, {
-      title: `VFS Version · ${cleanOneLine(validPath, validPath, 48)} @ seq:${versionContent.seq}`,
-      lines: [
-        `Scope: ${formatVfsScopeLabel(scope)} · Timestamp: ${cleanOneLine(picked.timestamp, "", 48)} · Size: ${formatBytes(versionContent.size)}${notes.length > 0 ? ` · ${notes.join(", ")}` : ""}`,
-        ...(versionContent.modifiedBy ? [`Modified by: ${cleanOneLine(versionContent.modifiedBy, "", 60)}`] : []),
-        "",
-        ...sanitizeForDisplay(formatted.text).split("\n"),
-      ],
-      signal,
-    });
-  };
-
-  const deleteFileFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    rawPath: string | undefined,
-    knownBaseSeq: number | undefined,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    if (!isInteractiveTuiMainSession(ctx)) {
-      ctx.ui?.notify?.("Deleting a VFS file requires an interactive TUI main session.", "warning");
-      return;
-    }
-    const pathInput = rawPath ?? await promptText(ctx, "Delete VFS File", "path/to/file.md", signal);
-    if (!pathInput || signal.aborted) return;
-    const validPath = validateVfsPath(pathInput);
-    const scopeLabel = formatVfsScopeLabel(scope);
-
-    const outcome = await runGuardedTuiOnlyMutation({
-      action: "delete_vfs_file",
-      ctx,
-      getOwnerContext: runtime.getOwnerContext,
-      getSessionEpoch: runtime.getSessionEpoch,
-      signal,
-      prepare: async () => {
-        if (knownBaseSeq !== undefined && Number.isSafeInteger(knownBaseSeq) && knownBaseSeq > 0) {
-          return { baseSeq: knownBaseSeq };
-        }
-        const changes = await fetchVfsChanges(transport, {
-          filesystemId: scope.filesystemId,
-          spaceId: scope.spaceId,
-          afterSeq: 0,
-          pathPrefix: validPath,
-          signal,
-        });
-        const match = changes.changes.find((c) => c.path === validPath);
-        if (!match || match.deleted) {
-          throw new Error(`Active VFS file ${formatExactIdentifier(validPath)} was not found in scope ${formatExactIdentifier(scopeLabel)}.`);
-        }
-        if (!Number.isSafeInteger(match.seq) || match.seq <= 0) {
-          throw new Error(`Invalid VFS baseSeq for ${formatExactIdentifier(validPath)}: expected a positive integer sequence.`);
-        }
-        return { baseSeq: match.seq, size: match.size };
-      },
-      buildPrompt: (prepared: { baseSeq: number; size?: number }) => {
-        const exactFields = [
-          { label: "Scope", value: scopeLabel, exact: true },
-          { label: "Path", value: validPath, exact: true },
-          { label: "Base Seq", value: String(prepared.baseSeq), exact: true },
-        ];
-        return buildActionApprovalPrompt(
-          "Delete VFS File",
-          [
-            { label: "Warning", value: `${DESTRUCTIVE_HEADER}: permanently deletes the remote VFS file.` },
-            ...exactFields,
-            ...(prepared.size !== undefined ? [{ label: "Size", value: formatBytes(prepared.size) }] : []),
-          ],
-          {
-            header: DESTRUCTIVE_HEADER,
-            compactFields: exactFields,
-          },
-        );
-      },
-      execute: async (prepared) => deleteVfsFile(transport, {
+async function fileVersionsFlow(
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  rawPath: string | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  const pathInput = rawPath ?? await promptSingleLineInput(ctx, "VFS File Versions", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true });
+  if (!pathInput || signal.aborted) return;
+  const validPath = validateVfsPath(pathInput);
+  const { items: versions, truncated } = await collectAllPages(
+    async (pageToken) => {
+      const res = await listVfsFileVersions(transport, {
         filesystemId: scope.filesystemId,
         spaceId: scope.spaceId,
         path: validPath,
-        baseSeq: prepared.baseSeq,
-        modifiedBy: resolveModifiedBy(ctx),
+        ...(pageToken ? { pageToken } : {}),
         signal,
-      }),
-    });
-    if (!outcome.ok) {
-      ctx.ui?.notify?.(outcome.reason, "info");
-      return;
-    }
-    const newSeqLabel = outcome.value.newSeq !== undefined ? String(outcome.value.newSeq) : "unknown";
-    ctx.ui?.notify?.(
-      `Deleted VFS file ${scopeLabel}:${cleanOneLine(validPath)} (newSeq=${newSeqLabel}).`,
-      "info",
-    );
+      });
+      return { items: res.versions, nextPageToken: res.nextPageToken };
+    },
+    signal,
+  );
+  if (signal.aborted) return;
+  if (truncated) {
+    ctx.ui?.notify?.(`Version history truncated after ${versions.length} versions loaded; more may exist.`, "warning");
+  }
+  if (versions.length === 0) {
+    ctx.ui?.notify?.(`No version history found for ${cleanOneLine(validPath)}.`, "info");
+    return;
+  }
+  const picked = await pickFromList(
+    ctx,
+    `Versions · ${cleanOneLine(validPath, validPath, 48)}${truncated ? " (truncated)" : ""}`,
+    versions.map((v) => ({
+      label: `${cleanOneLine(v.timestamp, "(no timestamp)", 40)} [seq:${v.seq}]${v.deleted ? " [deleted]" : ""}`,
+      description: `${formatBytes(v.size)}${v.modifiedByUserName || v.modifiedBy ? ` · by:${cleanOneLine(v.modifiedByUserName || v.modifiedBy, "", 40)}` : ""}`,
+      value: v,
+    })),
+    { noun: "versions", signal },
+  );
+  if (!picked || signal.aborted) return;
+  const versionContent = await readVfsFileVersion(transport, {
+    filesystemId: scope.filesystemId,
+    spaceId: scope.spaceId,
+    path: validPath,
+    timestamp: picked.timestamp,
+    ...(picked.seq > 0 ? { seq: picked.seq } : {}),
+    signal,
+  });
+  if (signal.aborted) return;
+  const formatted = formatUntrustedVfsText(versionContent.content, {
+    path: validPath,
+    maxChars: MAX_VFS_DISPLAY_CHARS,
+  });
+  const notes: string[] = [];
+  if (formatted.binary) notes.push("binary content");
+  if (formatted.truncated) notes.push(`truncated to ${MAX_VFS_DISPLAY_CHARS} chars`);
+  await showDetailCard(ctx, {
+    title: `VFS Version · ${cleanOneLine(validPath, validPath, 48)} @ seq:${versionContent.seq}`,
+    lines: [
+      `Scope: ${formatVfsScopeLabel(scope)} · Timestamp: ${cleanOneLine(picked.timestamp, "", 48)} · Size: ${formatBytes(versionContent.size)}${notes.length > 0 ? ` · ${notes.join(", ")}` : ""}`,
+      ...(versionContent.modifiedBy ? [`Modified by: ${cleanOneLine(versionContent.modifiedBy, "", 60)}`] : []),
+      "",
+      ...formatted.text.split("\n"),
+    ],
+    signal,
+  });
+}
+
+async function deleteFileFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  rawPath: string | undefined,
+  knownBaseSeq: number | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!isInteractiveTuiMainSession(ctx)) {
+    ctx.ui?.notify?.("Deleting a VFS file requires an interactive TUI main session.", "warning");
+    return;
+  }
+  const pathInput = rawPath ?? await promptSingleLineInput(ctx, "Delete VFS File", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true });
+  if (!pathInput || signal.aborted) return;
+  const validPath = validateVfsPath(pathInput);
+  const scopeLabel = formatVfsScopeLabel(scope);
+  const params: Record<string, unknown> = {
+    resourceType: "vfs_file",
+    id: validPath,
+    filesystemId: scope.filesystemId,
+    ...(scope.spaceId ? { spaceId: scope.spaceId } : {}),
+    ...(knownBaseSeq !== undefined && Number.isSafeInteger(knownBaseSeq) && knownBaseSeq > 0
+      ? { baseSeq: knownBaseSeq }
+      : {}),
   };
+  await runUiMutation({
+    spec: deleteResourceMutationSpec,
+    input: { params },
+    deps,
+    ctx,
+    transport,
+    opSignal: signal,
+    notifyMessage: (result) => {
+      const newSeq = typeof result.payload.newSeq === "number" ? String(result.payload.newSeq) : "unknown";
+      return `Deleted VFS file ${scopeLabel}:${cleanOneLine(validPath)} (newSeq=${newSeq}).`;
+    },
+  });
+}
 
-  const uploadFileFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    if (!isInteractiveTuiMainSession(ctx)) {
-      ctx.ui?.notify?.("Uploading to VFS requires an interactive TUI main session.", "warning");
-      return;
-    }
-    const localInput = await promptText(ctx, "Upload Local File to VFS", "path/to/local/file", signal);
-    if (!localInput || signal.aborted) return;
-    const baseDir = typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
-    const resolvedLocal = resolve(baseDir, localInput);
-    const prepared = await readLocalFileForUpload(resolvedLocal);
-    if (prepared.sizeBytes > MAX_VFS_BINARY_READ_BYTES) {
-      ctx.ui?.notify?.(
-        `File exceeds VFS upload limit (${formatBytes(prepared.sizeBytes)} > ${formatBytes(MAX_VFS_BINARY_READ_BYTES)}).`,
-        "error",
-      );
-      return;
-    }
-    const remoteInput = await promptText(ctx, "Remote VFS Destination Path", prepared.filename, signal);
-    if (!remoteInput || signal.aborted) return;
-    const remotePath = validateVfsPath(remoteInput);
-    const scopeLabel = formatVfsScopeLabel(scope);
+async function uploadFileFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!isInteractiveTuiMainSession(ctx)) {
+    ctx.ui?.notify?.("Uploading to VFS requires an interactive TUI main session.", "warning");
+    return;
+  }
+  const localInput = await promptSingleLineInput(ctx, "Upload Local File to VFS", { placeholder: "path/to/local/file", signal, treatBlankAsCancel: true });
+  if (!localInput || signal.aborted) return;
+  const baseDir = typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
+  const resolvedLocal = resolve(baseDir, localInput);
+  const prepared = await readLocalFileForUpload(resolvedLocal);
+  if (prepared.sizeBytes > MAX_VFS_BINARY_READ_BYTES) {
+    ctx.ui?.notify?.(
+      `File exceeds VFS upload limit (${formatBytes(prepared.sizeBytes)} > ${formatBytes(MAX_VFS_BINARY_READ_BYTES)}).`,
+      "error",
+    );
+    return;
+  }
+  const remoteInput = await promptSingleLineInput(ctx, "Remote VFS Destination Path", { placeholder: prepared.filename, signal, treatBlankAsCancel: true });
+  if (!remoteInput || signal.aborted) return;
+  const remotePath = validateVfsPath(remoteInput);
+  const scopeLabel = formatVfsScopeLabel(scope);
+  await runUiMutation({
+    spec: uploadLocalFileMutationSpec,
+    input: {
+      target: "vfs",
+      source: { kind: "interactive", localPath: resolvedLocal, prepared },
+      scope,
+      scopeLabel,
+      vfsPath: remotePath,
+      baseSeq: { kind: "lookup" },
+      modifiedBy: resolveModifiedBy(ctx),
+    },
+    deps,
+    ctx,
+    transport,
+    opSignal: signal,
+    notifyMessage: (result) =>
+      result.target === "vfs"
+        ? `Uploaded ${scopeLabel}:${cleanOneLine(remotePath)} (${formatBytes(result.uploaded.size)}, seq=${result.uploaded.seq}).`
+        : `Uploaded ${cleanOneLine(result.relativePath)}.`,
+  });
+}
 
-    const outcome = await runGuardedTuiOnlyMutation({
-      action: "upload_vfs_file",
-      ctx,
-      getOwnerContext: runtime.getOwnerContext,
-      getSessionEpoch: runtime.getSessionEpoch,
-      signal,
-      prepare: async () => {
-        const changes = await fetchVfsChanges(transport, {
-          filesystemId: scope.filesystemId,
-          spaceId: scope.spaceId,
-          afterSeq: 0,
-          pathPrefix: remotePath,
-          signal,
-        });
-        const existing = changes.changes.find((c) => c.path === remotePath && !c.deleted);
-        if (!existing) {
-          return { baseSeq: -1 };
-        }
-        if (!Number.isSafeInteger(existing.seq) || existing.seq <= 0) {
-          throw new Error(`Invalid existing VFS sequence for ${formatExactIdentifier(remotePath)}: refusing to upload with baseSeq=-1.`);
-        }
-        return { baseSeq: existing.seq };
-      },
-      buildPrompt: ({ baseSeq }) => {
-        const baseSeqLabel = baseSeq === -1 ? "-1 (create new file)" : String(baseSeq);
-        const compactFields = [
-          { label: "Scope", value: scopeLabel, exact: true },
-          { label: "Local Path", value: resolvedLocal, exact: true },
-          { label: "Remote Path", value: remotePath, exact: true },
-          { label: "Base Seq", value: baseSeqLabel, exact: true },
-          { label: "Size", value: formatBytes(prepared.sizeBytes) },
-        ];
-        return buildActionApprovalPrompt(
-          "Upload Local File to Cosmos VFS",
-          [
-            { label: "Scope", value: scopeLabel, exact: true },
-            { label: "Local Path", value: resolvedLocal, exact: true },
-            { label: "Remote Path", value: remotePath, exact: true },
-            { label: "Size", value: `${formatBytes(prepared.sizeBytes)} (${prepared.sizeBytes} bytes)` },
-            { label: "SHA-256", value: prepared.sha256Hex, exact: true },
-            { label: "Base Seq", value: baseSeqLabel, exact: true },
-          ],
-          { compactFields },
-        );
-      },
-      execute: async ({ baseSeq }) => uploadVfsFile(transport, {
+async function commentsFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  targetPath: string | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  const validPath = targetPath ? validateVfsPath(targetPath) : undefined;
+  const scopeLabel = formatVfsScopeLabel(scope);
+  const { items: events, truncated } = await collectAllPages(
+    async (pageToken) => {
+      const res = await listVfsComments(transport, {
         filesystemId: scope.filesystemId,
         spaceId: scope.spaceId,
-        path: remotePath,
-        baseSeq,
-        bytes: prepared.bytes,
-        modifiedBy: resolveModifiedBy(ctx),
+        ...(validPath ? { path: validPath } : {}),
+        ...(pageToken ? { pageToken } : {}),
         signal,
-      }),
-    });
-    if (!outcome.ok) {
-      ctx.ui?.notify?.(outcome.reason, "info");
-      return;
-    }
-    const uploaded = outcome.value;
-    ctx.ui?.notify?.(
-      `Uploaded ${scopeLabel}:${cleanOneLine(remotePath)} (${formatBytes(uploaded.size)}, seq=${uploaded.seq}).`,
-      "info",
-    );
-  };
+      });
+      return { items: res.events, nextPageToken: res.nextPageToken };
+    },
+    signal,
+  );
+  if (signal.aborted) return;
+  const truncationNotice = truncated
+    ? [`[truncated after ${events.length} comments loaded; more may exist]`, ""]
+    : [];
+  const canMutate = isInteractiveTuiMainSession(ctx);
+  const commentIds = events.filter((e) => e.commentId && e.commentId.trim().length > 0);
+  const framed = formatUntrustedVfsComments(events, MAX_VFS_DISPLAY_CHARS);
+  const action = await showDetailCard<CommentAction>(ctx, {
+    title: `VFS Comments · ${scopeLabel}${validPath ? `:${cleanOneLine(validPath, validPath, 40)}` : ""}${truncated ? " (truncated)" : ""}`,
+    lines: [...truncationNotice, ...framed.split("\n")],
+    extraActions: canMutate
+      ? [
+          { label: "Add comment", value: "add" },
+          ...(commentIds.length > 0
+            ? [
+                { label: "Reply to comment", value: "reply" as const },
+                { label: "Resolve comment", value: "resolve" as const },
+                { label: "Reopen comment", value: "reopen" as const },
+                { label: `Delete comment (${DESTRUCTIVE_HEADER})`, value: "delete" as const },
+              ]
+            : []),
+        ]
+      : [],
+    signal,
+  });
+  if (action === "back" || action === "accept" || signal.aborted) return;
+  await runCommentMutationAction(deps, ctx, transport, scope, validPath, commentIds, action, signal);
+}
 
-  const commentsFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    targetPath: string | undefined,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const validPath = targetPath ? validateVfsPath(targetPath) : undefined;
-    const scopeLabel = formatVfsScopeLabel(scope);
-    const { items: events, truncated } = await collectAllPages(
-      async (pageToken) => {
-        const res = await listVfsComments(transport, {
-          filesystemId: scope.filesystemId,
-          spaceId: scope.spaceId,
-          ...(validPath ? { path: validPath } : {}),
-          ...(pageToken ? { pageToken } : {}),
-          signal,
-        });
-        return { items: res.events, nextPageToken: res.nextPageToken };
-      },
-      signal,
-    );
-    if (signal.aborted) return;
+async function showFileActions(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  filePath: string,
+  baseSeq: number | undefined,
+  isDeleted: boolean,
+  signal: AbortSignal,
+): Promise<void> {
+  const canDelete = isInteractiveTuiMainSession(ctx) && !isDeleted;
+  const choice = await pickFromList(
+    ctx,
+    `VFS · ${cleanOneLine(filePath, filePath, 50)}`,
+    [
+      { label: "Read file", value: "read" as const },
+      { label: "File versions", value: "versions" as const },
+      { label: "Comments", value: "comments" as const },
+      ...(canDelete
+        ? [{ label: "Delete file", description: DESTRUCTIVE_HEADER, value: "delete" as const }]
+        : []),
+    ],
+    { noun: "actions", signal },
+  );
+  if (!choice || signal.aborted) return;
+  if (choice === "read") {
+    await readFileFlow(ctx, transport, scope, filePath, signal);
+    return;
+  }
+  if (choice === "versions") {
+    await fileVersionsFlow(ctx, transport, scope, filePath, signal);
+    return;
+  }
+  if (choice === "comments") {
+    await commentsFlow(deps, ctx, transport, scope, filePath, signal);
+    return;
+  }
+  await deleteFileFlow(deps, ctx, transport, scope, filePath, baseSeq, signal);
+}
 
-    const truncationNotice = truncated
-      ? [`[truncated after ${events.length} comments loaded; more may exist]`, ""]
-      : [];
-    const canMutate = isInteractiveTuiMainSession(ctx);
-    const commentIds = events.filter((e) => e.commentId && e.commentId.trim().length > 0);
-    const framed = formatUntrustedVfsComments(events, MAX_VFS_DISPLAY_CHARS);
-    const action = await showDetailCard(ctx, {
-      title: `VFS Comments · ${scopeLabel}${validPath ? `:${cleanOneLine(validPath, validPath, 40)}` : ""}${truncated ? " (truncated)" : ""}`,
-      lines: [...truncationNotice, ...sanitizeForDisplay(framed).split("\n")],
-      extraActions: canMutate
+async function browseFilesFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  signal: AbortSignal,
+): Promise<void> {
+  const res = await fetchVfsChanges(transport, {
+    filesystemId: scope.filesystemId,
+    spaceId: scope.spaceId,
+    afterSeq: 0,
+    signal,
+  });
+  if (signal.aborted) return;
+  const picked = await pickFromList<CosmosVfsChange>(
+    ctx,
+    `VFS Files · ${formatVfsScopeLabel(scope)}`,
+    res.changes.map((c) => ({
+      label: `${cleanOneLine(c.path, "(unnamed)", MAX_LABEL_CHARS)}${c.deleted ? " [deleted]" : ""}`,
+      description: `${formatBytes(c.size)} · seq:${c.seq}${c.mtime ? ` · ${cleanOneLine(c.mtime, "", 32)}` : ""}`,
+      value: c,
+    })),
+    { noun: "files", signal },
+  );
+  if (!picked || signal.aborted) return;
+  await showFileActions(deps, ctx, transport, scope, picked.path, picked.deleted ? undefined : picked.seq, Boolean(picked.deleted), signal);
+}
+
+async function browseVersionedFilesFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  scope: CosmosVfsScope,
+  signal: AbortSignal,
+): Promise<void> {
+  const { items: files, truncated } = await collectAllPages(
+    async (pageToken) => {
+      const res = await listVfsVersionedFiles(transport, {
+        filesystemId: scope.filesystemId,
+        spaceId: scope.spaceId,
+        includeDeleted: true,
+        ...(pageToken ? { pageToken } : {}),
+        signal,
+      });
+      return { items: res.files, nextPageToken: res.nextPageToken };
+    },
+    signal,
+  );
+  if (signal.aborted) return;
+  if (truncated) {
+    ctx.ui?.notify?.(`Versioned files list truncated after ${files.length} versioned files loaded; more may exist.`, "warning");
+  }
+  const picked = await pickFromList(
+    ctx,
+    `VFS Versioned Files · ${formatVfsScopeLabel(scope)}${truncated ? " (truncated)" : ""}`,
+    files.map((f) => ({
+      label: `${cleanOneLine(f.path, "(unnamed)", MAX_LABEL_CHARS)}${f.deleted ? " [deleted]" : ""}`,
+      description: `${f.versionCount} versions · latest:${cleanOneLine(f.latestTimestamp, "", 40)}`,
+      value: f,
+    })),
+    { noun: "files", signal },
+  );
+  if (!picked || signal.aborted) return;
+  await showFileActions(deps, ctx, transport, scope, picked.path, undefined, Boolean(picked.deleted), signal);
+}
+
+async function browseVfsFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  signal?: AbortSignal,
+  rawArgs?: string,
+): Promise<void> {
+  const opSignal = signal ?? deps.runtime.getLifecycleSignal();
+  const scope = await resolveScope(deps, ctx, rawArgs, opSignal);
+  if (!scope || opSignal.aborted) return;
+  const settings = deps.loadSettings(ctx);
+  const transport = await deps.getTransport(ctx, settings);
+  if (opSignal.aborted) return;
+  const canMutate = isInteractiveTuiMainSession(ctx);
+  const action = await pickFromList(
+    ctx,
+    `Cosmos VFS · ${formatVfsScopeLabel(scope)}`,
+    [
+      { label: "Browse files", description: "List files via fetchVfsChanges", value: "browse" as const },
+      { label: "Browse versioned files", description: "List files with history via listVfsVersionedFiles", value: "versioned" as const },
+      { label: "Read file by path", description: "Fetch and display file content", value: "read" as const },
+      { label: "File versions by path", description: "Inspect historical versions of a file", value: "versions" as const },
+      { label: "Comments", description: "List and manage VFS comments", value: "comments" as const },
+      ...(canMutate
         ? [
-            { label: "Add comment", value: "add" },
-            ...(commentIds.length > 0
-              ? [
-                  { label: "Reply to comment", value: "reply" },
-                  { label: "Resolve comment", value: "resolve" },
-                  { label: "Reopen comment", value: "reopen" },
-                  { label: `Delete comment (${DESTRUCTIVE_HEADER})`, value: "delete" },
-                ]
-              : []),
+            { label: "Upload local file", description: "Upload a local file with one-shot approval", value: "upload" as const },
+            { label: "Delete file by path", description: DESTRUCTIVE_HEADER, value: "delete" as const },
           ]
-        : [],
-      signal,
-    });
-    if (action === "back" || signal.aborted) return;
+        : []),
+    ],
+    { noun: "actions", signal: opSignal },
+  );
+  if (!action || opSignal.aborted) return;
+  if (action === "browse") {
+    await browseFilesFlow(deps, ctx, transport, scope, opSignal);
+  } else if (action === "versioned") {
+    await browseVersionedFilesFlow(deps, ctx, transport, scope, opSignal);
+  } else if (action === "read") {
+    await readFileFlow(ctx, transport, scope, undefined, opSignal);
+  } else if (action === "versions") {
+    await fileVersionsFlow(ctx, transport, scope, undefined, opSignal);
+  } else if (action === "comments") {
+    await commentsFlow(deps, ctx, transport, scope, undefined, opSignal);
+  } else if (action === "upload") {
+    await uploadFileFlow(deps, ctx, transport, scope, opSignal);
+  } else {
+    await deleteFileFlow(deps, ctx, transport, scope, undefined, undefined, opSignal);
+  }
+}
 
-    const pickCommentEvent = async (title: string): Promise<CosmosVfsCommentEvent | undefined> => {
-      const items: CosmosListItem<CosmosVfsCommentEvent>[] = commentIds.map((ev) => {
-        const author = ev.authorDisplayName ?? ev.authorId ?? ev.agentId;
-        const meta = [
-          author ? cleanOneLine(author, "", 40) : undefined,
-          ev.createdAt ? cleanOneLine(ev.createdAt, "", 32) : undefined,
-        ].filter((part): part is string => part !== undefined && part.length > 0);
-        const bodyOrTarget = ev.body || ev.path || (ev.fileId ? `file:${ev.fileId}` : "");
-        const desc = [
-          ...meta,
-          bodyOrTarget ? cleanOneLine(bodyOrTarget, "", 100) : undefined,
-        ].filter((part): part is string => part !== undefined && part.length > 0).join(" · ");
-        return {
-          label: `${cleanOneLine(ev.commentId, "comment", 40)} [${commentKindLabel(ev.kind)}]`,
-          description: desc,
-          value: ev,
-        };
-      });
-      return pickFromList(ctx, title, items, { noun: "comments", signal });
-    };
+async function showKbManifestFlow(
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  signal: AbortSignal,
+): Promise<void> {
+  const manifest = await getKbManifest(transport, { signal });
+  if (signal.aborted) return;
+  await showDetailCard(ctx, {
+    title: "Cosmos Knowledge Base Manifest",
+    lines: [
+      `Version: ${cleanOneLine(manifest.version, "unknown", 120)}`,
+      `SHA-256: ${cleanOneLine(manifest.sha256, "unknown", 128)}`,
+    ],
+    signal,
+  });
+}
 
-    const resolveCommentEventTarget = (
-      ev: CosmosVfsCommentEvent,
-      requirePathOrFileId: boolean,
-    ): ResolvedVfsTarget => {
-      const eventPath = ev.path && ev.path.trim().length > 0 ? ev.path : undefined;
-      const eventFileId = ev.fileId && ev.fileId.trim().length > 0 ? ev.fileId : undefined;
-      if (eventPath) {
-        return resolveVfsTarget(
-          { filesystemId: scope.filesystemId, spaceId: scope.spaceId, path: eventPath },
-          { requirePathOrFileId },
-        );
-      }
-      if (eventFileId) {
-        return resolveVfsTarget({ fileId: eventFileId }, { requirePathOrFileId });
-      }
-      return resolveVfsTarget(
-        { filesystemId: scope.filesystemId, spaceId: scope.spaceId, ...(validPath ? { path: validPath } : {}) },
-        { requirePathOrFileId },
-      );
-    };
+async function previewKbSnapshotFlow(
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  signal: AbortSignal,
+): Promise<void> {
+  const snapshot = await fetchKbSyncPreview(transport, { signal });
+  if (signal.aborted) return;
+  const framed = formatUntrustedKbPreview(snapshot, { maxChars: MAX_VFS_DISPLAY_CHARS }).text;
+  await showDetailCard(ctx, {
+    title: `KB Snapshot · ${cleanOneLine(snapshot.version, "unknown", 60)}`,
+    lines: [
+      `Files: ${snapshot.nonDeletedCount} · Total Bytes: ${formatBytes(snapshot.totalBytes)} (${snapshot.totalBytes} B)`,
+      "",
+      ...framed.split("\n"),
+    ],
+    signal,
+  });
+}
 
-    if (action === "add") {
-      const commentPath = validPath ?? (await promptText(ctx, "Comment VFS Path", "path/to/file.md", signal));
-      const normalizedPath = commentPath ? validateVfsPath(commentPath) : undefined;
-      if (!normalizedPath || signal.aborted) return;
-      const target = resolveVfsTarget(
-        { filesystemId: scope.filesystemId, spaceId: scope.spaceId, path: normalizedPath },
-        { requirePathOrFileId: true },
-      );
-      const body = await promptCommentBody(ctx, `Add Comment on ${cleanOneLine(normalizedPath)}`, signal);
-      if (!body || signal.aborted) return;
-      const outcome = await runGuardedTuiOnlyMutation({
-        action: "add_vfs_comment",
-        ctx,
-        getOwnerContext: runtime.getOwnerContext,
-        getSessionEpoch: runtime.getSessionEpoch,
-        signal,
-        buildPrompt: () => {
-          const targetFields = commentTargetFields(target);
-          return buildActionApprovalPrompt(
-            "Add VFS Comment",
-            [
-              ...targetFields,
-              { label: "Kind", value: "CREATED (1)" },
-              { label: `Body (${body.length} chars)`, value: cleanOneLine(body, "(empty)", 160) },
-            ],
-            {
-              compactFields: [
-                ...targetFields,
-                { label: "Kind", value: "CREATED (1)" },
-              ],
-            },
-          );
-        },
-        execute: async () => appendVfsComment(transport, {
-          ...commentTargetParams(target),
-          event: { kind: VFS_COMMENT_KIND.CREATED, body },
-          signal,
-        }),
-      });
-      ctx.ui?.notify?.(outcome.ok ? "Added VFS comment." : outcome.reason, outcome.ok ? "info" : "warning");
-      return;
-    }
-
-    if (action === "reply") {
-      const parent = await pickCommentEvent("Reply to VFS Comment");
-      if (!parent?.commentId || signal.aborted) return;
-      const parentId = requireTextInput(parent.commentId, "commentId");
-      const target = resolveCommentEventTarget(parent, true);
-      const body = await promptCommentBody(ctx, `Reply to ${cleanOneLine(parentId)}`, signal);
-      if (!body || signal.aborted) return;
-      const outcome = await runGuardedTuiOnlyMutation({
-        action: "reply_vfs_comment",
-        ctx,
-        getOwnerContext: runtime.getOwnerContext,
-        getSessionEpoch: runtime.getSessionEpoch,
-        signal,
-        buildPrompt: () => {
-          const targetFields = commentTargetFields(target);
-          const compactFields = [
-            ...targetFields,
-            { label: "Parent Comment ID", value: parentId, exact: true },
-          ];
-          return buildActionApprovalPrompt(
-            "Reply to VFS Comment",
-            [
-              ...compactFields,
-              { label: "Kind", value: "CREATED (1)" },
-              { label: `Body (${body.length} chars)`, value: cleanOneLine(body, "(empty)", 160) },
-            ],
-            { compactFields },
-          );
-        },
-        execute: async () => appendVfsComment(transport, {
-          ...commentTargetParams(target),
-          event: {
-            kind: VFS_COMMENT_KIND.CREATED,
-            parentId,
-            body,
-          },
-          signal,
-        }),
-      });
-      ctx.ui?.notify?.(outcome.ok ? "Posted VFS comment reply." : outcome.reason, outcome.ok ? "info" : "warning");
-      return;
-    }
-
-    if (action === "resolve" || action === "reopen" || action === "delete") {
-      const selected = await pickCommentEvent(
-        action === "delete" ? `Delete VFS Comment (${DESTRUCTIVE_HEADER})` : `${action === "resolve" ? "Resolve" : "Reopen"} VFS Comment`,
-      );
-      if (!selected?.commentId || signal.aborted) return;
-      const commentId = requireTextInput(selected.commentId, "commentId");
-      const target = resolveCommentEventTarget(selected, false);
-      const kind = action === "resolve"
-        ? VFS_COMMENT_KIND.RESOLVED
-        : action === "reopen"
-          ? VFS_COMMENT_KIND.REOPENED
-          : VFS_COMMENT_KIND.DELETED;
-      const isDelete = action === "delete";
-      const outcome = await runGuardedTuiOnlyMutation({
-        action: isDelete ? "delete_vfs_comment" : `${action}_vfs_comment`,
-        ctx,
-        getOwnerContext: runtime.getOwnerContext,
-        getSessionEpoch: runtime.getSessionEpoch,
-        signal,
-        buildPrompt: () => {
-          const targetFields = commentTargetFields(target);
-          const compactFields = [
-            ...targetFields,
-            { label: "Comment ID", value: commentId, exact: true },
-          ];
-          return buildActionApprovalPrompt(
-            isDelete ? "Delete VFS Comment" : `${action === "resolve" ? "Resolve" : "Reopen"} VFS Comment`,
-            [
-              ...(isDelete ? [{ label: "Warning", value: `${DESTRUCTIVE_HEADER}: permanently deletes the remote VFS comment.` }] : []),
-              ...compactFields,
-              { label: "Kind", value: `${commentKindLabel(kind)} (${kind})` },
-            ],
-            {
-              ...(isDelete ? { header: DESTRUCTIVE_HEADER } : {}),
-              compactFields,
-            },
-          );
-        },
-        execute: async () => appendVfsComment(transport, {
-          ...commentTargetParams(target),
-          event: { kind, commentId },
-          signal,
-        }),
-      });
-      if (!outcome.ok) {
-        ctx.ui?.notify?.(outcome.reason, "warning");
+async function syncKbFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!isInteractiveTuiMainSession(ctx)) {
+    ctx.ui?.notify?.("Syncing the Knowledge Base locally requires an interactive TUI main session.", "warning");
+    return;
+  }
+  const rawTargetDir = await promptSingleLineInput(ctx, "Sync KB to Local Directory", { placeholder: "path/to/kb-dir", signal, treatBlankAsCancel: true });
+  if (!rawTargetDir || signal.aborted) return;
+  const baseCwdRaw = typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
+  let candidateDir: string;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes ctx.cwd/process.cwd before resolving relative KB target paths
+    const baseCwd = await realpath(baseCwdRaw);
+    candidateDir = resolve(baseCwd, rawTargetDir);
+  } catch (err) {
+    ctx.ui?.notify?.(`Invalid KB target directory: ${sanitizeCosmosErrorMessage(err)}`, "error");
+    return;
+  }
+  if (signal.aborted) return;
+  await runUiMutation({
+    spec: syncKbMutationSpec,
+    input: { candidateDir, rootPolicy: { kind: "interactive" } },
+    deps,
+    ctx,
+    transport,
+    opSignal: signal,
+    presentResult: ({ result: syncRes }) => {
+      if (!syncRes.published) {
+        ctx.ui?.notify?.(syncRes.reason, "warning");
         return;
       }
+      const extras = [
+        ...(syncRes.restoredFromBackupPath ? [`restored from ${cleanOneLine(syncRes.restoredFromBackupPath)}`] : []),
+        ...(syncRes.backupCleanupWarning ? [cleanOneLine(syncRes.backupCleanupWarning)] : []),
+      ];
+      const suffix = extras.length > 0 ? ` [${extras.join("; ")}]` : "";
       ctx.ui?.notify?.(
-        `${action === "delete" ? "Deleted" : action === "resolve" ? "Resolved" : "Reopened"} VFS comment ${cleanOneLine(commentId)}.`,
+        `Synced KB v${cleanOneLine(syncRes.version)} to ${cleanOneLine(syncRes.targetDir)} (${syncRes.filesWritten} written, ${syncRes.localFilesRemoved} removed).${suffix}`,
         "info",
       );
-    }
-  };
+    },
+  });
+}
 
-  const showFileActions = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    filePath: string,
-    baseSeq: number | undefined,
-    isDeleted: boolean,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const canDelete = isInteractiveTuiMainSession(ctx) && !isDeleted;
-    const choice = await pickFromList(
-      ctx,
-      `VFS · ${cleanOneLine(filePath, filePath, 50)}`,
-      [
-        { label: "Read file", value: "read" as const },
-        { label: "File versions", value: "versions" as const },
-        { label: "Comments", value: "comments" as const },
-        ...(canDelete
-          ? [{ label: "Delete file", description: DESTRUCTIVE_HEADER, value: "delete" as const }]
-          : []),
-      ],
-      { noun: "actions", signal },
-    );
-    if (!choice || signal.aborted) return;
-    if (choice === "read") {
-      await readFileFlow(ctx, transport, scope, filePath, signal);
+async function browseKbFlow(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  signal?: AbortSignal,
+  rawArgs?: string,
+): Promise<void> {
+  const opSignal = signal ?? deps.runtime.getLifecycleSignal();
+  const settings = deps.loadSettings(ctx);
+  const trimmed = rawArgs?.trim().toLowerCase() ?? "";
+  let action: "manifest" | "preview" | "sync" | undefined;
+  if (trimmed.length > 0) {
+    if (trimmed === "manifest" || trimmed === "preview" || trimmed === "sync") {
+      action = trimmed;
+    } else {
+      ctx.ui?.notify?.(`Unknown KB action "${cleanOneLine(trimmed, "unknown", 40)}".\n${KB_USAGE}`, "warning");
       return;
     }
-    if (choice === "versions") {
-      await fileVersionsFlow(ctx, transport, scope, filePath, signal);
-      return;
-    }
-    if (choice === "comments") {
-      await commentsFlow(ctx, transport, scope, filePath, signal);
-      return;
-    }
-    await deleteFileFlow(ctx, transport, scope, filePath, baseSeq, signal);
-  };
-
-  const browseFilesFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    scope: CosmosVfsScope,
-    versioned: boolean,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    if (versioned) {
-      const { items: files, truncated } = await collectAllPages(
-        async (pageToken) => {
-          const res = await listVfsVersionedFiles(transport, {
-            filesystemId: scope.filesystemId,
-            spaceId: scope.spaceId,
-            includeDeleted: true,
-            ...(pageToken ? { pageToken } : {}),
-            signal,
-          });
-          return { items: res.files, nextPageToken: res.nextPageToken };
-        },
-        signal,
-      );
-      if (signal.aborted) return;
-      if (truncated) {
-        ctx.ui?.notify?.(`Versioned files list truncated after ${files.length} versioned files loaded; more may exist.`, "warning");
-      }
-      const picked = await pickFromList(
-        ctx,
-        `VFS Versioned Files · ${formatVfsScopeLabel(scope)}${truncated ? " (truncated)" : ""}`,
-        files.map((f) => ({
-          label: `${cleanOneLine(f.path, "(unnamed)", MAX_LABEL_CHARS)}${f.deleted ? " [deleted]" : ""}`,
-          description: `${f.versionCount} versions · latest:${cleanOneLine(f.latestTimestamp, "", 40)}`,
-          value: f,
-        })),
-        { noun: "files", signal },
-      );
-      if (!picked || signal.aborted) return;
-      await showFileActions(ctx, transport, scope, picked.path, undefined, Boolean(picked.deleted), signal);
-      return;
-    }
-
-    const res = await fetchVfsChanges(transport, {
-      filesystemId: scope.filesystemId,
-      spaceId: scope.spaceId,
-      afterSeq: 0,
-      signal,
-    });
-    if (signal.aborted) return;
-    const picked = await pickFromList<CosmosVfsChange>(
-      ctx,
-      `VFS Files · ${formatVfsScopeLabel(scope)}`,
-      res.changes.map((c) => ({
-        label: `${cleanOneLine(c.path, "(unnamed)", MAX_LABEL_CHARS)}${c.deleted ? " [deleted]" : ""}`,
-        description: `${formatBytes(c.size)} · seq:${c.seq}${c.mtime ? ` · ${cleanOneLine(c.mtime, "", 32)}` : ""}`,
-        value: c,
-      })),
-      { noun: "files", signal },
-    );
-    if (!picked || signal.aborted) return;
-    await showFileActions(ctx, transport, scope, picked.path, picked.deleted ? undefined : picked.seq, Boolean(picked.deleted), signal);
-  };
-
-  const browseVfs = async (
-    ctx: CosmosCommandContextLike,
-    signal?: AbortSignal,
-    rawArgs?: string,
-  ): Promise<void> => {
-    const opSignal = signal ?? runtime.getLifecycleSignal();
-    const scope = await resolveScope(ctx, rawArgs, opSignal);
-    if (!scope || opSignal.aborted) return;
-    const settings = loadSettings(ctx);
-    const transport = await getTransport(ctx, settings);
-    if (opSignal.aborted) return;
-
+  } else {
     const canMutate = isInteractiveTuiMainSession(ctx);
-    const action = await pickFromList(
+    action = await pickFromList(
       ctx,
-      `Cosmos VFS · ${formatVfsScopeLabel(scope)}`,
+      "Cosmos Knowledge Base",
       [
-        { label: "Browse files", description: "List files via fetchVfsChanges", value: "browse" as const },
-        { label: "Browse versioned files", description: "List files with history via listVfsVersionedFiles", value: "versioned" as const },
-        { label: "Read file by path", description: "Fetch and display file content", value: "read" as const },
-        { label: "File versions by path", description: "Inspect historical versions of a file", value: "versions" as const },
-        { label: "Comments", description: "List and manage VFS comments", value: "comments" as const },
+        { label: "Show KB Manifest", description: "Display current KB version and sha256", value: "manifest" as const },
+        { label: "Preview KB Snapshot", description: "Inspect file count, total bytes, and top paths", value: "preview" as const },
         ...(canMutate
-          ? [
-              { label: "Upload local file", description: "Upload a local file with one-shot approval", value: "upload" as const },
-              { label: "Delete file by path", description: DESTRUCTIVE_HEADER, value: "delete" as const },
-            ]
+          ? [{ label: "Sync KB to local directory", description: "Mirror remote KB locally with one-shot approval", value: "sync" as const }]
           : []),
       ],
       { noun: "actions", signal: opSignal },
     );
-    if (!action || opSignal.aborted) return;
-    if (action === "browse") {
-      await browseFilesFlow(ctx, transport, scope, false, opSignal);
-      return;
-    }
-    if (action === "versioned") {
-      await browseFilesFlow(ctx, transport, scope, true, opSignal);
-      return;
-    }
-    if (action === "read") {
-      await readFileFlow(ctx, transport, scope, undefined, opSignal);
-      return;
-    }
-    if (action === "versions") {
-      await fileVersionsFlow(ctx, transport, scope, undefined, opSignal);
-      return;
-    }
-    if (action === "comments") {
-      await commentsFlow(ctx, transport, scope, undefined, opSignal);
-      return;
-    }
-    if (action === "upload") {
-      await uploadFileFlow(ctx, transport, scope, opSignal);
-      return;
-    }
-    await deleteFileFlow(ctx, transport, scope, undefined, undefined, opSignal);
-  };
+  }
+  if (!action || opSignal.aborted) return;
+  const transport = await deps.getTransport(ctx, settings);
+  if (opSignal.aborted) return;
+  if (action === "manifest") {
+    await showKbManifestFlow(ctx, transport, opSignal);
+  } else if (action === "preview") {
+    await previewKbSnapshotFlow(ctx, transport, opSignal);
+  } else {
+    await syncKbFlow(deps, ctx, transport, opSignal);
+  }
+}
 
-  const showKbManifestFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const manifest = await getKbManifest(transport, { signal });
-    if (signal.aborted) return;
-    await showDetailCard(ctx, {
-      title: "Cosmos Knowledge Base Manifest",
-      lines: [
-        `Version: ${cleanOneLine(manifest.version, "unknown", 120)}`,
-        `SHA-256: ${cleanOneLine(manifest.sha256, "unknown", 128)}`,
-      ],
-      signal,
-    });
-  };
-
-  const previewKbSnapshotFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const snapshot = await fetchKbSyncPreview(transport, { signal });
-    if (signal.aborted) return;
-    const framed = formatUntrustedKbPreview(snapshot, { maxChars: MAX_VFS_DISPLAY_CHARS }).text;
-    await showDetailCard(ctx, {
-      title: `KB Snapshot · ${cleanOneLine(snapshot.version, "unknown", 60)}`,
-      lines: [
-        `Files: ${snapshot.nonDeletedCount} · Total Bytes: ${formatBytes(snapshot.totalBytes)} (${snapshot.totalBytes} B)`,
-        "",
-        ...sanitizeForDisplay(framed).split("\n"),
-      ],
-      signal,
-    });
-  };
-
-  const syncKbFlow = async (
-    ctx: CosmosCommandContextLike,
-    transport: CosmosTransport,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    if (!isInteractiveTuiMainSession(ctx)) {
-      ctx.ui?.notify?.("Syncing the Knowledge Base locally requires an interactive TUI main session.", "warning");
-      return;
-    }
-    const rawTargetDir = await promptText(ctx, "Sync KB to Local Directory", "path/to/kb-dir", signal);
-    if (!rawTargetDir || signal.aborted) return;
-
-    const baseCwdRaw = typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
-    let validatedDir: string;
-    try {
-      const baseCwd = await realpath(baseCwdRaw);
-      validatedDir = await validateKbTargetDir(resolve(baseCwd, rawTargetDir), { signal });
-    } catch (err) {
-      ctx.ui?.notify?.(`Invalid KB target directory: ${sanitizeCosmosErrorMessage(err)}`, "error");
-      return;
-    }
-    if (signal.aborted) return;
-
-    const snapshot = await fetchKbSyncSnapshot(transport, { signal });
-    if (signal.aborted) return;
-    if (snapshot.nonDeletedCount === 0 || snapshot.files.every((f) => f.deleted)) {
-      ctx.ui?.notify?.("remote snapshot has no files; local copy left unchanged", "warning");
-      return;
-    }
-
-    const plan = await planKbLocalChanges(validatedDir, snapshot, { signal });
-    const outcome = await runGuardedTuiOnlyMutation({
-      action: "sync_kb",
-      ctx,
-      getOwnerContext: runtime.getOwnerContext,
-      getSessionEpoch: runtime.getSessionEpoch,
-      signal,
-      buildPrompt: () => {
-        const recoveryFields = [
-          ...(plan.restoreBackupPath
-            ? [{ label: "Restore From Backup", value: plan.restoreBackupPath, exact: true }]
-            : []),
-          ...(plan.leftoverBackups.length > 0
-            ? [{ label: "Leftover Backups (Preserved)", value: plan.leftoverBackups.join(", "), exact: true }]
-            : []),
-          ...(plan.legacyUnscopedDirs.length > 0
-            ? [{ label: "Legacy Unscoped Dirs (Preserved)", value: plan.legacyUnscopedDirs.join(", "), exact: true }]
-            : []),
-        ];
-        const compactFields = [
-          { label: "Target Directory", value: validatedDir, exact: true },
-          { label: "Snapshot Version", value: snapshot.version, exact: true },
-          { label: "Remote Files", value: String(snapshot.nonDeletedCount) },
-          { label: "Local files to remove", value: String(plan.removals.length) },
-          { label: "Local files to modify", value: String(plan.modified.length) },
-          ...recoveryFields,
-        ];
-        const fields = [
-          { label: "Target Directory", value: validatedDir, exact: true },
-          { label: "Snapshot Version", value: snapshot.version, exact: true },
-          { label: "Remote Files", value: `${snapshot.nonDeletedCount} (${formatBytes(snapshot.totalBytes)})` },
-          { label: "Local files to remove", value: String(plan.removals.length) },
-          { label: "Local files to modify", value: String(plan.modified.length) },
-          ...recoveryFields,
-        ];
-        return buildActionApprovalPrompt(
-          "Sync Cosmos Knowledge Base to Local Directory",
-          fields,
-          { compactFields },
-        );
-      },
-      execute: async () => applyKbSnapshotToDir({
-        targetDir: validatedDir,
-        snapshot,
-        approvedPlan: plan,
-        signal,
-      }),
-    });
-    if (!outcome.ok) {
-      ctx.ui?.notify?.(outcome.reason, "info");
-      return;
-    }
-    const syncRes = outcome.value;
-    if (!syncRes.published) {
-      ctx.ui?.notify?.(syncRes.reason, "warning");
-      return;
-    }
-    const extras = [
-      ...(syncRes.restoredFromBackupPath ? [`restored from ${cleanOneLine(syncRes.restoredFromBackupPath)}`] : []),
-      ...(syncRes.backupCleanupWarning ? [cleanOneLine(syncRes.backupCleanupWarning)] : []),
-    ];
-    const suffix = extras.length > 0 ? ` [${extras.join("; ")}]` : "";
-    ctx.ui?.notify?.(
-      `Synced KB v${cleanOneLine(syncRes.version)} to ${cleanOneLine(syncRes.targetDir)} (${syncRes.filesWritten} written, ${syncRes.localFilesRemoved} removed).${suffix}`,
-      "info",
-    );
-  };
-
-  const browseKb = async (
-    ctx: CosmosCommandContextLike,
-    signal?: AbortSignal,
-    rawArgs?: string,
-  ): Promise<void> => {
-    const opSignal = signal ?? runtime.getLifecycleSignal();
-    const settings = loadSettings(ctx);
-    const trimmed = rawArgs?.trim().toLowerCase() ?? "";
-
-    let action: "manifest" | "preview" | "sync" | undefined;
-    if (trimmed.length > 0) {
-      if (trimmed === "manifest" || trimmed === "preview" || trimmed === "sync") {
-        action = trimmed;
-      } else {
-        ctx.ui?.notify?.(`Unknown KB action "${cleanOneLine(trimmed, "unknown", 40)}".\n${KB_USAGE}`, "warning");
-        return;
-      }
-    } else {
-      const canMutate = isInteractiveTuiMainSession(ctx);
-      action = await pickFromList(
-        ctx,
-        "Cosmos Knowledge Base",
-        [
-          { label: "Show KB Manifest", description: "Display current KB version and sha256", value: "manifest" as const },
-          { label: "Preview KB Snapshot", description: "Inspect file count, total bytes, and top paths", value: "preview" as const },
-          ...(canMutate
-            ? [{ label: "Sync KB to local directory", description: "Mirror remote KB locally with one-shot approval", value: "sync" as const }]
-            : []),
-        ],
-        { noun: "actions", signal: opSignal },
-      );
-    }
-    if (!action || opSignal.aborted) return;
-
-    const transport = await getTransport(ctx, settings);
-    if (opSignal.aborted) return;
-    if (action === "manifest") {
-      await showKbManifestFlow(ctx, transport, opSignal);
-      return;
-    }
-    if (action === "preview") {
-      await previewKbSnapshotFlow(ctx, transport, opSignal);
-      return;
-    }
-    await syncKbFlow(ctx, transport, opSignal);
-  };
-
+export function createVfsKbFlows(deps: CosmosUiFlowDeps) {
   return {
-    browseVfs,
-    browseKb,
+    browseVfs: (ctx: CosmosCommandContextLike, signal?: AbortSignal, rawArgs?: string) =>
+      browseVfsFlow(deps, ctx, signal, rawArgs),
+    browseKb: (ctx: CosmosCommandContextLike, signal?: AbortSignal, rawArgs?: string) =>
+      browseKbFlow(deps, ctx, signal, rawArgs),
   };
 }
 
@@ -1167,9 +974,9 @@ async function fetchAndFormatVfsFile(
 
 // Strictly read-only: displays framed untrusted VFS file text or binary metadata without raw bytes.
 export async function inspectCosmosVfsFile(
-  target: { scope: "user" | "org" | "space"; spaceId?: string; path: string },
-  ctx: CosmosCommandContextLike,
   deps: CosmosLinkInspectorDeps,
+  ctx: CosmosCommandContextLike,
+  target: { scope: "user" | "org" | "space"; spaceId?: string; path: string },
   opSignal: AbortSignal,
 ): Promise<void> {
   return runLinkInspection(ctx, deps, opSignal, "a Cosmos VFS file", async (transport) => {

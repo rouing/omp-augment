@@ -78,7 +78,7 @@ import {
   UNTRUSTED_TRANSCRIPT_HEADER,
   UNTRUSTED_TRIGGER_FOOTER,
   UNTRUSTED_TRIGGER_HEADER,
-  formatApprovalPrompt,
+  buildActionApprovalPrompt,
   formatSessionTranscript,
   formatUntrustedEventPayload,
   formatUntrustedSkillFiles,
@@ -129,6 +129,7 @@ import {
   makeMockPi,
   makeSettings,
   makeSources,
+  makeToolsRuntime,
   withTempDir,
   writeJson,
 } from "./cosmos/helpers.mjs";
@@ -140,21 +141,40 @@ import {
 import {
   createCosmosCommandHandler,
   createCosmosInputHandler,
-  disambiguateLabels,
   formatCosmosFooterStatus,
+  getCosmosCommandCompletions,
+  registerCosmosMessageRenderers,
+  syncOmpSessionName,
+} from "../cosmos/ui.ts";
+import {
+  disambiguateLabels,
   formatCosmosPollingStatus,
-  formatCosmosReplyForChat,
   formatCosmosStatusLines,
   formatExpertDetailLines,
   formatResidentDetailLines,
-  getCosmosCommandCompletions,
-  parseCosmosCommandArgs,
-  pickExecutionTarget,
-  registerCosmosMessageRenderers,
-  runLaunchExpertAsSubagent,
+} from "../cosmos/ui-core.ts";
+import { parseCosmosCommandArgs } from "../cosmos/ui/hub.ts";
+import { pickExecutionTarget } from "../cosmos/ui/env-net.ts";
+import { runLaunchExpertAsSubagent } from "../cosmos/ui/experts-residents.ts";
+import {
+  createAttachedMessageDispatcher,
+  createSessionFlows,
+  runDeleteSession,
   runOpenAsSubagent,
-  syncOmpSessionName,
-} from "../cosmos/ui.ts";
+  runRenameSession,
+  runUploadFile,
+} from "../cosmos/ui/sessions.ts";
+import { manageSkillsMutationSpec } from "../cosmos/mutations/automation.ts";
+import {
+  runExpertMutationSpec,
+  sendMessageMutationSpec,
+  startResidentMutationSpec,
+} from "../cosmos/mutations/core.ts";
+import {
+  buildExpertLaunchDisclosureFields,
+  renderActionApprovalPromptInput,
+} from "../cosmos/mutations/types.ts";
+import { AttachedTurnLock } from "../cosmos/turn-lock.ts";
 import augmentCosmosExtension, {
   createCosmosExtensionRuntime,
 } from "../cosmos/index.ts";
@@ -279,15 +299,26 @@ function makeMessage(id, role, text, extraBlocks = []) {
 }
 
 function makeCommandRuntime(overrides = {}) {
+  const lifecycle = new AbortController();
+  const getAttachment = overrides.getAttachment ?? (() => null);
+  let queuedDrainer;
+  const turnLock = overrides.turnLock ?? new AttachedTurnLock({
+    getAttachedAgentId: () => getAttachment()?.agentId ?? null,
+    onReleased: (agentId) => queuedDrainer?.(agentId),
+  });
   return {
     loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
     transportFactory: async () => makeMockClient(),
-    getAttachment: () => null,
+    getAttachment,
     onAttachment: () => {},
-    getLifecycleSignal: () => new AbortController().signal,
+    getLifecycleSignal: () => lifecycle.signal,
     abortAndRotateLifecycle: () => {},
     getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui" }),
     getSessionEpoch: () => 0,
+    turnLock,
+    registerQueuedPromptDrainer: (drain) => {
+      queuedDrainer = drain;
+    },
     ...overrides,
   };
 }
@@ -1418,7 +1449,10 @@ test("cosmos/client: optional 403/404/501 handling, ID validation, proto enums, 
   });
   assert.deepEqual(expArr.config.vmConfig.envVarNames, ["MY_TOK", "PLAIN_NAME"]);
   assert.equal(JSON.stringify(expArr).includes("super-secret-arr"), false);
-  const unknownPrompt = formatApprovalPrompt({ action: "run_expert", expert: expObj, message: "hi" });
+  const unknownPrompt = buildActionApprovalPrompt("Launch Cosmos Expert Session", [
+    ...buildExpertLaunchDisclosureFields(expObj, { expertId: expObj.expertId }),
+    { label: "Message", value: "hi", kind: "payload" },
+  ]);
   assert.match(unknownPrompt.full, /Git Credentials: unknown \| User Secrets: unknown/);
 
   // Redaction: literal + ANSI-split token, Basic, multi-part Cookie, prefixed secret key, JSON-quoted key, <= 300 cap.
@@ -1750,13 +1784,18 @@ test("cosmos/format: transcript caps (5x4000, 200x157, 4001 block, 10000 toolNam
   assert.equal(spoof.formatted.split(UNTRUSTED_TRANSCRIPT_HEADER).length - 1, 1);
 });
 
-test("cosmos/format: OSC payload visibility & counts, anti-spoofing, multi-line compact parity, and branch replay", () => {
+test("cosmos/format: OSC payload visibility & counts, anti-spoofing, multi-line compact parity, and branch replay", async () => {
   const oscPayload = "\x1b]0;spoof\x07line1\nline2\u202e";
   const expectedBytes = Buffer.byteLength(oscPayload, "utf8");
-  const direct = formatApprovalPrompt({
-    action: "run_expert",
-    expert: makeExpert({ config: { name: "Exp\nFake: yes\u202e" } }),
-    message: oscPayload,
+  const signal = new AbortController().signal;
+  const direct = renderActionApprovalPromptInput({
+    actionLabel: "Launch Cosmos Expert Session",
+    fields: [
+      ...buildExpertLaunchDisclosureFields(makeExpert({ config: { name: "Exp\nFake: yes\u202e" } }), {
+        expertId: EXPERT_ID,
+      }),
+      { label: "Message", value: oscPayload, kind: "payload" },
+    ],
   });
   for (const variant of [direct.full, direct.compact]) {
     assert.ok(variant.includes(`(${oscPayload.length} chars, ${expectedBytes} bytes)`));
@@ -1769,32 +1808,44 @@ test("cosmos/format: OSC payload visibility & counts, anti-spoofing, multi-line 
   assert.deepEqual(direct.full.split("\n").slice(1), direct.compact.split("\n").slice(1));
 
   // Stored resident initialMessage also stays visible with original counts.
-  const residentPrompt = formatApprovalPrompt({
-    action: "start_resident",
-    expert: makeExpert(),
-    resident: makeResident({ config: { initialMessage: oscPayload } }),
+  const residentOutcome = await startResidentMutationSpec.prepare({
+    input: { residentId: RESIDENT_ID },
+    transport: makeMockClient({
+      getResident: async () => makeResident({ config: { initialMessage: oscPayload } }),
+      getExpert: async () => makeExpert(),
+    }),
+    settings: makeSettings(),
+    signal,
   });
+  assert.equal(residentOutcome.ok, true);
+  const residentPrompt = renderActionApprovalPromptInput(residentOutcome.prepared.prompt);
   assert.ok(residentPrompt.full.includes(`(${oscPayload.length} chars, ${expectedBytes} bytes)`));
   assert.ok(residentPrompt.compact.includes("\\u001b]0;spoof\\u0007"));
   assert.deepEqual(residentPrompt.full.split("\n").slice(1), residentPrompt.compact.split("\n").slice(1));
 
   // start_resident discloses runAsUserId, routing/model overrides, and explicit message replacing stored initialMessage.
-  const overridePrompt = formatApprovalPrompt({
-    action: "start_resident",
-    expert: makeExpert(),
-    resident: makeResident({
-      config: {
-        initialMessage: "STORED_INITIAL_SHOULD_HIDE",
-        runAsUserId: USER_ID,
-        overrides: {
-          model: "override-model-1",
-          reasoningEffort: "high",
-          environment: { type: "pool", daemonPoolId: POOL_OTHER_ID },
-        },
-      },
+  const overrideOutcome = await startResidentMutationSpec.prepare({
+    input: { residentId: RESIDENT_ID, initialMessage: "EXPLICIT_OVERRIDE_MSG" },
+    transport: makeMockClient({
+      getResident: async () =>
+        makeResident({
+          config: {
+            initialMessage: "STORED_INITIAL_SHOULD_HIDE",
+            runAsUserId: USER_ID,
+            overrides: {
+              model: "override-model-1",
+              reasoningEffort: "high",
+              environment: { type: "pool", daemonPoolId: POOL_OTHER_ID },
+            },
+          },
+        }),
+      getExpert: async () => makeExpert(),
     }),
-    message: "EXPLICIT_OVERRIDE_MSG",
+    settings: makeSettings(),
+    signal,
   });
+  assert.equal(overrideOutcome.ok, true);
+  const overridePrompt = renderActionApprovalPromptInput(overrideOutcome.prepared.prompt);
   assert.deepEqual(overridePrompt.full.split("\n").slice(1), overridePrompt.compact.split("\n").slice(1));
   for (const variant of [overridePrompt.full, overridePrompt.compact]) {
     assert.ok(variant.includes(`Run-As User: ${USER_ID}`));
@@ -1810,7 +1861,21 @@ test("cosmos/format: OSC payload visibility & counts, anti-spoofing, multi-line 
     [{ poolId: POOL_OTHER_ID }, `pool:${POOL_OTHER_ID}`],
     [{ daemonVmId: DAEMON_ID }, `daemon:${DAEMON_ID}`],
   ]) {
-    const prompt = formatApprovalPrompt({ action: "run_expert", expert: makeExpert(), routingTarget, message: "route" });
+    const runOutcome = await runExpertMutationSpec.prepare({
+      input: {
+        expertId: EXPERT_ID,
+        routingTarget,
+        message: "route",
+        pollTimeoutSeconds: 60,
+        attach: false,
+        asSubagent: false,
+      },
+      transport: makeMockClient({ getExpert: async () => makeExpert() }),
+      settings: makeSettings(),
+      signal,
+    });
+    assert.equal(runOutcome.ok, true);
+    const prompt = renderActionApprovalPromptInput(runOutcome.prepared.prompt);
     assert.deepEqual(prompt.full.split("\n").slice(1), prompt.compact.split("\n").slice(1));
     for (const variant of [prompt.full, prompt.compact]) {
       assert.ok(variant.includes(`Effective Target: ${label} (override)`));
@@ -1871,10 +1936,8 @@ test("cosmos/guards: subagents & advisors excluded from all tools; RPC/ACP & hea
   // Layer 3 execute(): subagent, advisor, rpc, headless make ZERO HTTP calls.
   const mock = makeMockPi();
   const client = makeMockClient();
-  registerCosmosTools(mock.pi, {
-    loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
-    transportFactory: async () => client,
-  });
+  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
+  transportFactory: async () => client, }));
   for (const ctx of [subCtx, advisorCtx]) {
     for (const toolName of ALL_COSMOS_TOOLS) {
       const res = await mock.state.tools.get(toolName).execute("tc", { expertId: EXPERT_ID, agentId: AGENT_ID, residentId: RESIDENT_ID, message: "hi" }, undefined, undefined, ctx);
@@ -1942,10 +2005,8 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
   let lifecycleEnabled = true;
   const client = makeMockClient();
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
-    loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: lifecycleEnabled }) }),
-    transportFactory: async () => client,
-  });
+  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: lifecycleEnabled }) }),
+  transportFactory: async () => client, }));
   let receivedPrompt;
   let midSessionApproveCalls = 0;
   const approveCtx = {
@@ -1978,7 +2039,7 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
     let approveCalls = 0;
     const c = makeMockClient();
     const m = makeMockPi();
-    registerCosmosTools(m.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => c });
+    registerCosmosTools(m.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => c }));
     const res = await m.state.tools.get("cosmos_run_expert").execute(
       "tc",
       { expertId: EXPERT_ID, message: "hello" },
@@ -2005,7 +2066,7 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
     const c = makeMockClient();
     const m = makeMockPi();
     const ac = new AbortController();
-    registerCosmosTools(m.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => c });
+    registerCosmosTools(m.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => c }));
     const res = await m.state.tools.get("cosmos_run_expert").execute(
       "tc",
       { expertId: EXPERT_ID, message: "hello" },
@@ -2031,47 +2092,97 @@ test("cosmos/guards & tools: active tool preservation, mid-session opt-out durin
 
   // Disclosure invariants: send_message pool differs from Expert default, pinned Space overrides requested, standalone note,
   // useAllBuiltinCapabilities, useAllExpertsAsWorkers (empty & nonempty), git/secrets.
-  const sendPrompt = formatApprovalPrompt({
-    action: "send_message",
-    agent: makeAgent({ daemonPoolId: POOL_OTHER_ID, spaceId: SPACE_ID }),
-    expert: makeExpert({
-      config: {
-        poolId: POOL_ID,
-        useAllBuiltinCapabilities: true,
-        useAllExpertsAsWorkers: true,
-        workerExpertIds: [],
-        vmConfig: { installGitCredentials: true, installUserSecrets: true, envVarNames: ["TOK_A"] },
-      },
+  const prepSignal = new AbortController().signal;
+  const sendOutcome = await sendMessageMutationSpec.prepare({
+    input: { agentId: AGENT_ID, message: "follow up", pollTimeoutSeconds: 60 },
+    transport: makeMockClient({
+      getAgent: async () =>
+        makeAgent({
+          executionEnvironment: "MODAL_VM",
+          daemonPoolId: POOL_OTHER_ID,
+          daemonId: "daemon-route-01",
+          environmentId: "env-route-01",
+          spaceId: SPACE_ID,
+        }),
+      getExpert: async () =>
+        makeExpert({
+          spaceSummary: { spaceId: SPACE_PINNED_ID, displayName: "Pinned" },
+          config: {
+            poolId: POOL_ID,
+            useAllBuiltinCapabilities: true,
+            useAllExpertsAsWorkers: true,
+            workerExpertIds: [],
+            vmConfig: { installGitCredentials: true, installUserSecrets: true, envVarNames: ["TOK_A"] },
+          },
+        }),
     }),
-    message: "follow up",
+    settings: makeSettings(),
+    signal: prepSignal,
   });
-  assert.ok(sendPrompt.full.includes(`pool=${POOL_OTHER_ID}`));
+  assert.equal(sendOutcome.ok, true);
+  const sendPrompt = renderActionApprovalPromptInput(sendOutcome.prepared.prompt);
+  assert.ok(sendPrompt.full.includes(`Effective Space: ${SPACE_ID}`));
+  assert.equal(sendPrompt.full.includes(`Effective Space: ${SPACE_PINNED_ID}`), false);
+  assert.ok(
+    sendPrompt.full.includes(
+      `Effective Target: env=cloud VM, pool=${POOL_OTHER_ID}, daemon=daemon-route-01, environmentId=env-route-01`,
+    ),
+  );
   assert.ok(sendPrompt.full.includes("All Builtin: YES"));
   assert.ok(sendPrompt.full.includes("Workers: ALL Experts"));
   assert.ok(sendPrompt.full.includes("Git Credentials: YES | User Secrets: YES"));
 
-  const runPinned = formatApprovalPrompt({
-    action: "run_expert",
-    expert: makeExpert({
-      spaceSummary: { spaceId: SPACE_PINNED_ID, displayName: "Pinned" },
-      config: { useAllExpertsAsWorkers: true, workerExpertIds: [EXPERT_ID_B] },
+  const runPinnedOutcome = await runExpertMutationSpec.prepare({
+    input: {
+      expertId: EXPERT_ID,
+      spaceId: SPACE_ID,
+      message: "go",
+      pollTimeoutSeconds: 60,
+      attach: false,
+      asSubagent: false,
+    },
+    transport: makeMockClient({
+      getExpert: async () =>
+        makeExpert({
+          spaceSummary: { spaceId: SPACE_PINNED_ID, displayName: "Pinned" },
+          config: { useAllExpertsAsWorkers: true, workerExpertIds: [EXPERT_ID_B] },
+        }),
     }),
-    requestSpaceId: SPACE_ID,
-    message: "go",
+    settings: makeSettings(),
+    signal: prepSignal,
   });
+  assert.equal(runPinnedOutcome.ok, true);
+  const runPinned = renderActionApprovalPromptInput(runPinnedOutcome.prepared.prompt);
   assert.ok(runPinned.full.includes(`${SPACE_PINNED_ID} (pinned by Expert)`));
   assert.ok(runPinned.full.includes("Workers: ALL Experts"));
   assert.ok(runPinned.compact.includes("Workers: ALL Experts"));
   assert.deepEqual(runPinned.full.split("\n").slice(1), runPinned.compact.split("\n").slice(1));
 
-  const standalone = formatApprovalPrompt({ action: "send_message", agent: makeAgent({ expertId: undefined }), message: "hi" });
+  const standaloneOutcome = await sendMessageMutationSpec.prepare({
+    input: { agentId: AGENT_ID, message: "hi", pollTimeoutSeconds: 60 },
+    transport: makeMockClient({ getAgent: async () => makeAgent({ expertId: undefined }) }),
+    settings: makeSettings(),
+    signal: prepSignal,
+  });
+  assert.equal(standaloneOutcome.ok, true);
+  const standalone = renderActionApprovalPromptInput(standaloneOutcome.prepared.prompt);
   assert.ok(standalone.full.includes("Bound Expert: none (standalone cloud session)"));
 
   // Failed required lookup fails closed.
-  assert.throws(() => formatApprovalPrompt({ action: "send_message", agent: makeAgent({ expertId: EXPERT_ID }), message: "hi" }));
+  await assert.rejects(() =>
+    sendMessageMutationSpec.prepare({
+      input: { agentId: AGENT_ID, message: "hi", pollTimeoutSeconds: 60 },
+      transport: makeMockClient({
+        getAgent: async () => makeAgent({ expertId: EXPERT_ID }),
+        getExpert: async () => { throw new Error("lookup failed"); },
+      }),
+      settings: makeSettings(),
+      signal: prepSignal,
+    }),
+  );
   const failClient = makeMockClient({ getExpert: async () => { throw new Error("lookup failed"); } });
   const failMock = makeMockPi();
-  registerCosmosTools(failMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => failClient });
+  registerCosmosTools(failMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => failClient }));
   const failRes = await failMock.state.tools.get("cosmos_run_expert").execute(
     "tc",
     { expertId: EXPERT_ID, message: "hi" },
@@ -2094,7 +2205,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     });
     const mock = makeMockPi();
     mock.pi.appendEntry = () => { throw new Error(errMsg); };
-    registerCosmosTools(mock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => client });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => client }));
     const res = await mock.state.tools.get("cosmos_run_expert").execute(
       "tc",
       { expertId: EXPERT_ID, message: "hi", attach: true, wait: false },
@@ -2112,7 +2223,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
   // wait: false cosmos_send_message skips getMessages.
   const sendClient = makeMockClient();
   const sendMock = makeMockPi();
-  registerCosmosTools(sendMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => sendClient });
+  registerCosmosTools(sendMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => sendClient }));
   const sendRes = await sendMock.state.tools.get("cosmos_send_message").execute(
     "tc",
     { agentId: AGENT_ID, message: "hi", wait: false },
@@ -2131,11 +2242,9 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
   });
   const abortMock = makeMockPi();
-  registerCosmosTools(abortMock.pi, {
-    loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => abortClient,
-    getLifecycleSignal: () => ac.signal,
-  });
+  registerCosmosTools(abortMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+  transportFactory: async () => abortClient,
+  getLifecycleSignal: () => ac.signal, }));
   await abortMock.state.tools.get("cosmos_run_expert").execute("tc", { expertId: EXPERT_ID, message: "hi", attach: true, wait: true }, undefined, undefined, tuiApprove);
   assert.equal(abortMock.state.entries.filter((e) => e.data.action === "sync").length, 0);
 
@@ -2144,7 +2253,15 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     getMessages: async () => ({ messages: [makeMessage("m-last", "assistant", "all done")], agentStatus: "COMPLETED", hasNext: false, hasNewer: false }),
   });
   const settleMock = makeMockPi();
-  registerCosmosTools(settleMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => settleClient });
+  let settledAttachment = null;
+  registerCosmosTools(settleMock.pi, makeToolsRuntime({
+    loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: async () => settleClient,
+    getAttachment: () => settledAttachment,
+    onAttachment: (entry) => {
+      settledAttachment = entry.agentId ? entry : null;
+    },
+  }));
   await settleMock.state.tools.get("cosmos_run_expert").execute("tc", { expertId: EXPERT_ID, message: "hi", attach: true, wait: true }, undefined, undefined, tuiApprove);
   const syncEntry = settleMock.state.entries.find((e) => e.data.action === "sync");
   assert.equal(syncEntry?.data.lastStatus, "COMPLETED");
@@ -2160,11 +2277,9 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     },
   });
   const postAbortMock = makeMockPi();
-  registerCosmosTools(postAbortMock.pi, {
-    loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => postAbortClient,
-    getLifecycleSignal: () => postAbortAc.signal,
-  });
+  registerCosmosTools(postAbortMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+  transportFactory: async () => postAbortClient,
+  getLifecycleSignal: () => postAbortAc.signal, }));
   const postAbortRes = await postAbortMock.state.tools.get("cosmos_run_expert").execute(
     "tc",
     { expertId: EXPERT_ID, message: "hi", attach: true, wait: true },
@@ -2185,11 +2300,9 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
   const midApproveAc = new AbortController();
   const midApproveClient = makeMockClient();
   const midApproveMock = makeMockPi();
-  registerCosmosTools(midApproveMock.pi, {
-    loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => midApproveClient,
-    getLifecycleSignal: () => midApproveAc.signal,
-  });
+  registerCosmosTools(midApproveMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+  transportFactory: async () => midApproveClient,
+  getLifecycleSignal: () => midApproveAc.signal, }));
   let midApproveCalls = 0;
   const midApproveCtx = {
     ...tuiApprove,
@@ -2219,7 +2332,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
     listResidentSessions: async () => ({ sessions: [], unavailable: true }),
   });
   const listMock = makeMockPi();
-  registerCosmosTools(listMock.pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => listClient });
+  registerCosmosTools(listMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => listClient }));
   const conflict = await listMock.state.tools.get("cosmos_list_experts").execute("tc", { includeUsage: true, pageToken: "p2" }, undefined, undefined, tuiApprove);
   assert.equal(conflict.isError, true);
   const resList = await listMock.state.tools.get("cosmos_list_residents").execute("tc", { includeSessions: true }, undefined, undefined, tuiApprove);
@@ -2480,9 +2593,14 @@ test("cosmos/ui: footer-only background launch polling, detach cancel, late laun
       },
       getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
     });
+    let attached = null;
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
       transportFactory: async () => client,
+      getAttachment: () => attached,
+      onAttachment: (entry) => {
+        attached = entry.action === "sync" && attached ? { ...attached, ...entry } : entry;
+      },
       getLifecycleSignal: () => lifecycle.signal,
       abortAndRotateLifecycle: () => {
         lifecycle.abort("detach");
@@ -2603,7 +2721,7 @@ test("cosmos/ui: footer-only background launch polling, detach cancel, late laun
       assert.equal(finalMsg.includes("OLD_ONLY"), false);
       if (hasNew) assert.ok(finalMsg.includes("NEW_ONLY"));
       if (!hasNew) assert.ok(finalMsg.includes("No new reply observed."));
-      assert.equal(statuses.at(-1)[1], formatCosmosFooterStatus(attachmentA));
+      assert.deepEqual(statuses, []);
     }
   }
 });
@@ -2651,6 +2769,7 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
     },
   });
   let seenExpItems = [];
+  const expTruncNotes = [];
   await createCosmosCommandHandler(makeMockPi().pi, makeCommandRuntime({
     transportFactory: async () => multiExpClient,
   }))("experts", {
@@ -2662,11 +2781,13 @@ test("cosmos/ui: UUID badges, multi-page 52+ pages & repeated-token stop, empty 
         seenExpItems = (await src.search("", undefined, new AbortController().signal)).items;
         return undefined;
       },
-      notify: () => {},
+      notify: (m, t) => expTruncNotes.push([m, t]),
     },
   });
-  assert.equal(seenExpItems.filter((it) => it.label !== "Create new expert" && it.label !== "Include deleted experts").length, 52);
-  assert.equal(seenExpItems.length, 54);
+  // loadAllExperts caps pagination at MAX_EXPERT_PAGES = 20 and warns when truncated.
+  assert.equal(seenExpItems.filter((it) => it.label !== "Create new expert" && it.label !== "Include deleted experts").length, 20);
+  assert.equal(seenExpItems.length, 22);
+  assert.ok(expTruncNotes.some(([m, t]) => t === "warning" && m.includes("truncated after 20 pages")));
 
   // Multi-page fallback sessions (52 pages, 12-row page, zero ui.input filter hiding "Load more sessions…").
   let sessPage = 0;
@@ -2919,29 +3040,6 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     assert.equal((expertTitle.match(/Expert: Synth Expert/g) ?? []).length, 1);
   }
 
-  // formatCosmosReplyForChat omits untrusted banner when assistant text exists, strips ANSI/BiDi, falls back otherwise.
-  const chatReply = formatCosmosReplyForChat(
-    "Synth Session",
-    AGENT_ID,
-    "COMPLETED",
-    [makeMessage("m1", "assistant", "\x1b[31mHello\x1b[0m\u202e world", [{ kind: "tool_use", toolUseId: "t1", toolName: "search", inputJson: "{}" }])],
-    makeSettings(),
-  );
-  assert.ok(chatReply.startsWith(`Cosmos · Synth Session (${AGENT_ID}) [COMPLETED]`));
-  assert.equal(chatReply.includes(UNTRUSTED_TRANSCRIPT_HEADER), false);
-  assert.ok(chatReply.includes("Hello world"));
-  assert.ok(chatReply.includes("[tool: search]"));
-  assert.equal(chatReply.includes("\x1b"), false);
-  assert.equal(chatReply.includes("\u202e"), false);
-  const fallbackReply = formatCosmosReplyForChat(
-    "Synth Session",
-    AGENT_ID,
-    "IDLE",
-    [makeMessage("u1", "user", "only user message")],
-    makeSettings(),
-  );
-  assert.ok(fallbackReply.includes("only user message"));
-
   // Command parsing & completions for /cosmos send.
   assert.equal(parseCosmosCommandArgs("send").kind, "invalid");
   assert.deepEqual(parseCosmosCommandArgs("send hello world"), { kind: "send", message: "hello world" });
@@ -2993,7 +3091,12 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     let customCalls = 0;
     mock.pi.sendMessage = (msg, opts) => sentChat.push({ msg, opts });
     let pollStep = 0;
+    let launchedAttached = null;
     const handler = createCosmosCommandHandler(mock.pi, makeCommandRuntime({
+      getAttachment: () => launchedAttached,
+      onAttachment: (entry) => {
+        launchedAttached = entry.action === "sync" && launchedAttached ? { ...launchedAttached, ...entry } : entry;
+      },
       transportFactory: async () => makeMockClient({
         getAgent: async () => makeAgent({ status: pollStep++ === 0 ? "PROCESSING" : "COMPLETED" }),
         getMessages: async () => ({
@@ -3256,24 +3359,35 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     let lifecycle = new AbortController();
     let releaseSend;
     let sendCount = 0;
+    let failBaseline = false;
+    const sentTexts = [];
     let customCalls = 0;
     let approveCalls = 0;
     const notes = [];
     const statuses = [];
+    let queuedDrainer;
+    const turnLock = new AttachedTurnLock({
+      getAttachedAgentId: () => attached?.agentId ?? null,
+      onReleased: (agentId) => queuedDrainer?.(agentId),
+    });
     const client = makeMockClient({
-      sendMessage: async () => {
+      sendMessage: async (params) => {
         sendCount++;
+        sentTexts.push(params.message);
         if (sendCount === 1) {
           await new Promise((resolve) => { releaseSend = resolve; });
         }
       },
       getAgent: async () => makeAgent({ status: "COMPLETED" }),
-      getMessages: async () => ({
-        messages: sendCount >= 1 ? [makeMessage("a1", "assistant", "Attached reply")] : [],
-        agentStatus: "COMPLETED",
-        hasNext: false,
-        hasNewer: false,
-      }),
+      getMessages: async () => {
+        if (failBaseline) throw new Error("baseline offline");
+        return {
+          messages: sendCount >= 1 ? [makeMessage(`a${sendCount}`, "assistant", `Attached reply ${sendCount}`)] : [],
+          agentStatus: "COMPLETED",
+          hasNext: false,
+          hasNewer: false,
+        };
+      },
     });
     const rt = makeCommandRuntime({
       loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }), sources: makeSources() }),
@@ -3284,9 +3398,13 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
       },
       getLifecycleSignal: () => lifecycle.signal,
       abortAndRotateLifecycle: () => {
+        turnLock.abortCurrent("detach");
+        turnLock.clearQueuedPrompt();
         lifecycle.abort("detach");
         lifecycle = new AbortController();
       },
+      turnLock,
+      registerQueuedPromptDrainer: (drain) => { queuedDrainer = drain; },
     });
     const inputHandler = createCosmosInputHandler(mock.pi, rt);
     const cmdHandler = createCosmosCommandHandler(mock.pi, rt);
@@ -3329,28 +3447,57 @@ test("cosmos/ui: native detail select, zero CPU/RAM hidden, chat replies (exclud
     assert.equal(sendCount, 1);
     assert.equal(customCalls, 0);
     assert.equal(approveCalls, 0);
+    // S4-3: cosmos-user is echoed ONLY after sendMessage resolves.
+    assert.equal(sentChat.some((c) => c.msg.customType === "cosmos-user"), false);
     assert.ok(statuses.some(([, t]) => t === "Cosmos: Synth Expert · model-alpha · SENDING"));
 
-    // Overlapping input AND /cosmos send share the same inFlight lock and do NOT overlap.
+    // P1-6: when pasteToEditor is available, busy prompt restores to editor instead of queueing.
+    const pasted = [];
+    const editorCtx = { ...ctx, ui: { ...ctx.ui, supportsEditor: true, pasteToEditor: (t) => pasted.push(t) } };
+    assert.deepEqual(inputHandler({ type: "input", text: "restore me", source: "interactive" }, editorCtx), { handled: true });
+    assert.deepEqual(pasted, ["restore me"]);
+    assert.ok(notes.some(([m]) => m.includes("restored your message to the editor")));
+    assert.equal(sendCount, 1);
+
+    // P1-6: without pasteToEditor, 1st busy prompt queues (1 slot), 2nd warns, and /cosmos send shares the lock.
     assert.deepEqual(inputHandler({ type: "input", text: "second", source: "interactive" }, ctx), { handled: true });
+    assert.ok(notes.some(([m]) => m.includes("queued your message (1 slot)")));
+    assert.deepEqual(inputHandler({ type: "input", text: "overflow", source: "interactive" }, ctx), { handled: true });
+    assert.ok(notes.some(([m, t]) => t === "warning" && m.includes("1-slot limit")));
     await cmdHandler("send third", ctx);
     assert.equal(sendCount, 1);
-    assert.ok(notes.filter(([m]) => m.includes("Waiting for current Cosmos reply")).length >= 2);
+    assert.ok(notes.some(([m]) => m.includes("Waiting for current Cosmos reply")));
 
     releaseSend();
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.equal(sentChat.some((c) => c.msg.customType === "cosmos-user" && c.msg.excludeFromContext === true), true);
+    for (let i = 0; i < 60 && (sendCount < 2 || statuses.at(-1)?.[1] !== "Cosmos: Synth Expert · model-alpha · COMPLETED"); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(sentTexts, ["first turn", "second"]);
+    assert.equal(sentChat.some((c) => c.msg.customType === "cosmos-user" && c.msg.content === "first turn" && c.msg.excludeFromContext === true), true);
+    assert.equal(sentChat.some((c) => c.msg.customType === "cosmos-user" && c.msg.content === "second" && c.msg.excludeFromContext === true), true);
     assert.equal(sentChat.some((c) => c.msg.customType === "cosmos-reply" && c.msg.excludeFromContext === true && c.msg.content.includes("Attached reply")), true);
     assert.equal(attached.lastStatus, "COMPLETED");
     assert.equal(statuses.at(-1)[1], "Cosmos: Synth Expert · model-alpha · COMPLETED");
 
+    for (let i = 0; i < 40 && turnLock.isInFlight(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    // S4-3: pre-send failure notifies "Message was NOT sent: …" with no false cosmos-user bubble.
+    const prevUserCount = sentChat.filter((c) => c.msg.customType === "cosmos-user").length;
+    failBaseline = true;
+    assert.deepEqual(inputHandler({ type: "input", text: "never sent", source: "interactive" }, ctx), { handled: true });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(notes.some(([m, t]) => t === "error" && m.includes("Message was NOT sent:") && m.includes("baseline offline")));
+    assert.equal(sentChat.filter((c) => c.msg.customType === "cosmos-user").length, prevUserCount);
+    assert.equal(sendCount, 2);
+    failBaseline = false;
+
     // Abort clears lock so a follow-up turn after rotate succeeds.
-    client.sendMessage = async () => { sendCount++; };
     rt.abortAndRotateLifecycle("detach");
     const afterAbort = inputHandler({ type: "input", text: "after rotate", source: "interactive" }, ctx);
     assert.deepEqual(afterAbort, { handled: true });
     await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.equal(sendCount, 2);
+    assert.equal(sendCount, 3);
   }
 });
 
@@ -3703,10 +3850,8 @@ test("cosmos/wave2 archive & unarchive: maxRetries:0, empty 200, archive toggle,
     archiveAgent: async () => {},
     unarchiveAgent: async () => {},
   });
-  registerCosmosTools(toolMock.pi, {
-    loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => toolClient,
-  });
+  registerCosmosTools(toolMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+  transportFactory: async () => toolClient, }));
   const tuiCtx = {
     agent: { kind: "main" },
     hasUI: true,
@@ -3782,12 +3927,10 @@ test("cosmos/wave2 delete: success:false sanitized error, maxRetries:0, opt-in g
   let attached = { version: 1, action: "attach", agentId: AGENT_ID, agentName: "Target", updatedAt: "t1" };
   const toolMock = makeMockPi();
   const toolClient = makeMockClient({ deleteAgent: async () => {} });
-  registerCosmosTools(toolMock.pi, {
-    loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: destructiveEnabled }) }),
-    transportFactory: async () => toolClient,
-    getAttachment: () => attached,
-    onAttachment: (entry) => { attached = entry.agentId ? entry : null; },
-  });
+  registerCosmosTools(toolMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: destructiveEnabled }) }),
+  transportFactory: async () => toolClient,
+  getAttachment: () => attached,
+  onAttachment: (entry) => { attached = entry.agentId ? entry : null; }, }));
   const deleteTool = toolMock.state.tools.get("cosmos_delete_session");
   const noApproveRes = await deleteTool.execute(
     "tc0",
@@ -4051,10 +4194,8 @@ test("cosmos/wave2 environments: parsing, unavailable 403/404/501, tool kind fil
       return { daemons: [{ vmId: DAEMON_ID, name: "WorkerVM", slotsTotal: 4, slotsInUse: 2 }] };
     },
   });
-  registerCosmosTools(toolMock.pi, {
-    loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => toolClient,
-  });
+  registerCosmosTools(toolMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+  transportFactory: async () => toolClient, }));
   const envToolRes = await toolMock.state.tools.get("cosmos_list_environments").execute(
     "tc1",
     { kind: "daemon_pool", includePoolDaemons: true },
@@ -4216,10 +4357,8 @@ test("cosmos/wave2 standalone launch & worker tools: strict payload, maxRetries:
       truncated: true,
     }),
   });
-  registerCosmosTools(toolMock.pi, {
-    loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => toolClient,
-  });
+  registerCosmosTools(toolMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+  transportFactory: async () => toolClient, }));
   const tuiCtx = {
     agent: { kind: "main" },
     hasUI: true,
@@ -4574,10 +4713,8 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
         archiveAgent: async () => {},
         deleteAgent: async () => {},
       });
-      registerCosmosTools(mock.pi, {
-        loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: true }) }),
-        transportFactory: async () => client,
-      });
+      registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: true }) }),
+      transportFactory: async () => client, }));
       const res = await mock.state.tools.get(tc.tool).execute(
         "tc-deny",
         tc.params,
@@ -4598,10 +4735,8 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
     let disabledApproveCalls = 0;
     const disabledMock = makeMockPi();
     const disabledClient = makeMockClient({ deleteAgent: async () => {} });
-    registerCosmosTools(disabledMock.pi, {
-      loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: false }) }),
-      transportFactory: async () => disabledClient,
-    });
+    registerCosmosTools(disabledMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: false }) }),
+    transportFactory: async () => disabledClient, }));
     const disabledRes = await disabledMock.state.tools.get("cosmos_delete_session").execute(
       "tc-disabled",
       { agentId: AGENT_ID },
@@ -4630,22 +4765,20 @@ test("cosmos/wave2 reviews: stale-name settle guard, launch background poll, leg
       renameAgent: async (id) => makeAgent({ agentId: id, agentName: "" }),
       deleteAgent: async () => {},
     });
-    registerCosmosTools(mock.pi, {
-      loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: true }) }),
-      transportFactory: async () => client,
-      getAttachment: () => attached,
-      onAttachment: (entry) => {
-        if (entry.action === "sync") {
-          attached = reconstructAttachmentState([
-            { customType: "cosmos-attachment", data: attached },
-            { customType: "cosmos-attachment", data: entry },
-          ]);
-          return;
-        }
-        attached = entry.agentId ? entry : null;
-      },
-      abortAndRotateLifecycle: (reason) => { abortReasons.push(reason); },
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableDestructiveSessionTools: true }) }),
+    transportFactory: async () => client,
+    getAttachment: () => attached,
+    onAttachment: (entry) => {
+      if (entry.action === "sync") {
+        attached = reconstructAttachmentState([
+          { customType: "cosmos-attachment", data: attached },
+          { customType: "cosmos-attachment", data: entry },
+        ]);
+        return;
+      }
+      attached = entry.agentId ? entry : null;
+    },
+    abortAndRotateLifecycle: (reason) => { abortReasons.push(reason); }, }));
     const ctx = {
       agent: { kind: "main" },
       hasUI: true,
@@ -5765,13 +5898,11 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
       startAgent: host.startAgent,
       ui: { approve: async () => "once" },
     };
-    registerCosmosTools(mock.pi, {
-      loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }) }),
-      transportFactory: async () => client,
-      getOwnerContext: () => ctx,
-      getSessionEpoch: () => 0,
-      subagentTracker: tracker,
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true }) }),
+    transportFactory: async () => client,
+    getOwnerContext: () => ctx,
+    getSessionEpoch: () => 0,
+    subagentTracker: tracker, }));
     const res = await mock.state.tools.get("cosmos_run_expert").execute(
       "tc-sub-1",
       { expertId: EXPERT_ID, message: "Launch as subagent", asSubagent: true },
@@ -5799,10 +5930,8 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
       mode: "tui",
       ui: { approve: async () => { approveCalls += 1; return "once"; } },
     };
-    registerCosmosTools(mock.pi, {
-      loadSettings: () => ({ settings: makeSettings() }),
-      transportFactory: async () => client,
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: async () => client, }));
     const res = await mock.state.tools.get("cosmos_run_expert").execute(
       "tc-bad-combo",
       { expertId: EXPERT_ID, message: "Bad", asSubagent: true, ...combo },
@@ -5833,12 +5962,10 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
       startAgent: async () => { throw new Error("job cap reached"); },
       ui: { approve: async () => "once" },
     };
-    registerCosmosTools(mock.pi, {
-      loadSettings: () => ({ settings: makeSettings() }),
-      transportFactory: async () => client,
-      getOwnerContext: () => ctx,
-      getSessionEpoch: () => 0,
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: async () => client,
+    getOwnerContext: () => ctx,
+    getSessionEpoch: () => 0, }));
     const res = await mock.state.tools.get("cosmos_run_expert").execute(
       "tc-sub-fallback",
       { expertId: EXPERT_ID, message: "Fallback test", asSubagent: true },
@@ -5888,10 +6015,8 @@ test("cosmos/wave3: cosmos_run_expert asSubagent validation, job-cap fallback, a
         setWorkingMessage: (...args) => { workingCalls.push(args); },
       },
     };
-    registerCosmosTools(mock.pi, {
-      loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 1 }) }),
-      transportFactory: async () => client,
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 1 }) }),
+    transportFactory: async () => client, }));
 
     await mock.state.tools.get("cosmos_run_expert").execute(
       "tc-wm-ok",
@@ -6519,10 +6644,8 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
         setWorkingMessage: (...args) => { workingCalls.push(args); },
       },
     };
-    registerCosmosTools(mock.pi, {
-      loadSettings: () => ({ settings: makeSettings() }),
-      transportFactory: async () => client,
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: async () => client, }));
     const res = await mock.state.tools.get("cosmos_create_session").execute(
       "tc-create-working",
       { agentName: "Created", wait: true },
@@ -8584,8 +8707,30 @@ test("cosmos/wave5: cloud skills list/get/create/previewImport/import/proposeVer
   assert.equal(recordedOpts[3].opts.maxRetries, 0);
 
   // 5. Approval prompts prominently disclose ALL SPACES in both full and compact.
-  const createPrompt = formatApprovalPrompt({ action: "create_skill", paths: ["SKILL.md"], allSpaces: true });
-  const importPrompt = formatApprovalPrompt({ action: "import_skills", source: "org/repo", paths: ["a/SKILL.md"], allSpaces: true });
+  const skillSignal = new AbortController().signal;
+  const createSkillOutcome = await manageSkillsMutationSpec.prepare({
+    input: { params: { action: "create", files: [{ path: "SKILL.md", content: "v1" }], allSpaces: true } },
+    transport: makeMockClient(),
+    settings: makeSettings(),
+    signal: skillSignal,
+  });
+  assert.equal(createSkillOutcome.ok, true);
+  const createPrompt = renderActionApprovalPromptInput(createSkillOutcome.prepared.prompt);
+  const importSkillOutcome = await manageSkillsMutationSpec.prepare({
+    input: { params: { action: "import", source: "org/repo", paths: ["a/SKILL.md"], allSpaces: true } },
+    transport: makeMockClient({
+      previewSkillImport: async () => ({
+        repo: "org/repo",
+        ref: "main",
+        commitSha: "abc123",
+        candidates: [{ path: "a/SKILL.md", name: "a", fileCount: 1, audits: [] }],
+      }),
+    }),
+    settings: makeSettings(),
+    signal: skillSignal,
+  });
+  assert.equal(importSkillOutcome.ok, true);
+  const importPrompt = renderActionApprovalPromptInput(importSkillOutcome.prepared.prompt);
   assert.match(createPrompt.full, /ALL SPACES/);
   assert.match(createPrompt.compact, /ALL SPACES/);
   assert.match(importPrompt.full, /ALL SPACES/);
@@ -8892,13 +9037,11 @@ test("cosmos/wave5: 5 new read-only LLM tools enforce subagent block, untrusted 
       }],
     }),
   });
-  registerCosmosTools(mock.pi, {
-    loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    transportFactory: async () => client,
-    getAttachment: () => null,
-    onAttachment: () => {},
-    getLifecycleSignal: () => new AbortController().signal,
-  });
+  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
+  transportFactory: async () => client,
+  getAttachment: () => null,
+  onAttachment: () => {},
+  getLifecycleSignal: () => new AbortController().signal, }));
 
   const toolNames = [
     "cosmos_list_expert_versions",
@@ -9113,7 +9256,8 @@ test("cosmos/wave5: interactive TUI flows (/cosmos experts edit & versions, skil
     });
     await h.cmd("skills", h.ctx);
     assert.equal(h.getApproveCalls(), 1);
-    assert.equal(h.client.calls.filter((c) => c.name === "previewSkillImport").length, 1);
+    // One preview fetch populates the picker UI; a second runs inside manageSkillsMutationSpec.prepare for TOCTOU-safe preflight.
+    assert.equal(h.client.calls.filter((c) => c.name === "previewSkillImport").length, 2);
     assert.equal(h.client.calls.filter((c) => c.name === "importSkills").length, 1);
   }
 
@@ -9548,13 +9692,11 @@ test("cosmos/wave5r1: tools-ops aggregate budgets cap triggers, events, expert v
       versions: [{ number: 1, state: "draft", changeNote: longText, checks: [], fileCount: 0, files: [] }],
     }),
   });
-  registerCosmosTools(mock.pi, {
-    loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    transportFactory: async () => client,
-    getAttachment: () => null,
-    onAttachment: () => {},
-    getLifecycleSignal: () => new AbortController().signal,
-  });
+  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
+  transportFactory: async () => client,
+  getAttachment: () => null,
+  onAttachment: () => {},
+  getLifecycleSignal: () => new AbortController().signal, }));
   const mainCtx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: () => {} } };
 
   const trigRes = await mock.state.tools.get("cosmos_list_triggers").execute("t1", {}, undefined, undefined, mainCtx);
@@ -9625,13 +9767,11 @@ test("cosmos/wave5r1: tools-ops aggregate budgets cap triggers, events, expert v
       }],
     }),
   });
-  registerCosmosTools(manyChecksMock.pi, {
-    loadSettings: () => ({ settings: makeSettings({ transcriptMaxCharsPerBlock: 20_000 }), sources: makeSources() }),
-    transportFactory: async () => manyChecksClient,
-    getAttachment: () => null,
-    onAttachment: () => {},
-    getLifecycleSignal: () => new AbortController().signal,
-  });
+  registerCosmosTools(manyChecksMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ transcriptMaxCharsPerBlock: 20_000 }), sources: makeSources() }),
+  transportFactory: async () => manyChecksClient,
+  getAttachment: () => null,
+  onAttachment: () => {},
+  getLifecycleSignal: () => new AbortController().signal, }));
   const manyRes = await manyChecksMock.state.tools.get("cosmos_get_skill").execute("t6", { skillId: "sk-checks" }, undefined, undefined, mainCtx);
   assert.equal(manyRes.details.currentVersion.checksTruncated, true);
   assert.ok(manyRes.details.currentVersion.checksOmittedCount > 0);
@@ -9836,8 +9976,9 @@ test("cosmos/wave5r1: multi-file skill proposal preserves siblings, refuses part
     assert.match(pickerDesc, /already in library/);
     assert.match(pickerDesc, /\[warn\] sec: uses shell exec/);
     assert.match(h.prompts[0].full, /deadbeef12345678/);
-    assert.match(h.prompts[0].full, /already in library \(sk-existing-9\)/);
-    assert.match(h.prompts[0].full, /\[warn\] sec: uses shell exec/);
+    assert.match(h.prompts[0].full, /OVERWRITE WARNING/);
+    assert.match(h.prompts[0].full, /Existing Skill Overwrites:.*"existingSkillId":"sk-existing-9"/);
+    assert.match(h.prompts[0].full, /"message":"uses shell exec","name":"sec","status":"warn"/);
   }
 
   // R-7: Heavily escaped first event/trigger at transcriptMaxCharsPerBlock=20_000 shrinks to fit instead of emptying the list.
@@ -9858,10 +9999,8 @@ test("cosmos/wave5r1: multi-file skill proposal preserves siblings, refuses part
         ],
       }),
     });
-    registerCosmosTools(mock.pi, {
-      transportFactory: async () => client,
-      loadSettings: () => ({ settings: makeSettings({ transcriptMaxCharsPerBlock: 20_000 }), sources: makeSources() }),
-    });
+    registerCosmosTools(mock.pi, makeToolsRuntime({ transportFactory: async () => client,
+    loadSettings: () => ({ settings: makeSettings({ transcriptMaxCharsPerBlock: 20_000 }), sources: makeSources() }), }));
     const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui" };
     const evTool = mock.state.tools.get("cosmos_list_events");
     const evRes = await evTool.execute("tc-r7-ev", {}, undefined, undefined, ctx);
@@ -10365,13 +10504,11 @@ test("wave0 P1-2/S3-11: cosmos_list_spaces, cosmos_list_sessions, and cosmos_get
       truncated: false,
     }),
   });
-  registerCosmosTools(mock.pi, {
-    loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    transportFactory: async () => client,
-    getAttachment: () => null,
-    onAttachment: () => {},
-    getLifecycleSignal: () => new AbortController().signal,
-  });
+  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
+  transportFactory: async () => client,
+  getAttachment: () => null,
+  onAttachment: () => {},
+  getLifecycleSignal: () => new AbortController().signal, }));
   const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: () => {} } };
 
   const spacesRes = await mock.state.tools.get("cosmos_list_spaces").execute("sp", {}, undefined, undefined, ctx);
@@ -10418,13 +10555,11 @@ test("wave0 A-4: cosmos_get_session keeps newest message and single footer on 20
       truncated: false,
     }),
   });
-  registerCosmosTools(mock.pi, {
-    loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
-    transportFactory: async () => client,
-    getAttachment: () => null,
-    onAttachment: () => {},
-    getLifecycleSignal: () => new AbortController().signal,
-  });
+  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
+  transportFactory: async () => client,
+  getAttachment: () => null,
+  onAttachment: () => {},
+  getLifecycleSignal: () => new AbortController().signal, }));
   const ctx = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { notify: () => {} } };
   const getSession = mock.state.tools.get("cosmos_get_session");
 
@@ -10448,4 +10583,720 @@ test("wave0 A-4: cosmos_get_session keeps newest message and single footer on 20
       `payload exceeded cap (includeWorkers=${includeWorkers})`,
     );
   }
+});
+
+test("wave7 A-1/A-14: mid-dispatch aborts in runDeleteSession, runRenameSession, and attached text send emit one ambiguity notice", async () => {
+  // runDeleteSession: abort mid-deleteAgent emits exactly one error with ambiguity guidance.
+  {
+    const ac = new AbortController();
+    const notes = [];
+    const transport = makeMockClient({
+      getAgent: async () => makeAgent({ agentId: AGENT_ID }),
+      deleteAgent: async () => {
+        ac.abort("mid-delete");
+        throw new DOMException("Aborted", "AbortError");
+      },
+    });
+    const runtime = makeCommandRuntime({
+      getLifecycleSignal: () => ac.signal,
+      transportFactory: async () => transport,
+    });
+    const flowDeps = {
+      pi: makeMockPi().pi,
+      runtime,
+      loadSettings: () => makeSettings(),
+      getTransport: async () => transport,
+      setFooter: () => {},
+      attachSession: async () => {},
+      viewTranscript: async () => {},
+      detachSession: () => {},
+    };
+    const ctx = {
+      agent: { kind: "main" },
+      hasUI: true,
+      mode: "tui",
+      ui: {
+        approve: async () => "once",
+        notify: (msg, level) => notes.push({ msg, level }),
+      },
+    };
+    await runDeleteSession(flowDeps, ctx, AGENT_ID, ac.signal);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].level, "error");
+    assert.match(notes[0].msg, /may already have|check/i);
+  }
+
+  // runRenameSession: abort mid-renameAgent emits exactly one error with ambiguity guidance.
+  {
+    const ac = new AbortController();
+    const notes = [];
+    const transport = makeMockClient({
+      renameAgent: async () => {
+        ac.abort("mid-rename");
+        throw new DOMException("Aborted", "AbortError");
+      },
+    });
+    const runtime = makeCommandRuntime({
+      getLifecycleSignal: () => ac.signal,
+      transportFactory: async () => transport,
+    });
+    const flowDeps = {
+      pi: makeMockPi().pi,
+      runtime,
+      loadSettings: () => makeSettings(),
+      getTransport: async () => transport,
+      setFooter: () => {},
+      attachSession: async () => {},
+      viewTranscript: async () => {},
+      detachSession: () => {},
+    };
+    const ctx = {
+      agent: { kind: "main" },
+      hasUI: true,
+      mode: "tui",
+      ui: {
+        notify: (msg, level) => notes.push({ msg, level }),
+      },
+    };
+    await runRenameSession(flowDeps, ctx, AGENT_ID, "New Name", ac.signal, "Old Name");
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].level, "error");
+    assert.match(notes[0].msg, /may already have taken effect|check/i);
+  }
+
+  // Attached text send: abort mid-sendMessage emits exactly one error with ambiguity guidance.
+  {
+    const ac = new AbortController();
+    const notes = [];
+    const attachment = { agentId: AGENT_ID, agentName: "Attached", lastStatus: "IDLE" };
+    const transport = makeMockClient({
+      getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+      sendMessage: async () => {
+        ac.abort("mid-send");
+        throw new DOMException("Aborted", "AbortError");
+      },
+    });
+    const runtime = makeCommandRuntime({
+      getAttachment: () => attachment,
+      getLifecycleSignal: () => ac.signal,
+      transportFactory: async () => transport,
+    });
+    const dispatch = createAttachedMessageDispatcher(
+      makeMockPi().pi,
+      runtime,
+      async () => transport,
+    );
+    const ctx = {
+      agent: { kind: "main" },
+      hasUI: true,
+      mode: "tui",
+      ui: {
+        notify: (msg, level) => notes.push({ msg, level }),
+        setStatus: () => {},
+      },
+    };
+    await dispatch(attachment, "hello", ctx);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].level, "error");
+    assert.match(notes[0].msg, /may already have been sent|check session/i);
+  }
+});
+
+test("wave7 A-3: cancelling an attached cosmos_send_message tool turn drains queued prompt once in order", async () => {
+  const lifecycleAc = new AbortController();
+  const toolAc = new AbortController();
+  const attachment = { agentId: AGENT_ID, agentName: "Attached A", lastStatus: "IDLE" };
+  const sentMessages = [];
+  let releaseToolSend;
+  let queuedDrained;
+  const toolSendStarted = new Promise((resolve) => {
+    releaseToolSend = resolve;
+  });
+  const drainedPromise = new Promise((resolve) => {
+    queuedDrained = resolve;
+  });
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      approve: async () => "once",
+      notify: () => {},
+      setStatus: () => {},
+    },
+  };
+  let drainer;
+  const turnLock = new AttachedTurnLock({
+    getAttachedAgentId: () => attachment.agentId,
+    onReleased: (id) => drainer?.(id),
+  });
+  const client = makeMockClient({
+    getAgent: async () => makeAgent({ agentId: AGENT_ID, status: "IDLE" }),
+    getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+    sendMessage: async (params) => {
+      const { message } = params;
+      sentMessages.push(message);
+      if (message === "tool-msg") {
+        releaseToolSend();
+        await new Promise((_res, reject) => {
+          toolAc.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      }
+      if (message === "queued-msg") {
+        queuedDrained();
+      }
+    },
+  });
+  const runtime = makeCommandRuntime({
+    getAttachment: () => attachment,
+    getLifecycleSignal: () => lifecycleAc.signal,
+    getOwnerContext: () => ctx,
+    loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: false }), sources: makeSources() }),
+    transportFactory: async () => client,
+    turnLock,
+    registerQueuedPromptDrainer: (fn) => {
+      drainer = fn;
+    },
+  });
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, runtime);
+  const inputHandler = createCosmosInputHandler(mock.pi, runtime);
+
+  const toolPromise = mock.state.tools.get("cosmos_send_message").execute(
+    "tc-a3",
+    { agentId: AGENT_ID, message: "tool-msg", wait: false },
+    toolAc.signal,
+    undefined,
+    ctx,
+  );
+  await toolSendStarted;
+  const queueResult = inputHandler({ source: "interactive", text: "queued-msg" }, ctx);
+  assert.deepEqual(queueResult, { handled: true });
+  toolAc.abort("user-cancel-tool");
+  await toolPromise;
+  await drainedPromise;
+  assert.deepEqual(sentMessages, ["tool-msg", "queued-msg"]);
+});
+
+test("wave7 A-12: unattached follow-up poll while attached to A neither leaks A expertName nor overwrites A footer", async () => {
+  const attachedA = {
+    agentId: AGENT_ID,
+    agentName: "Session A",
+    expertName: "Secret Expert A",
+    lastStatus: "IDLE",
+  };
+  const statuses = [];
+  const pollCalls = [];
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "IDLE" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+    sendMessage: async () => {},
+  });
+  const runtime = makeCommandRuntime({
+    getAttachment: () => attachedA,
+    transportFactory: async () => client,
+  });
+  const flowDeps = {
+    pi: makeMockPi().pi,
+    runtime,
+    loadSettings: () => makeSettings({ pollIntervalSeconds: 0.01 }),
+    getTransport: async () => client,
+    setFooter: (_c, _s, att) => statuses.push(att ? formatCosmosFooterStatus(att) : ""),
+    attachSession: async () => {},
+    viewTranscript: async () => {},
+    detachSession: () => {},
+    startBackgroundPoll: () => {},
+  };
+  const flows = createSessionFlows({
+    pi: flowDeps.pi,
+    runtime,
+    loadSettings: flowDeps.loadSettings,
+    getTransport: flowDeps.getTransport,
+    runPoll: async (opts) => {
+      pollCalls.push(opts.footerAdvisor);
+    },
+    startBackgroundPoll: () => {},
+    loadAllExperts: async () => [],
+    formatExpertListItem: (e) => ({ label: e.expertId, value: e }),
+  });
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      editor: async () => "hi B",
+      approve: async () => "once",
+      notify: () => {},
+      setStatus: (_k, text) => statuses.push(text),
+    },
+  };
+  await flows.runSendFollowUp(ctx, "agent-b-unattached", new AbortController().signal, "Session B");
+  assert.equal(pollCalls.length, 1);
+  assert.notEqual(pollCalls[0], "Secret Expert A");
+  assert.equal(pollCalls[0], "Expert B");
+  assert.deepEqual(statuses, []);
+});
+
+test("wave7 A-13: attached upload completion with queued prompt preserves queued turn SENDING footer", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cosmos-a13-"));
+  try {
+    const filePath = path.join(dir, "note.txt");
+    fs.writeFileSync(filePath, "hello upload", "utf8");
+    const attachment = { agentId: AGENT_ID, agentName: "Session A", lastStatus: "IDLE" };
+    const statuses = [];
+    let drainer;
+    let resolveQueuedSend;
+    const queuedStarted = new Promise((resolve) => {
+      resolveQueuedSend = resolve;
+    });
+    const turnLock = new AttachedTurnLock({
+      getAttachedAgentId: () => attachment.agentId,
+      onReleased: (id) => drainer?.(id),
+    });
+    let sendCount = 0;
+    let releaseQueuedSend;
+    const queuedGate = new Promise((resolve) => {
+      releaseQueuedSend = resolve;
+    });
+    const client = makeUploadArtifactClient({
+      finalizeHostedArtifact: async (params) => ({
+        hostedArtifactId: params.hostedArtifactId,
+        visibility: "secret-url",
+        mediaType: "text/plain",
+        sizeBytes: Buffer.byteLength("hello upload", "utf8"),
+        sha256Hex: params.expectedSha256Hex ?? params.sha256Hex,
+        canonicalUrl: `https://artifacts.example.com/${params.hostedArtifactId}`,
+      }),
+      getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+      sendMessage: async (params) => {
+        sendCount += 1;
+        if (sendCount === 1) {
+          assert.equal(turnLock.queuePrompt({ agentId: AGENT_ID, text: "queued-after-upload" }), true);
+          return;
+        }
+        assert.equal(params.message, "queued-after-upload");
+        resolveQueuedSend();
+        await queuedGate;
+      },
+    });
+    const uploadNet = makeOkUploadTransport();
+    const runtime = makeCommandRuntime({
+      getAttachment: () => attachment,
+      loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: false }), sources: makeSources() }),
+      transportFactory: async () => client,
+      turnLock,
+      registerQueuedPromptDrainer: (fn) => {
+        drainer = fn;
+      },
+      uploadTransportOptions: uploadNet.options,
+    });
+    const ctx = {
+      agent: { kind: "main" },
+      hasUI: true,
+      mode: "tui",
+      cwd: dir,
+      ui: {
+        approve: async () => "once",
+        notify: () => {},
+        setStatus: (_k, text) => statuses.push(text),
+      },
+    };
+    runtime.getOwnerContext = () => ctx;
+    const pi = makeMockPi().pi;
+    createCosmosInputHandler(pi, runtime);
+    const flowDeps = {
+      pi,
+      runtime,
+      loadSettings: () => makeSettings({ defaultWaitForCompletion: false }),
+      getTransport: async () => client,
+      setFooter: (_c, _s, att) => statuses.push(att ? formatCosmosFooterStatus(att) : ""),
+      attachSession: async () => {},
+      viewTranscript: async () => {},
+      detachSession: () => {},
+    };
+    await runUploadFile(filePath, ctx, flowDeps, runtime.getLifecycleSignal());
+    assert.ok(
+      statuses.at(-1)?.includes("SENDING"),
+      `expected upload finally not to clobber queued SENDING footer, got: ${JSON.stringify(statuses)}`,
+    );
+    await queuedStarted;
+    assert.equal(sendCount, 2);
+    releaseQueuedSend();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("wave7 A2-2: unattached follow-up acquires lease when target becomes attached during approval (free lock)", async () => {
+  const attachedA = { agentId: "agent-a-attached", agentName: "Session A", expertName: "Expert A", lastStatus: "IDLE" };
+  const attachedB = { agentId: "agent-b-target", agentName: "Session B", expertName: "Expert B", lastStatus: "IDLE" };
+  let currentAttachment = attachedA;
+  let sendCount = 0;
+  const bgPolls = [];
+  const runPolls = [];
+  const turnLock = new AttachedTurnLock({ getAttachedAgentId: () => currentAttachment?.agentId });
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "IDLE" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+    sendMessage: async () => {
+      sendCount += 1;
+      assert.equal(turnLock.isInFlight(), true);
+    },
+  });
+  const runtime = makeCommandRuntime({
+    getAttachment: () => currentAttachment,
+    transportFactory: async () => client,
+    turnLock,
+  });
+  const pi = makeMockPi().pi;
+  const flows = createSessionFlows({
+    pi,
+    runtime,
+    loadSettings: () => makeSettings({ defaultWaitForCompletion: true, pollIntervalSeconds: 0.01 }),
+    getTransport: async () => client,
+    runPoll: async (opts) => { runPolls.push(opts); },
+    startBackgroundPoll: (opts) => { bgPolls.push(opts); },
+    loadAllExperts: async () => ({ experts: [], truncated: false }),
+    formatExpertListItem: (e) => ({ label: e.expertId, value: e }),
+  });
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      editor: async () => "hi B",
+      approve: async () => {
+        currentAttachment = attachedB;
+        return "once";
+      },
+      notify: () => {},
+      setStatus: () => {},
+    },
+  };
+  await flows.runSendFollowUp(ctx, attachedB.agentId, new AbortController().signal, "Session B");
+  assert.equal(sendCount, 1);
+  assert.equal(runPolls.length, 0);
+  assert.equal(bgPolls.length, 1);
+  assert.ok(bgPolls[0].lease);
+  assert.equal(bgPolls[0].lease.agentId, attachedB.agentId);
+  assert.equal(bgPolls[0].lease.isCurrent(), true);
+  assert.equal("signal" in bgPolls[0], false);
+  bgPolls[0].lease.release();
+});
+
+test("wave7 A2-2: unattached follow-up blocks dispatch when target becomes attached with busy lock", async () => {
+  const attachedA = { agentId: "agent-a-attached", agentName: "Session A", expertName: "Expert A", lastStatus: "IDLE" };
+  const attachedB = { agentId: "agent-b-target", agentName: "Session B", expertName: "Expert B", lastStatus: "IDLE" };
+  let currentAttachment = attachedA;
+  let sendCount = 0;
+  const bgPolls = [];
+  const runPolls = [];
+  const notices = [];
+  const turnLock = new AttachedTurnLock({ getAttachedAgentId: () => currentAttachment?.agentId });
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "IDLE" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => ({ messages: [], hasNext: false, hasNewer: false }),
+    sendMessage: async () => { sendCount += 1; },
+  });
+  const runtime = makeCommandRuntime({
+    getAttachment: () => currentAttachment,
+    transportFactory: async () => client,
+    turnLock,
+  });
+  const pi = makeMockPi().pi;
+  const flows = createSessionFlows({
+    pi,
+    runtime,
+    loadSettings: () => makeSettings({ defaultWaitForCompletion: true, pollIntervalSeconds: 0.01 }),
+    getTransport: async () => client,
+    runPoll: async (opts) => { runPolls.push(opts); },
+    startBackgroundPoll: (opts) => { bgPolls.push(opts); },
+    loadAllExperts: async () => ({ experts: [], truncated: false }),
+    formatExpertListItem: (e) => ({ label: e.expertId, value: e }),
+  });
+  let otherLease;
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      editor: async () => "hi B",
+      approve: async () => {
+        currentAttachment = attachedB;
+        otherLease = turnLock.tryAcquire(attachedB.agentId, new AbortController().signal);
+        assert.ok(otherLease);
+        return "once";
+      },
+      notify: (msg, level) => { notices.push({ msg, level }); },
+      setStatus: () => {},
+    },
+  };
+  await flows.runSendFollowUp(ctx, attachedB.agentId, new AbortController().signal, "Session B");
+  assert.equal(sendCount, 0);
+  assert.equal(bgPolls.length, 0);
+  assert.equal(runPolls.length, 0);
+  assert.ok(notices.some((n) => n.msg.includes("Waiting for current Cosmos reply")));
+  otherLease?.release();
+});
+
+test("wave7 A2-3: decision-relevant approval fields render losslessly without 500-char truncation", async () => {
+  const workers = Array.from({ length: 40 }, (_, i) => `worker-expert-${String(i + 1).padStart(2, "0")}-abcdef`);
+  const envVarNames = Array.from({ length: 40 }, (_, i) => `COSMOS_LONG_ENV_VAR_${String(i + 1).padStart(2, "0")}`);
+  const longPool = `pool-${"p".repeat(170)}`;
+  const longDaemon = `daemon-${"d".repeat(170)}`;
+  const longEnvId = `env-${"e".repeat(170)}`;
+  const longSpace = `space-${"s".repeat(170)}`;
+  const signal = new AbortController().signal;
+
+  const sendOutcome = await sendMessageMutationSpec.prepare({
+    input: { agentId: AGENT_ID, message: "check lossless fields", pollTimeoutSeconds: 60 },
+    transport: makeMockClient({
+      getAgent: async () =>
+        makeAgent({
+          executionEnvironment: "MODAL_VM",
+          daemonPoolId: longPool,
+          daemonId: longDaemon,
+          environmentId: longEnvId,
+          spaceId: longSpace,
+        }),
+      getExpert: async () =>
+        makeExpert({
+          config: {
+            name: "Lossless Expert",
+            useAllExpertsAsWorkers: false,
+            workerExpertIds: workers,
+            vmConfig: { envVarNames },
+          },
+        }),
+    }),
+    settings: makeSettings(),
+    signal,
+  });
+  assert.equal(sendOutcome.ok, true);
+  const prompt = renderActionApprovalPromptInput(sendOutcome.prepared.prompt);
+  for (const variant of [prompt.full, prompt.compact]) {
+    const workersLine = variant.split("\n").find((line) => line.startsWith("Workers: "));
+    const envLine = variant.split("\n").find((line) => line.startsWith("Env Var Names: "));
+    const targetLine = variant.split("\n").find((line) => line.startsWith("Effective Target: "));
+    const spaceLine = variant.split("\n").find((line) => line.startsWith("Effective Space: "));
+    assert.ok(workersLine);
+    assert.ok(workersLine.includes(workers[39]));
+    assert.equal(workersLine.includes("…"), false);
+    assert.ok(envLine);
+    assert.ok(envLine.includes(envVarNames[39]));
+    assert.equal(envLine.includes("…"), false);
+    assert.ok(targetLine);
+    assert.ok(targetLine.includes("env=cloud VM"));
+    assert.ok(targetLine.includes(`pool=${longPool}`));
+    assert.ok(targetLine.includes(`daemon=${longDaemon}`));
+    assert.ok(targetLine.includes(`environmentId=${longEnvId}`));
+    assert.equal(targetLine.includes("…"), false);
+    assert.ok(spaceLine);
+    assert.ok(spaceLine.includes(longSpace));
+    assert.equal(spaceLine.includes("…"), false);
+  }
+});
+
+test("wave7 R3-1: TUI runSendFollowUp acquires lease when target becomes attached during getMessages baseline (free lock)", async () => {
+  const attachedA = { agentId: "agent-a-r31", agentName: "Session A", expertName: "Expert A", lastStatus: "IDLE" };
+  const attachedB = { agentId: "agent-b-r31", agentName: "Session B", expertName: "Expert B", lastStatus: "IDLE" };
+  let currentAttachment = attachedA;
+  let sendSawLockHeld = false;
+  const bgPolls = [];
+  const runPolls = [];
+  const turnLock = new AttachedTurnLock({ getAttachedAgentId: () => currentAttachment?.agentId });
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "IDLE" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => {
+      currentAttachment = attachedB;
+      return { messages: [], hasNext: false, hasNewer: false };
+    },
+    sendMessage: async () => {
+      sendSawLockHeld = turnLock.isInFlight();
+    },
+  });
+  const runtime = makeCommandRuntime({
+    getAttachment: () => currentAttachment,
+    transportFactory: async () => client,
+    turnLock,
+  });
+  const pi = makeMockPi().pi;
+  const flows = createSessionFlows({
+    pi,
+    runtime,
+    loadSettings: () => makeSettings({ defaultWaitForCompletion: true, pollIntervalSeconds: 0.01 }),
+    getTransport: async () => client,
+    runPoll: async (opts) => { runPolls.push(opts); },
+    startBackgroundPoll: (opts) => { bgPolls.push(opts); },
+    loadAllExperts: async () => ({ experts: [], truncated: false }),
+    formatExpertListItem: (e) => ({ label: e.expertId, value: e }),
+  });
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      editor: async () => "hi B during baseline",
+      approve: async () => "once",
+      notify: () => {},
+      setStatus: () => {},
+    },
+  };
+  await flows.runSendFollowUp(ctx, attachedB.agentId, new AbortController().signal, "Session B");
+  assert.equal(sendSawLockHeld, true);
+  assert.equal(runPolls.length, 0);
+  assert.equal(bgPolls.length, 1);
+  assert.ok(bgPolls[0].lease);
+  assert.equal(bgPolls[0].lease.agentId, attachedB.agentId);
+  assert.equal(bgPolls[0].lease.isCurrent(), true);
+  bgPolls[0].lease.release();
+});
+
+test("wave7 R3-1: TUI runSendFollowUp blocks dispatch when target becomes attached during getMessages baseline (busy lock)", async () => {
+  const attachedA = { agentId: "agent-a-r31b", agentName: "Session A", expertName: "Expert A", lastStatus: "IDLE" };
+  const attachedB = { agentId: "agent-b-r31b", agentName: "Session B", expertName: "Expert B", lastStatus: "IDLE" };
+  let currentAttachment = attachedA;
+  let sendCount = 0;
+  let otherLease;
+  const bgPolls = [];
+  const runPolls = [];
+  const notices = [];
+  const turnLock = new AttachedTurnLock({ getAttachedAgentId: () => currentAttachment?.agentId });
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "IDLE" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => {
+      currentAttachment = attachedB;
+      otherLease = turnLock.tryAcquire(attachedB.agentId, new AbortController().signal);
+      assert.ok(otherLease);
+      return { messages: [], hasNext: false, hasNewer: false };
+    },
+    sendMessage: async () => { sendCount += 1; },
+  });
+  const runtime = makeCommandRuntime({
+    getAttachment: () => currentAttachment,
+    transportFactory: async () => client,
+    turnLock,
+  });
+  const pi = makeMockPi().pi;
+  const flows = createSessionFlows({
+    pi,
+    runtime,
+    loadSettings: () => makeSettings({ defaultWaitForCompletion: true, pollIntervalSeconds: 0.01 }),
+    getTransport: async () => client,
+    runPoll: async (opts) => { runPolls.push(opts); },
+    startBackgroundPoll: (opts) => { bgPolls.push(opts); },
+    loadAllExperts: async () => ({ experts: [], truncated: false }),
+    formatExpertListItem: (e) => ({ label: e.expertId, value: e }),
+  });
+  const ctx = {
+    agent: { kind: "main" },
+    hasUI: true,
+    mode: "tui",
+    ui: {
+      editor: async () => "hi B busy during baseline",
+      approve: async () => "once",
+      notify: (msg, level) => { notices.push({ msg, level }); },
+      setStatus: () => {},
+    },
+  };
+  await flows.runSendFollowUp(ctx, attachedB.agentId, new AbortController().signal, "Session B");
+  assert.equal(sendCount, 0);
+  assert.equal(bgPolls.length, 0);
+  assert.equal(runPolls.length, 0);
+  assert.ok(notices.some((n) => n.msg.includes("Waiting for current Cosmos reply") && n.msg.includes("was not dispatched")));
+  otherLease?.release();
+});
+
+test("wave7 R3-1: cosmos_send_message acquires lease when target becomes attached during getMessages baseline (free lock) and releases after poll", async () => {
+  const attachedA = { agentId: "agent-a-tool-r31", agentName: "Session A", expertName: "Expert A", lastStatus: "IDLE" };
+  const attachedB = { agentId: "agent-b-tool-r31", agentName: "Session B", expertName: "Expert B", lastStatus: "IDLE" };
+  let currentAttachment = attachedA;
+  let sendSawLockHeld = false;
+  let getMessagesCalls = 0;
+  const turnLock = new AttachedTurnLock({ getAttachedAgentId: () => currentAttachment?.agentId });
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "COMPLETED" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => {
+      getMessagesCalls += 1;
+      if (getMessagesCalls === 1) {
+        currentAttachment = attachedB;
+        return { messages: [], hasNext: false, hasNewer: false };
+      }
+      return { messages: [makeMessage("m-r31", "assistant", "ok")], agentStatus: "COMPLETED", hasNext: false, hasNewer: false };
+    },
+    sendMessage: async () => {
+      sendSawLockHeld = turnLock.isInFlight();
+    },
+  });
+  const mock = makeMockPi();
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true, pollIntervalSeconds: 0.01 }) }),
+      transportFactory: async () => client,
+      getAttachment: () => currentAttachment,
+      turnLock,
+    }),
+  );
+  const tuiApprove = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { approve: async () => "once" } };
+  const res = await mock.state.tools.get("cosmos_send_message").execute(
+    "tc-r31-free",
+    { agentId: attachedB.agentId, message: "hi B tool", wait: true },
+    undefined,
+    undefined,
+    tuiApprove,
+  );
+  assert.equal(res.isError, undefined);
+  assert.equal(sendSawLockHeld, true);
+  assert.equal(turnLock.isInFlight(), false);
+});
+
+test("wave7 R3-1: cosmos_send_message blocks dispatch when target becomes attached during getMessages baseline (busy lock)", async () => {
+  const attachedA = { agentId: "agent-a-tool-r31b", agentName: "Session A", expertName: "Expert A", lastStatus: "IDLE" };
+  const attachedB = { agentId: "agent-b-tool-r31b", agentName: "Session B", expertName: "Expert B", lastStatus: "IDLE" };
+  let currentAttachment = attachedA;
+  let sendCount = 0;
+  let otherLease;
+  const turnLock = new AttachedTurnLock({ getAttachedAgentId: () => currentAttachment?.agentId });
+  const client = makeMockClient({
+    getAgent: async (id) => makeAgent({ agentId: id, agentName: "Session B", expertId: "exp-b-id", status: "IDLE" }),
+    getExpert: async () => makeExpert({ expertId: "exp-b-id", slug: "exp-b", config: { name: "Expert B" } }),
+    getMessages: async () => {
+      currentAttachment = attachedB;
+      otherLease = turnLock.tryAcquire(attachedB.agentId, new AbortController().signal);
+      assert.ok(otherLease);
+      return { messages: [], hasNext: false, hasNewer: false };
+    },
+    sendMessage: async () => { sendCount += 1; },
+  });
+  const mock = makeMockPi();
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings({ defaultWaitForCompletion: true, pollIntervalSeconds: 0.01 }) }),
+      transportFactory: async () => client,
+      getAttachment: () => currentAttachment,
+      turnLock,
+    }),
+  );
+  const tuiApprove = { agent: { kind: "main" }, hasUI: true, mode: "tui", ui: { approve: async () => "once" } };
+  const res = await mock.state.tools.get("cosmos_send_message").execute(
+    "tc-r31-busy",
+    { agentId: attachedB.agentId, message: "hi B tool busy", wait: true },
+    undefined,
+    undefined,
+    tuiApprove,
+  );
+  assert.equal(res.isError, true);
+  assert.equal(sendCount, 0);
+  const text = res.content[0].text;
+  assert.ok(text.includes("another turn is already in flight"));
+  assert.ok(text.includes("not dispatched"));
+  otherLease?.release();
 });

@@ -53,6 +53,7 @@ import {
   makeSettings,
   makeSources,
   makeSubagentCtx,
+  makeToolsRuntime,
   makeTuiCtx,
 } from "./helpers.mjs";
 
@@ -155,11 +156,11 @@ function makeRegisterMock(transport, settingsOverrides = {}, runtimeOverrides = 
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (msg, opts) => { sendCalls.push({ msg, opts }); };
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings(settingsOverrides) }),
     transportFactory: async () => transport,
     ...runtimeOverrides,
-  });
+  }));
   return { ...mock, sendCalls };
 }
 
@@ -170,16 +171,17 @@ function makeUiHarness(transport, ctxOverrides = {}, settingsOverrides = {}) {
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (msg, opts) => { sendCalls.push({ msg, opts }); };
-  const runtime = {
+  const runtime = makeToolsRuntime({
     loadSettings: () => ({ settings, sources: makeSources() }),
     getAttachment: () => null,
     onAttachment: () => {},
+    registerQueuedPromptDrainer: () => {},
     getLifecycleSignal: () => controller.signal,
     abortAndRotateLifecycle: () => controller.abort(),
     getOwnerContext: () => ctx,
     getSessionEpoch: () => 1,
     transportFactory: async () => transport,
-  };
+  });
   const flowDeps = {
     runtime,
     loadSettings: () => settings,

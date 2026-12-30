@@ -17,6 +17,7 @@ import { formatErrorMessage } from "../tools-shared.ts";
 import type {
   CosmosApprovalPrompt,
   CosmosExpert,
+  CosmosResidentEnvironmentOverride,
   CosmosRoutingTarget,
 } from "../types.ts";
 
@@ -131,11 +132,26 @@ export interface ExpertLaunchDisclosureOptions {
   readonly expertId: string;
   readonly spaceId?: string;
   readonly routingTarget?: CosmosRoutingTarget;
+  readonly environmentOverride?: CosmosResidentEnvironmentOverride;
   readonly agentName?: string;
   readonly model?: string;
   readonly attach?: boolean;
   readonly asSubagent?: boolean;
   readonly wait?: boolean;
+}
+
+export function formatResidentEnvironmentOverrideTarget(
+  envOverride: CosmosResidentEnvironmentOverride,
+): string {
+  if (envOverride.type === "pool") {
+    return `pool:${cleanOneLine(envOverride.daemonPoolId)} (resident override)`;
+  }
+  if (envOverride.type === "daemon") {
+    return `daemon:${cleanOneLine(envOverride.daemonVmId)} (resident override)`;
+  }
+  const cpu = envOverride.cpuCores === undefined ? "" : ` cpu=${envOverride.cpuCores}`;
+  const mem = envOverride.memoryMib === undefined ? "" : ` mem=${envOverride.memoryMib}MiB`;
+  return `base_image:${cleanOneLine(envOverride.baseImageId, "unknown")}${cpu}${mem} (resident override)`;
 }
 
 function formatExpertLaunchPosture(expert: CosmosExpert | undefined): {
@@ -185,19 +201,48 @@ function formatExpertLaunchPosture(expert: CosmosExpert | undefined): {
   };
 }
 
+export function buildExpertIdentityDisclosureFields(
+  expert: CosmosExpert,
+): ApprovalPromptField[] {
+  const expName = cleanOneLine(expert.config?.name, "(unnamed)", MAX_AGENT_NAME_CHARS);
+  const expSlug = cleanOneLine(expert.slug, "-");
+  return [
+    {
+      label: "Expert",
+      value: `${expName} (slug: ${expSlug}, id: ${cleanOneLine(expert.expertId)})`,
+      kind: "json",
+    },
+    { label: "Scope", value: expert.scope },
+  ];
+}
+
+export function buildExpertPostureDisclosureFields(
+  expert: CosmosExpert | undefined,
+): ApprovalPromptField[] {
+  const posture = formatExpertLaunchPosture(expert);
+  return [
+    {
+      label: "Credentials",
+      value: `Git Credentials: ${posture.gitCreds} | User Secrets: ${posture.userSecrets}`,
+    },
+    {
+      label: "Capabilities",
+      value:
+        `All Builtin: ${posture.allBuiltinCaps} | Capabilities: ${posture.capabilityCount} | ` +
+        `Capability Instances: ${posture.capabilityInstanceCount} | MCP Configs: ${posture.mcpCount}`,
+    },
+    { label: "Env Var Names", value: posture.envVars, kind: "json" },
+    { label: "Workers", value: posture.workers, kind: "json" },
+  ];
+}
+
 export function buildExpertLaunchDisclosureFields(
   expert: CosmosExpert | undefined,
   opts: ExpertLaunchDisclosureOptions,
 ): ApprovalPromptField[] {
   const fields: ApprovalPromptField[] = [];
   if (expert) {
-    const expName = cleanOneLine(expert.config?.name, "(unnamed)", MAX_AGENT_NAME_CHARS);
-    const expSlug = cleanOneLine(expert.slug, "-");
-    fields.push({
-      label: "Expert",
-      value: `${expName} (slug: ${expSlug}, id: ${cleanOneLine(expert.expertId)})`,
-    });
-    fields.push({ label: "Scope", value: expert.scope });
+    fields.push(...buildExpertIdentityDisclosureFields(expert));
   } else {
     fields.push({ label: "Expert ID", value: opts.expertId, kind: "exact" });
   }
@@ -221,28 +266,18 @@ export function buildExpertLaunchDisclosureFields(
     : opts.spaceId
       ? cleanOneLine(opts.spaceId)
       : "default (unpinned)";
-  fields.push({ label: "Effective Space", value: effectiveSpace });
+  fields.push({ label: "Effective Space", value: effectiveSpace, kind: "json" });
 
   const effectiveTarget = opts.routingTarget
     ? ("poolId" in opts.routingTarget && opts.routingTarget.poolId !== undefined
         ? `pool:${cleanOneLine(opts.routingTarget.poolId)} (override)`
         : `daemon:${cleanOneLine(opts.routingTarget.daemonVmId)} (override)`)
-    : formatExpertTarget(expert);
-  fields.push({ label: "Effective Target", value: effectiveTarget });
+    : opts.environmentOverride
+      ? formatResidentEnvironmentOverrideTarget(opts.environmentOverride)
+      : formatExpertTarget(expert);
+  fields.push({ label: "Effective Target", value: effectiveTarget, kind: "json" });
 
-  const posture = formatExpertLaunchPosture(expert);
-  fields.push({
-    label: "Credentials",
-    value: `Git Credentials: ${posture.gitCreds} | User Secrets: ${posture.userSecrets}`,
-  });
-  fields.push({
-    label: "Capabilities",
-    value:
-      `All Builtin: ${posture.allBuiltinCaps} | Capabilities: ${posture.capabilityCount} | ` +
-      `Capability Instances: ${posture.capabilityInstanceCount} | MCP Configs: ${posture.mcpCount}`,
-  });
-  fields.push({ label: "Env Var Names", value: posture.envVars });
-  fields.push({ label: "Workers", value: posture.workers });
+  fields.push(...buildExpertPostureDisclosureFields(expert));
 
   const modeFlags: string[] = [];
   if (opts.attach) modeFlags.push("attach=yes");

@@ -1,29 +1,29 @@
-// Leaf module: shared Cosmos UI types, pickers, detail cards, footer and display formatting helpers.
+// Shared Cosmos UI layer: types, pickers, detail cards, prompts, mutation runner, tag parsing, and display helpers (depends on guards, tools-shared, mutations/types, client-core, format, settings).
 
 import { constants as fsConstants } from "node:fs";
 import { open, unlink, type FileHandle } from "node:fs/promises";
+import path from "node:path";
 import type {
-  CustomMessage,
   ExtensionAPI,
-  ExtensionRows,
   ExtensionTheme,
   ExtensionUIContext,
-  ExtensionUIDialogOptions,
-  ExtensionUISearchItem,
-  ExtensionUISearchPage,
-  ExtensionUISearchSource,
-  ExtensionUISelectOption,
   InputEvent,
   InputEventResult,
-  MessageRenderer,
   ReadonlySessionManager,
   RegisteredCommand,
 } from "@oh-my-pi/pi-coding-agent";
 import {
   CosmosApiError,
+  ENV_VAR_NAME_RE,
+  isPlainObject,
+  MAX_ENV_VAR_NAME_CHARS,
+  REDACTED_VALUE,
+  REDACTION_MARKER_RE,
   sanitizeCosmosErrorMessage,
   sanitizeForDisplay,
   scrubSecretStrings,
+  stripControlChars,
+  validateTagRecord,
   type CosmosTransport,
 } from "./client-core.ts";
 import {
@@ -33,22 +33,42 @@ import {
 } from "./format.ts";
 import {
   assertInteractiveTuiMainSession,
+  checkCosmosToolCall,
   isInteractiveTuiMainSession,
+  runGuardedTuiOnlyMutation,
   type CosmosExtensionContextLike,
   type CosmosExtensionUiLike,
 } from "./guards.ts";
+import {
+  cancelledMutation,
+  formatFollowUpError,
+  formatMutationError,
+  preparedMutation,
+  renderActionApprovalPromptInput,
+  type CosmosMutationSpec,
+  type MutationPrepareOutcome,
+  type PreparedCosmosMutation,
+  type TuiOnlyMutationSpec,
+} from "./mutations/types.ts";
 import {
   COSMOS_SETTINGS_SCHEMA,
   type CosmosSettingSource,
   type CosmosSettings,
 } from "./settings.ts";
-import type { CosmosStartAgentContextLike, CosmosSubagentTracker } from "./subagent.ts";
-import { formatErrorMessage, validateOptionalId } from "./tools-shared.ts";
-import type {
-  CosmosAgentStatus,
-  CosmosAttachmentEntry,
-  CosmosExpert,
-  CosmosResident,
+import type { CosmosSubagentTracker } from "./subagent.ts";
+import {
+  formatErrorMessage,
+  validateOptionalId,
+  validateRequiredId,
+  validateSingleLineInput,
+} from "./tools-shared.ts";
+import type { AttachedTurnLease, AttachedTurnLock } from "./turn-lock.ts";
+import {
+  COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
+  type CosmosAgentStatus,
+  type CosmosAttachmentEntry,
+  type CosmosExpert,
+  type CosmosResident,
 } from "./types.ts";
 import type { DnsLookupAll, HttpsRequestFn } from "./uploads.ts";
 
@@ -60,28 +80,121 @@ export const MAX_FOOTER_NAME_CHARS = 32;
 export const MAX_FOOTER_MODEL_CHARS = 48;
 export const MAX_DESCRIPTION_CHARS = 600;
 export const DEFAULT_FILTER_THRESHOLD = 10;
+export const NO_EDITOR_WARNING = "Structured editing requires ctx.ui.editor; value left unchanged.";
+export const NO_FILTER_VALUE = Number.POSITIVE_INFINITY;
+export const MASKED_SECRET_APPROVAL_PLACEHOLDER = "[masked secret — never shown or logged]";
 
 const SETTING_KEYS = Object.keys(COSMOS_SETTINGS_SCHEMA) as (keyof CosmosSettings)[];
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
-const SAFE_FS_ERROR_CODES: Readonly<Record<string, true>> = Object.freeze({
-  ELOOP: true,
-  ENOENT: true,
-  EACCES: true,
-  EPERM: true,
-  EISDIR: true,
-  ENOTDIR: true,
-  EINVAL: true,
-  EMFILE: true,
-  ENFILE: true,
-  EAGAIN: true,
-  EWOULDBLOCK: true,
-});
+const SAFE_FS_ERROR_CODES: ReadonlySet<string> = new Set([
+  "EEXIST",
+  "ELOOP",
+  "ENOENT",
+  "EACCES",
+  "EPERM",
+  "EROFS",
+  "ENOSPC",
+  "EISDIR",
+  "ENOTDIR",
+  "EINVAL",
+  "EMFILE",
+  "ENFILE",
+  "EAGAIN",
+  "EWOULDBLOCK",
+]);
 
-export function getSafeFsErrorCode(err: unknown): string {
+export function getSafeFsErrorCode(err: unknown, fallback = "read error"): string {
   const code = err && typeof err === "object" && "code" in err && typeof err.code === "string"
     ? err.code
     : "";
-  return Object.hasOwn(SAFE_FS_ERROR_CODES, code) ? code : "read error";
+  return SAFE_FS_ERROR_CODES.has(code) ? code : fallback;
+}
+
+function skipTerminatedEscString(text: string, start: number): number {
+  const len = text.length;
+  for (let i = start; i < len; i += 1) {
+    const ch = text.charCodeAt(i);
+    if (ch === 0x07) return i + 1;
+    if (ch === 0x1b && i + 1 < len && text.charCodeAt(i + 1) === 0x5c) return i + 2;
+  }
+  return -1;
+}
+
+function findCsiEnd(text: string, start: number): number {
+  const len = text.length;
+  let i = start;
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (ch >= 0x30 && ch <= 0x3f) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (ch >= 0x20 && ch <= 0x2f) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  if (i < len) {
+    const final = text.charCodeAt(i);
+    if (final >= 0x40 && final <= 0x7e) return i + 1;
+  }
+  return -1;
+}
+
+// Linear O(N) terminal escape stripper covering OSC, DCS, APC, PM, SOS (BEL/ST), CSI, and 2-byte ESC sequences.
+export function stripTerminalEscapes(text: string): string {
+  if (!text.includes("\x1b")) return text;
+  const len = text.length;
+  let out = "";
+  let chunkStart = 0;
+  let i = 0;
+  let noEscStringTerminator = false;
+  while (i < len) {
+    if (text.charCodeAt(i) !== 0x1b) {
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= len) break;
+    const next = text.charCodeAt(i + 1);
+    if (next === 0x5d || next === 0x50 || next === 0x5f || next === 0x5e || next === 0x58) {
+      out += text.slice(chunkStart, i);
+      // Remember when no BEL/ST terminator remains so repeated unterminated introducers stay O(N).
+      const end = noEscStringTerminator ? -1 : skipTerminatedEscString(text, i + 2);
+      if (end >= 0) {
+        i = end;
+      } else {
+        noEscStringTerminator = true;
+        i += 2;
+      }
+      chunkStart = i;
+      continue;
+    }
+    if (next === 0x5b) {
+      const end = findCsiEnd(text, i + 2);
+      if (end >= 0) {
+        out += text.slice(chunkStart, i);
+        i = end;
+        chunkStart = i;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    if (next >= 0x40 && next <= 0x5f) {
+      out += text.slice(chunkStart, i);
+      i += 2;
+      chunkStart = i;
+      continue;
+    }
+    i += 1;
+  }
+  return out + text.slice(chunkStart);
 }
 
 export type CosmosAutocompleteItemLike = Pick<
@@ -89,43 +202,10 @@ export type CosmosAutocompleteItemLike = Pick<
   "value" | "label" | "description"
 >;
 
-export type CosmosDialogOptionsLike = Pick<
-  ExtensionUIDialogOptions,
-  "signal" | "secret"
->;
-
-export type CosmosSelectOptionLike = Pick<
-  ExtensionUISelectOption,
-  "label" | "description"
->;
-
-export type CosmosSearchItemLike<T> = Pick<
-  ExtensionUISearchItem<T>,
-  "label" | "description" | "value"
->;
-
-export type CosmosSearchPageLike<T> = Pick<
-  ExtensionUISearchPage<T>,
-  "items" | "next"
->;
-
-export type CosmosSearchSourceLike<T> = ExtensionUISearchSource<T>;
-
 export type CosmosInteractiveUiLike = CosmosExtensionUiLike &
   Partial<Pick<ExtensionUIContext, "select" | "searchSelect" | "input" | "editor">>;
 
 export type CosmosMessageThemeLike = Partial<Pick<ExtensionTheme, "fg" | "bg">>;
-
-export type CosmosCustomMessageLike = Partial<
-  Pick<CustomMessage, "customType" | "content" | "details">
->;
-
-export type CosmosRenderedMessageLike = Pick<
-  ExtensionRows,
-  "render" | "isTranscriptBlockCompact"
->;
-
-export type CosmosMessageRendererLike = MessageRenderer;
 
 export type CosmosSessionManagerLike = Partial<
   Pick<ReadonlySessionManager, "getBranch">
@@ -167,18 +247,50 @@ export interface CosmosUiRuntime {
   setSelectedSpaceId?: (spaceId: string | undefined) => void;
   getLifecycleSignal: () => AbortSignal;
   abortAndRotateLifecycle: (reason?: string) => void;
-  getOwnerContext: () => CosmosStartAgentContextLike | undefined;
+  getOwnerContext: () => CosmosCommandContextLike | undefined;
   getSessionEpoch: () => number;
   subagentTracker?: CosmosSubagentTracker;
+  turnLock: AttachedTurnLock;
+  registerQueuedPromptDrainer: (drain: (agentId: string) => void) => void;
   registeredShortcut?: string;
   uploadTransportOptions?: { lookupImpl?: DnsLookupAll; requestImpl?: HttpsRequestFn; timeoutMs?: number };
 }
 
-export interface DetailCardOptions {
+export interface CosmosBackgroundPollOptions {
+  ctx: CosmosCommandContextLike;
+  transport: CosmosTransport;
+  agentId: string;
+  pollLabel: string;
+  footerAdvisor?: string;
+  previousMessageIds?: ReadonlySet<string>;
+  settings: CosmosSettings;
+  lease: AttachedTurnLease;
+  syncAttachmentBase?: CosmosAttachmentEntry;
+  refreshMetadataOnSettle?: boolean;
+  model?: string;
+}
+
+export interface CosmosUiFlowDeps {
+  pi: CosmosCommandApiLike;
+  runtime: CosmosUiRuntime;
+  loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
+  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  setFooter: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+    attachment: CosmosAttachmentEntry | null,
+  ) => void;
+  attachSession: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
+  viewTranscript: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
+  detachSession: (ctx: CosmosCommandContextLike) => void;
+  startBackgroundPoll?: (opts: CosmosBackgroundPollOptions) => void;
+}
+
+export interface DetailCardOptions<TAction extends string = string> {
   title: string;
   lines: readonly string[];
   acceptLabel?: string;
-  extraActions?: ReadonlyArray<{ label: string; value: string }>;
+  extraActions?: ReadonlyArray<{ label: string; value: TAction }>;
   backLabel?: string;
   signal?: AbortSignal;
 }
@@ -517,11 +629,11 @@ export async function pickFromList<T>(
         noun,
         placeholder: opts.placeholder ?? `Filter ${noun}…`,
         minQueryLength: 0,
-        search: async (query) => {
+        search: (query) => {
           const normalized = query.trim().toLowerCase();
-          return {
+          return Promise.resolve({
             items: working.filter((item) => matchesItem(item, normalized)).map(toPickerItem),
-          };
+          });
         },
       },
       opts.signal ? { signal: opts.signal } : undefined,
@@ -564,13 +676,13 @@ export function postCosmosNotice(
   pi: CosmosCommandApiLike,
   ctx: CosmosCommandContextLike,
   text: string,
-  level: "info" | "warning" | "error" = "info",
 ): void {
+  const safeText = sanitizeForDisplay(stripTerminalEscapes(text));
   if (typeof pi.sendMessage === "function") {
     pi.sendMessage(
       {
         customType: "cosmos-notice",
-        content: sanitizeForDisplay(text),
+        content: safeText,
         display: true,
         excludeFromContext: true,
       },
@@ -578,26 +690,26 @@ export function postCosmosNotice(
     );
     return;
   }
-  ctx.ui?.notify?.(text, level);
+  ctx.ui?.notify?.(safeText, "info");
 }
 
-export async function showDetailCard(
+export async function showDetailCard<TAction extends string = never>(
   ctx: CosmosCommandContextLike,
-  opts: DetailCardOptions,
-): Promise<string> {
-  const hasAccept = Boolean(opts.acceptLabel);
+  opts: DetailCardOptions<TAction>,
+): Promise<"accept" | "back" | TAction> {
+  const acceptLabel = opts.acceptLabel || undefined;
   const backLabel = opts.backLabel ?? "Back";
   const ui = ctx.ui;
-  const safeTitle = cleanOneLine(opts.title, "Details", MAX_LABEL_CHARS);
-  const bodyLines = opts.lines.length > 0 && cleanOneLine(opts.lines[0], "", MAX_LABEL_CHARS) === safeTitle
-    ? opts.lines.slice(1)
-    : opts.lines;
+  const safeTitle = cleanOneLine(stripTerminalEscapes(opts.title), "Details", MAX_LABEL_CHARS);
+  const safeLines = opts.lines.map((line) => sanitizeForDisplay(stripTerminalEscapes(line)));
+  const bodyLines = safeLines.length > 0 && cleanOneLine(safeLines[0], "", MAX_LABEL_CHARS) === safeTitle
+    ? safeLines.slice(1)
+    : safeLines;
 
   if (typeof ui?.select === "function") {
-    const acceptLabel = opts.acceptLabel;
     const usedLabels = new Set<string>([backLabel]);
-    if (hasAccept && acceptLabel !== undefined) usedLabels.add(acceptLabel);
-    const extraByLabel = new Map<string, string>();
+    if (acceptLabel !== undefined) usedLabels.add(acceptLabel);
+    const extraByLabel = new Map<string, TAction>();
     const extraLabels: string[] = [];
     for (const item of opts.extraActions ?? []) {
       let label = item.label;
@@ -611,7 +723,7 @@ export async function showDetailCard(
       extraLabels.push(label);
     }
     const choices = [
-      ...(hasAccept && acceptLabel !== undefined ? [acceptLabel] : []),
+      ...(acceptLabel !== undefined ? [acceptLabel] : []),
       ...extraLabels,
       backLabel,
     ];
@@ -620,7 +732,7 @@ export async function showDetailCard(
       choices,
       opts.signal ? { signal: opts.signal } : undefined,
     );
-    if (hasAccept && picked === acceptLabel) return "accept";
+    if (acceptLabel !== undefined && picked === acceptLabel) return "accept";
     if (picked !== undefined) {
       const matched = extraByLabel.get(picked);
       if (matched !== undefined) return matched;
@@ -630,6 +742,565 @@ export async function showDetailCard(
 
   ui?.notify?.([safeTitle, ...bodyLines].join("\n"), "info");
   return "back";
+}
+
+export interface PromptSingleLineInputOptions {
+  readonly placeholder?: string;
+  readonly signal?: AbortSignal;
+  readonly required?: boolean;
+  readonly maxLength?: number;
+  readonly displayName?: boolean;
+  readonly fieldName?: string;
+  readonly treatBlankAsCancel?: boolean;
+}
+
+export function parseTagsInput(raw: string): Record<string, string> {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return {};
+  const candidate = Object.create(null) as Record<string, string>;
+  if (trimmed.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error("Invalid tags JSON object.");
+    }
+    if (!isPlainObject(parsed)) {
+      throw new Error("Tags JSON must be an object.");
+    }
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v !== "string") {
+        throw new Error(`Tag "${cleanOneLine(k, "", 40)}" value must be a string.`);
+      }
+      candidate[k] = v.trim();
+    }
+    return validateTagRecord(candidate, "tags", "tui");
+  }
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) {
+      throw new Error(`Invalid tag line "${cleanOneLine(line, "", 60)}": expected key=value.`);
+    }
+    const key = line.slice(0, eqIdx).trim();
+    if (Object.hasOwn(candidate, key)) {
+      throw new Error(`Duplicate tag key "${cleanOneLine(key, "", 40)}".`);
+    }
+    candidate[key] = line.slice(eqIdx + 1).trim();
+  }
+  return validateTagRecord(candidate, "tags", "tui");
+}
+
+export function formatTagsSummary(tags: Readonly<Record<string, string>> | undefined): string {
+  if (!tags) return "(none)";
+  const entries = Object.entries(tags);
+  if (entries.length === 0) return "(none)";
+  return entries.map(([k, v]) => `${cleanOneLine(k)}=${cleanOneLine(v)}`).join(", ");
+}
+
+export async function promptSingleLineInput(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  opts: PromptSingleLineInputOptions = {},
+): Promise<string | undefined> {
+  const res = await promptValidatedLineRaw(ctx, title, opts);
+  if (res.cancelled) return undefined;
+  if (opts.treatBlankAsCancel && res.value.trim().length === 0) return undefined;
+  if (opts.required || opts.maxLength !== undefined || opts.displayName) {
+    return validateSingleLineInput(res.value, opts.fieldName ?? res.safeTitle, {
+      ...(opts.required ? { required: true } : {}),
+      ...(opts.maxLength !== undefined ? { maxLength: opts.maxLength } : {}),
+      ...(opts.displayName ? { displayName: true } : {}),
+    });
+  }
+  return res.value.trim();
+}
+
+export type PromptLineOutcome<T> =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly value: T };
+
+export interface PromptValidatedLineInputOptions {
+  readonly placeholder?: string;
+  readonly signal?: AbortSignal;
+  readonly fieldName?: string;
+  readonly maxLength?: number;
+  readonly displayName?: boolean;
+  readonly id?: boolean;
+  readonly validate?: boolean;
+  readonly blankAsEmpty?: boolean;
+}
+
+function validatePromptLineValue(
+  raw: string,
+  fieldName: string,
+  opts: PromptValidatedLineInputOptions,
+): string {
+  if (opts.validate === false) return raw.trim();
+  if (opts.id) return validateRequiredId(raw, fieldName);
+  return validateSingleLineInput(raw, fieldName, {
+    required: true,
+    ...(opts.maxLength !== undefined ? { maxLength: opts.maxLength } : {}),
+    ...(opts.displayName ? { displayName: true } : {}),
+  });
+}
+
+async function promptValidatedLineRaw(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  opts: PromptValidatedLineInputOptions,
+): Promise<{ readonly cancelled: true } | { readonly cancelled: false; readonly value: string; readonly safeTitle: string }> {
+  if (typeof ctx.ui?.input !== "function") {
+    ctx.ui?.notify?.("This action requires interactive input support.", "warning");
+    return { cancelled: true };
+  }
+  const safeTitle = cleanOneLine(stripTerminalEscapes(title), "Enter value", MAX_LABEL_CHARS);
+  const safePlaceholder = opts.placeholder !== undefined
+    ? cleanOneLine(stripTerminalEscapes(opts.placeholder), "", MAX_LABEL_CHARS)
+    : undefined;
+  const raw = await ctx.ui.input(
+    safeTitle,
+    safePlaceholder,
+    opts.signal ? { signal: opts.signal } : undefined,
+  );
+  if (raw === undefined || opts.signal?.aborted) return { cancelled: true };
+  return { cancelled: false, value: raw, safeTitle };
+}
+
+export async function promptOptionalLineInput(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  opts: PromptValidatedLineInputOptions = {},
+): Promise<PromptLineOutcome<string | undefined>> {
+  const res = await promptValidatedLineRaw(ctx, title, opts);
+  if (res.cancelled) return res;
+  if (res.value.trim().length === 0) {
+    return { cancelled: false, value: opts.blankAsEmpty ? "" : undefined };
+  }
+  try {
+    return { cancelled: false, value: validatePromptLineValue(res.value, opts.fieldName ?? res.safeTitle, opts) };
+  } catch (err) {
+    ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
+    return { cancelled: true };
+  }
+}
+
+export async function promptRequiredLineInput(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  opts: Omit<PromptValidatedLineInputOptions, "blankAsEmpty"> = {},
+): Promise<string | undefined> {
+  const res = await promptValidatedLineRaw(ctx, title, opts);
+  if (res.cancelled) return undefined;
+  try {
+    return validatePromptLineValue(res.value, opts.fieldName ?? res.safeTitle, opts);
+  } catch (err) {
+    ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
+    return undefined;
+  }
+}
+
+export type StructuredEditorResult =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "value"; readonly value: string };
+
+export interface PromptStructuredEditorOptions {
+  readonly blankIsUnchanged?: boolean;
+  readonly promptStyle?: boolean;
+}
+
+// Opens ctx.ui.editor with a control-stripped prefill and never falls back to ctx.ui.input.
+export async function promptStructuredEditor(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  prefill: string,
+  opSignal: AbortSignal,
+  opts: PromptStructuredEditorOptions = {},
+): Promise<StructuredEditorResult> {
+  if (typeof ctx.ui?.editor !== "function") {
+    ctx.ui?.notify?.(NO_EDITOR_WARNING, "warning");
+    return { kind: "unavailable" };
+  }
+  const safeTitle = cleanOneLine(stripTerminalEscapes(title), "Edit content", MAX_LABEL_CHARS);
+  const safePrefill = stripControlChars(stripTerminalEscapes(prefill));
+  const raw = opts.promptStyle
+    ? await ctx.ui.editor(safeTitle, safePrefill, { signal: opSignal }, { promptStyle: true })
+    : await ctx.ui.editor(safeTitle, safePrefill, { signal: opSignal });
+  if (raw === undefined || opSignal.aborted) return { kind: "cancelled" };
+  const isBlank = raw.trim().length === 0;
+  if (raw === safePrefill || (isBlank && (opts.blankIsUnchanged || prefill === ""))) {
+    return { kind: "unchanged" };
+  }
+  return { kind: "value", value: raw };
+}
+
+export interface PromptTextContentOptions {
+  readonly inputPlaceholder?: string;
+  readonly blankKeepsPrefill?: boolean;
+}
+
+export async function promptTextContent(
+  ctx: CosmosCommandContextLike,
+  title: string,
+  prefill: string,
+  opSignal: AbortSignal,
+  options?: PromptTextContentOptions,
+): Promise<string | undefined> {
+  const safeTitle = cleanOneLine(stripTerminalEscapes(title), "Edit content", MAX_LABEL_CHARS);
+  if (typeof ctx.ui?.editor === "function") {
+    const safePrefill = stripControlChars(stripTerminalEscapes(prefill));
+    const raw = await ctx.ui.editor(safeTitle, safePrefill, { signal: opSignal }, { promptStyle: true });
+    if (raw === undefined || opSignal.aborted) return raw;
+    return raw === safePrefill ? prefill : raw;
+  }
+  if (typeof ctx.ui?.input === "function") {
+    const rawPlaceholder = options?.inputPlaceholder
+      ?? (prefill.length > 0 ? prefill.slice(0, 80) : "Enter content…");
+    const safePlaceholder = cleanOneLine(stripTerminalEscapes(rawPlaceholder), "Enter content…", MAX_LABEL_CHARS);
+    const raw = await ctx.ui.input(safeTitle, safePlaceholder, { signal: opSignal });
+    if (raw === undefined || opSignal.aborted) return raw;
+    if (options?.blankKeepsPrefill && prefill.length > 0 && raw.trim().length === 0) return prefill;
+    return raw;
+  }
+  ctx.ui?.notify?.("This action requires interactive editor or input support.", "warning");
+  return undefined;
+}
+
+export async function readBoundedUtf8File(
+  filePath: string,
+  maxBytes: number,
+  ctx?: { cwd?: string },
+  signal?: AbortSignal,
+): Promise<{ readonly text: string; readonly resolvedPath: string }> {
+  if (signal?.aborted) {
+    throw new Error("File read cancelled (signal aborted).");
+  }
+  if (filePath.length === 0 || filePath.includes("\0")) {
+    throw new Error("Invalid file path: must be non-empty without NUL bytes.");
+  }
+  const resolvedPath = path.resolve(ctx?.cwd ?? process.cwd(), filePath);
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+  let handle: FileHandle | undefined;
+  let buf: Buffer | undefined;
+  let safeReadErrorCode: string;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- intentional user-selected path opened with O_RDONLY|O_NOFOLLOW|O_NONBLOCK and verified via fstat().isFile()
+    handle = await open(resolvedPath, flags);
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error("File path must refer to a regular file.");
+    }
+    if (stat.size <= 0 || stat.size > maxBytes) {
+      throw new Error(`File must be between 1 and ${maxBytes} bytes.`);
+    }
+    buf = Buffer.alloc(maxBytes + 1);
+    let totalRead = 0;
+    while (totalRead < buf.length) {
+      if (signal?.aborted) {
+        throw new Error("File read cancelled (signal aborted).");
+      }
+      const { bytesRead } = await handle.read(buf, totalRead, buf.length - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    if (totalRead <= 0 || totalRead > maxBytes) {
+      throw new Error(`File must be between 1 and ${maxBytes} bytes.`);
+    }
+    try {
+      return { text: UTF8_FATAL_DECODER.decode(buf.subarray(0, totalRead)), resolvedPath };
+    } catch {
+      throw new Error("File must contain valid UTF-8 text.");
+    }
+  } catch (err) {
+    if (err instanceof Error && !("code" in err)) throw err;
+    safeReadErrorCode = getSafeFsErrorCode(err, "read error");
+  } finally {
+    buf?.fill(0);
+    await handle?.close().catch(() => {});
+  }
+  throw new Error(`Failed to read file (${safeReadErrorCode}).`);
+}
+
+export type RunUiMutationOutcome<TResult> =
+  | { readonly executed: true; readonly result: TResult }
+  | { readonly executed: false; readonly cancelled: true; readonly reason: string }
+  | { readonly executed: false; readonly cancelled: false; readonly reason: string };
+
+export interface RunUiMutationOptions<TInput, TResult, TApplied = TResult> {
+  readonly spec: CosmosMutationSpec<TInput, TResult, TApplied> | TuiOnlyMutationSpec<TInput, TResult, TApplied>;
+  readonly input: TInput;
+  readonly deps: CosmosUiFlowDeps;
+  readonly ctx: CosmosCommandContextLike;
+  readonly opSignal: AbortSignal;
+  readonly transport?: CosmosTransport;
+  readonly settings?: CosmosSettings;
+  readonly gateToolName?: string;
+  readonly requireEphemeralDisplay?: boolean;
+  readonly acquireDispatch?: () =>
+    | { readonly ok: true; readonly signal: AbortSignal }
+    | { readonly ok: false; readonly reason: string };
+  readonly onProgress?: (message: string) => void;
+  readonly presentResult?: (args: {
+    readonly result: TResult;
+    readonly input: TInput;
+    readonly ctx: CosmosCommandContextLike;
+    readonly settings: CosmosSettings;
+    readonly transport: CosmosTransport;
+    readonly opSignal: AbortSignal;
+  }) => Promise<void> | void;
+  readonly notifyMessage?: (result: TResult, input: TInput) => string | undefined;
+}
+
+type UiMutationPhase = "prepare" | "dispatch" | "afterApplied" | "present";
+
+async function executePreparedUiMutation<TResult, TApplied>(
+  prepared: PreparedCosmosMutation<TResult, TApplied>,
+  freshSettings: CosmosSettings,
+  opSignal: AbortSignal,
+  setPhase: (phase: UiMutationPhase) => void,
+): Promise<TResult> {
+  setPhase("dispatch");
+  if (prepared.afterApplied !== undefined) {
+    const applied = await prepared.dispatch(freshSettings, opSignal);
+    setPhase("afterApplied");
+    return prepared.afterApplied(applied, freshSettings, opSignal);
+  }
+  return prepared.dispatch(freshSettings, opSignal);
+}
+
+function formatUiMutationError(
+  err: unknown,
+  channel: "shared" | "tui-secret",
+  phase: UiMutationPhase,
+  actionLabel: string,
+  ambiguousNote: string,
+): { readonly message: string; readonly level: "warning" | "error" } {
+  if (channel === "tui-secret") {
+    if (phase === "prepare") {
+      return {
+        message: `${actionLabel} could not be prepared (error details suppressed to protect secret values).`,
+        level: "error",
+      };
+    }
+    if (phase === "afterApplied" || phase === "present") {
+      return {
+        message: `${actionLabel} applied, but follow-up failed (error details suppressed to protect secret values).`,
+        level: "error",
+      };
+    }
+    const status = err instanceof CosmosApiError && err.notDispatched === true
+      ? "was not dispatched (not applied)"
+      : "was not confirmed and may have taken effect";
+    return {
+      message: `${actionLabel} ${status} (error details suppressed to protect secret values).`,
+      level: "error",
+    };
+  }
+  if (phase === "prepare") {
+    return { message: `${actionLabel} could not be prepared: ${sanitizeCosmosErrorMessage(err)}`, level: "error" };
+  }
+  if (phase === "afterApplied" || phase === "present") {
+    return { message: formatFollowUpError(err, actionLabel), level: "error" };
+  }
+  if (err instanceof CosmosApiError && err.status === 400 && err.message === COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG) {
+    return { message: COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG, level: "warning" };
+  }
+  return { message: formatMutationError(err, actionLabel, ambiguousNote), level: "error" };
+}
+
+function checkUiMutationPreconditions<TInput, TResult, TApplied>(
+  opts: RunUiMutationOptions<TInput, TResult, TApplied>,
+  settings: CosmosSettings,
+  stage: "early" | "recheck",
+): string | null {
+  if (opts.requireEphemeralDisplay && !hasEphemeralSecretDisplay(opts.ctx)) {
+    return stage === "early"
+      ? `Blocked ${opts.spec.actionLabel}: requires interactive ephemeral secret display (ctx.ui.custom).`
+      : `Blocked ${opts.spec.actionLabel}: ephemeral secret display (ctx.ui.custom) became unavailable before dispatch.`;
+  }
+  if (opts.gateToolName) {
+    const block = checkCosmosToolCall(opts.gateToolName, opts.ctx, settings);
+    if (block) return block.reason;
+  }
+  return null;
+}
+
+async function presentUiMutationResult<TInput, TResult, TApplied>(
+  opts: RunUiMutationOptions<TInput, TResult, TApplied>,
+  result: TResult,
+  freshSettings: CosmosSettings,
+  transport: CosmosTransport,
+  dispatchSignal: AbortSignal,
+): Promise<void> {
+  if (opts.presentResult) {
+    await opts.presentResult({
+      result,
+      input: opts.input,
+      ctx: opts.ctx,
+      settings: freshSettings,
+      transport,
+      opSignal: dispatchSignal,
+    });
+    return;
+  }
+  if (opts.notifyMessage) {
+    const msg = opts.notifyMessage(result, opts.input);
+    if (msg && !dispatchSignal.aborted) {
+      opts.ctx.ui?.notify?.(sanitizeForDisplay(stripTerminalEscapes(msg)), "info");
+    }
+  }
+}
+
+export async function runUiMutation<TInput, TResult, TApplied = TResult>(
+  opts: RunUiMutationOptions<TInput, TResult, TApplied>,
+): Promise<RunUiMutationOutcome<TResult>> {
+  const { spec, ctx, deps, opSignal } = opts;
+  const earlyReason = checkUiMutationPreconditions(opts, opts.settings ?? deps.loadSettings(ctx), "early");
+  if (earlyReason) {
+    ctx.ui?.notify?.(earlyReason, "warning");
+    return { executed: false, cancelled: false, reason: earlyReason };
+  }
+  let phase: UiMutationPhase = "prepare";
+  let ambiguousNote = "outcome could not be confirmed; refresh before retrying";
+  try {
+    const outcome = await runGuardedTuiOnlyMutation<
+      | { readonly blocked: true; readonly reason: string }
+      | {
+        readonly blocked: false;
+        readonly result: TResult;
+        readonly freshSettings: CosmosSettings;
+        readonly transport: CosmosTransport;
+        readonly dispatchSignal: AbortSignal;
+      },
+      { readonly prepared: PreparedCosmosMutation<TResult, TApplied>; readonly transport: CosmosTransport }
+    >({
+      action: spec.actionLabel,
+      ctx,
+      getOwnerContext: deps.runtime.getOwnerContext,
+      getSessionEpoch: deps.runtime.getSessionEpoch,
+      signal: opSignal,
+      prepare: async () => {
+        const settings = opts.settings ?? deps.loadSettings(ctx);
+        const transport = opts.transport ?? await deps.getTransport(ctx, settings);
+        if (opSignal.aborted) return { cancelled: true, reason: `${spec.actionLabel} cancelled (signal aborted).` };
+        const prep = await spec.prepare({
+          input: opts.input,
+          transport,
+          settings,
+          signal: opSignal,
+          onProgress: opts.onProgress,
+        });
+        if (!prep.ok) return { cancelled: true, reason: prep.reason };
+        ambiguousNote = prep.prepared.ambiguousNote;
+        return { prepared: prep.prepared, transport };
+      },
+      buildPrompt: ({ prepared }) => renderActionApprovalPromptInput(prepared.prompt),
+      execute: async ({ prepared, transport }) => {
+        const freshSettings = deps.loadSettings(ctx);
+        const recheckReason = checkUiMutationPreconditions(opts, freshSettings, "recheck");
+        if (recheckReason) return { blocked: true as const, reason: recheckReason };
+        const dispatchLease = opts.acquireDispatch?.();
+        if (dispatchLease && !dispatchLease.ok) {
+          return { blocked: true as const, reason: dispatchLease.reason };
+        }
+        const dispatchSignal = dispatchLease ? dispatchLease.signal : opSignal;
+        const result = await executePreparedUiMutation(prepared, freshSettings, dispatchSignal, (next) => {
+          phase = next;
+        });
+        return { blocked: false as const, result, freshSettings, transport, dispatchSignal };
+      },
+    });
+    if (!outcome.ok) {
+      const cancelled = "cancelled" in outcome;
+      if (!(cancelled && opSignal.aborted)) ctx.ui?.notify?.(outcome.reason, "info");
+      return { executed: false, cancelled, reason: outcome.reason };
+    }
+    if (outcome.value.blocked) {
+      ctx.ui?.notify?.(outcome.value.reason, "warning");
+      return { executed: false, cancelled: false, reason: outcome.value.reason };
+    }
+    phase = "present";
+    await presentUiMutationResult(
+      opts,
+      outcome.value.result,
+      outcome.value.freshSettings,
+      outcome.value.transport,
+      outcome.value.dispatchSignal,
+    );
+    return { executed: true, result: outcome.value.result };
+  } catch (err) {
+    if (opSignal.aborted && phase === "prepare") {
+      return { executed: false, cancelled: true, reason: `${spec.actionLabel} cancelled (signal aborted).` };
+    }
+    const formatted = formatUiMutationError(err, spec.channel, phase, spec.actionLabel, ambiguousNote);
+    ctx.ui?.notify?.(formatted.message, formatted.level);
+    return { executed: false, cancelled: false, reason: formatted.message };
+  }
+}
+
+export async function runDirectUiAction<T>(opts: {
+  readonly actionLabel: string;
+  readonly ambiguousNote: string;
+  readonly ctx: CosmosCommandContextLike;
+  readonly opSignal: AbortSignal;
+  readonly run: () => Promise<T>;
+}): Promise<
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly cancelled: boolean; readonly reason: string }
+> {
+  if (opts.opSignal.aborted) {
+    return { ok: false, cancelled: true, reason: `${opts.actionLabel} cancelled (signal aborted).` };
+  }
+  try {
+    return { ok: true, value: await opts.run() };
+  } catch (err) {
+    const reason = formatMutationError(err, opts.actionLabel, opts.ambiguousNote);
+    opts.ctx.ui?.notify?.(reason, "error");
+    return { ok: false, cancelled: false, reason };
+  }
+}
+
+export interface PreparedMaskedEnvVar {
+  name: string;
+  value: string;
+}
+
+export async function promptMaskedEnvVarUpsert(
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+  opts?: { readonly nameTitle?: string; readonly namePlaceholder?: string },
+): Promise<MutationPrepareOutcome<PreparedMaskedEnvVar>> {
+  const rawName = await promptSingleLineInput(ctx, opts?.nameTitle ?? "Environment variable name", {
+    placeholder: opts?.namePlaceholder ?? "MY_ENV_VAR",
+    signal: opSignal,
+    treatBlankAsCancel: true,
+  });
+  if (rawName === undefined || opSignal.aborted) {
+    return cancelledMutation("Cancelled.");
+  }
+  const name = rawName.trim();
+  if (name.length === 0 || name.length > MAX_ENV_VAR_NAME_CHARS || !ENV_VAR_NAME_RE.test(name)) {
+    return cancelledMutation(
+      `Invalid environment variable name: must match ${ENV_VAR_NAME_RE.source} and be <= ${MAX_ENV_VAR_NAME_CHARS} chars.`,
+    );
+  }
+  const secretRes = await requestMaskedSecretInput(
+    ctx,
+    `Secret value for ${name} (masked)`,
+    undefined,
+    opSignal,
+  );
+  if (!secretRes.ok) {
+    return cancelledMutation(secretRes.reason);
+  }
+  const trimmedSecret = secretRes.value.trim();
+  if (trimmedSecret === REDACTED_VALUE || REDACTION_MARKER_RE.test(trimmedSecret)) {
+    return cancelledMutation("Rejected placeholder secret value (cannot store redaction marker).");
+  }
+  return preparedMutation({ name, value: secretRes.value });
 }
 
 export interface CosmosLinkInspectorDeps {
@@ -705,9 +1376,12 @@ export async function requestMaskedSecretInput(
   if (signal?.aborted) {
     return { ok: false, reason: "Secret input cancelled (signal aborted)." };
   }
+  const safePlaceholder = placeholder !== undefined
+    ? cleanOneLine(stripTerminalEscapes(placeholder), "", MAX_LABEL_CHARS)
+    : undefined;
   const raw = await ctx.ui.input(
-    cleanOneLine(title, "Enter secret", MAX_LABEL_CHARS),
-    placeholder,
+    cleanOneLine(stripTerminalEscapes(title), "Enter secret", MAX_LABEL_CHARS),
+    safePlaceholder,
     { ...(signal ? { signal } : {}), secret: true },
   );
   if (signal?.aborted) {
@@ -734,21 +1408,6 @@ export type ShowEphemeralSecretOnceOutcome =
   | { shown: true; exportedPath?: string }
   | { shown: false; reason: string };
 
-const SAFE_EXPORT_ERROR_CODES: Readonly<Record<string, true>> = Object.freeze({
-  EEXIST: true,
-  ELOOP: true,
-  ENOENT: true,
-  EACCES: true,
-  EPERM: true,
-  EROFS: true,
-  ENOSPC: true,
-  EISDIR: true,
-  ENOTDIR: true,
-  EINVAL: true,
-  EMFILE: true,
-  ENFILE: true,
-});
-
 async function writeSecretAtomic0600(exportPath: string, secret: string): Promise<string | undefined> {
   if (exportPath.length === 0 || exportPath.includes("\0")) {
     return "Invalid exportPath: must be a non-empty path without NUL bytes.";
@@ -757,6 +1416,7 @@ async function writeSecretAtomic0600(exportPath: string, secret: string): Promis
   let handle: FileHandle | undefined;
   let createdFile = false;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- intentional user-selected exportPath opened with O_CREAT|O_EXCL|O_NOFOLLOW at 0600
     handle = await open(exportPath, flags, 0o600);
     createdFile = true;
     await handle.writeFile(secret, { encoding: "utf8" });
@@ -766,16 +1426,12 @@ async function writeSecretAtomic0600(exportPath: string, secret: string): Promis
   } catch (err) {
     if (handle) {
       await handle.close().catch(() => {});
-      handle = undefined;
     }
     if (createdFile) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cleans up the exact file created by O_CREAT|O_EXCL above
       await unlink(exportPath).catch(() => {});
     }
-    const rawCode = err && typeof err === "object" && "code" in err && typeof err.code === "string"
-      ? err.code
-      : "";
-    const detail = Object.hasOwn(SAFE_EXPORT_ERROR_CODES, rawCode) ? rawCode : "write error";
-    return `Failed to export secret atomically (${detail}).`;
+    return `Failed to export secret atomically (${getSafeFsErrorCode(err, "write error")}).`;
   }
 }
 
@@ -783,12 +1439,64 @@ const SECRET_MODAL_NOTICE =
   "Shown once — copy now. This value is never written to chat history or session entries.";
 const SECRET_ESCAPE_NOTE =
   "Escaped: \\\\ for backslash, \\n/\\r/\\t/\\xHH/\\u{...} for non-printable chars.";
-const SECRET_MODAL_CLOSE_KEY_RE =
-  /^(?:\r|\n|\x1b|\x1b\[(?:13|27)(?:;(?:1|65|129|193)(?::1)?)?u)$/;
-const SECRET_MODAL_NEXT_PAGE_KEY_RE =
-  /^(?:n|N| |\x1b\[(?:6(?:;(?:1|65|129|193)(?::1)?)?~|(?:1;(?:1|65|129|193)(?::1)?)?[BC]|(?:110|78|32)(?:;(?:1|65|129|193)(?::1)?)?u))$/;
-const SECRET_MODAL_PREV_PAGE_KEY_RE =
-  /^(?:p|P|\x1b\[(?:5(?:;(?:1|65|129|193)(?::1)?)?~|(?:1;(?:1|65|129|193)(?::1)?)?[AD]|(?:112|80)(?:;(?:1|65|129|193)(?::1)?)?u))$/;
+const KITTY_MOD_SUFFIXES: ReadonlySet<string> = new Set([
+  "",
+  ";1",
+  ";65",
+  ";129",
+  ";193",
+  ";1:1",
+  ";65:1",
+  ";129:1",
+  ";193:1",
+]);
+const CSI_MOD_PREFIXES: ReadonlySet<string> = new Set([
+  "",
+  "1;1",
+  "1;65",
+  "1;129",
+  "1;193",
+  "1;1:1",
+  "1;65:1",
+  "1;129:1",
+  "1;193:1",
+]);
+
+function matchesEscSuffix(data: string, codes: readonly string[], final: string): boolean {
+  if (!data.startsWith("\x1b[") || !data.endsWith(final)) return false;
+  const body = data.slice(2, -final.length);
+  return codes.some((code) => body.startsWith(code) && KITTY_MOD_SUFFIXES.has(body.slice(code.length)));
+}
+
+function matchesCsiArrow(data: string, finals: readonly string[]): boolean {
+  if (!data.startsWith("\x1b[") || data.length < 3) return false;
+  return finals.includes(data.slice(-1)) && CSI_MOD_PREFIXES.has(data.slice(2, -1));
+}
+
+function isSecretModalCloseKey(data: string): boolean {
+  return data === "\r" || data === "\n" || data === "\x1b" || matchesEscSuffix(data, ["13", "27"], "u");
+}
+
+function isSecretModalNextPageKey(data: string): boolean {
+  return (
+    data === "n" ||
+    data === "N" ||
+    data === " " ||
+    matchesEscSuffix(data, ["6"], "~") ||
+    matchesCsiArrow(data, ["B", "C"]) ||
+    matchesEscSuffix(data, ["110", "78", "32"], "u")
+  );
+}
+
+function isSecretModalPrevPageKey(data: string): boolean {
+  return (
+    data === "p" ||
+    data === "P" ||
+    matchesEscSuffix(data, ["5"], "~") ||
+    matchesCsiArrow(data, ["A", "D"]) ||
+    matchesEscSuffix(data, ["112", "80"], "u")
+  );
+}
 
 function escapeNonPrintableAscii(secret: string): { text: string; wasEscaped: boolean } {
   let needsEscape = false;
@@ -824,6 +1532,63 @@ function wrapHardAscii(text: string, width: number): string[] {
     rows.push(text.slice(i, i + rowWidth));
   }
   return rows;
+}
+
+function buildEphemeralSecretPageLayout(params: {
+  readonly escapedSecret: string;
+  readonly width: number;
+  readonly rawRows: number | undefined;
+  readonly safeTitle: string;
+  readonly safeLabel: string;
+  readonly exportError: string | undefined;
+  readonly wasEscaped: boolean;
+  readonly pageIndex: number;
+}): { readonly rows: string[]; readonly pageIndex: number; readonly maxPage: number } {
+  const terminalRows =
+    typeof params.rawRows === "number" && Number.isFinite(params.rawRows) && params.rawRows > 0
+      ? Math.floor(params.rawRows)
+      : 24;
+  const wrappedLines = wrapHardAscii(params.escapedSecret, params.width);
+
+  // Supported minimum viewport is 20 columns x 3 rows; lower dropRank values are discarded first.
+  const headerCandidates: Array<{ text: string; dropRank: number }> = [
+    { text: params.safeTitle, dropRank: 3 },
+    { text: SECRET_MODAL_NOTICE, dropRank: 1 },
+    ...(params.exportError ? [{ text: `Warning: ${params.exportError}`, dropRank: 4 }] : []),
+    ...(params.wasEscaped ? [{ text: SECRET_ESCAPE_NOTE, dropRank: 5 }] : []),
+    { text: `${params.safeLabel}:`, dropRank: 2 },
+  ];
+
+  const singlePageCapacity = terminalRows - headerCandidates.length - 1;
+  const needsPaging = wrappedLines.length > Math.max(1, singlePageCapacity);
+  const reservedFooterRows = needsPaging && terminalRows >= 4 ? 2 : 1;
+  const maxHeaderRows = Math.max(0, terminalRows - reservedFooterRows - 1);
+
+  const dropped = new Set<number>();
+  for (const rank of [1, 2, 3, 4, 5]) {
+    if (headerCandidates.length - dropped.size <= maxHeaderRows) break;
+    const idx = headerCandidates.findIndex((item) => item.dropRank === rank);
+    if (idx >= 0) dropped.add(idx);
+  }
+  const headerRows = headerCandidates.filter((_, idx) => !dropped.has(idx)).map((item) => item.text);
+
+  const linesPerPage = Math.max(1, terminalRows - headerRows.length - reservedFooterRows);
+  const pageCount = Math.max(1, Math.ceil(wrappedLines.length / linesPerPage));
+  const maxPage = pageCount - 1;
+  const pageIndex = Math.min(Math.max(0, params.pageIndex), maxPage);
+  const start = pageIndex * linesPerPage;
+  const pageRows = wrappedLines.slice(start, start + linesPerPage);
+
+  const footerRows = pageCount > 1
+    ? (reservedFooterRows >= 2
+      ? [
+          `Part ${pageIndex + 1} of ${pageCount}`,
+          "Esc close · n/p page · also Enter, PgUp/PgDn, arrows",
+        ]
+      : [`${pageIndex + 1}/${pageCount} n/p Esc close`])
+    : ["Press Enter or Esc to close."];
+
+  return { rows: [...headerRows, ...pageRows, ...footerRows], pageIndex, maxPage };
 }
 
 // Displays a newly issued secret once via ctx.ui.custom or exports it atomically at 0600; never accepts pi.
@@ -874,66 +1639,31 @@ export async function showEphemeralSecretOnce(
     await custom<boolean>(
       (tui, _theme, _keybindings, done) => ({
         render: (width: number) => {
+          const layout = buildEphemeralSecretPageLayout({
+            escapedSecret,
+            width,
+            rawRows: tui?.size?.()?.rows,
+            safeTitle,
+            safeLabel,
+            exportError,
+            wasEscaped,
+            pageIndex,
+          });
+          maxPage = layout.maxPage;
+          pageIndex = layout.pageIndex;
           renderedRows.length = 0;
-          const rawRows = tui?.size?.()?.rows;
-          const terminalRows =
-            typeof rawRows === "number" && Number.isFinite(rawRows) && rawRows > 0
-              ? Math.floor(rawRows)
-              : 24;
-          const wrappedLines = wrapHardAscii(escapedSecret, width);
-
-          // Supported minimum viewport is 20 columns x 3 rows; lower dropRank values are discarded first.
-          const headerCandidates: Array<{ text: string; dropRank: number }> = [
-            { text: safeTitle, dropRank: 3 },
-            { text: SECRET_MODAL_NOTICE, dropRank: 1 },
-            ...(exportError ? [{ text: `Warning: ${exportError}`, dropRank: 4 }] : []),
-            ...(wasEscaped ? [{ text: SECRET_ESCAPE_NOTE, dropRank: 5 }] : []),
-            { text: `${safeLabel}:`, dropRank: 2 },
-          ];
-
-          const singlePageCapacity = terminalRows - headerCandidates.length - 1;
-          const needsPaging = wrappedLines.length > Math.max(1, singlePageCapacity);
-          const reservedFooterRows = needsPaging && terminalRows >= 4 ? 2 : 1;
-          const maxHeaderRows = Math.max(0, terminalRows - reservedFooterRows - 1);
-
-          const dropped = new Set<number>();
-          for (const rank of [1, 2, 3, 4, 5]) {
-            if (headerCandidates.length - dropped.size <= maxHeaderRows) break;
-            const idx = headerCandidates.findIndex((item) => item.dropRank === rank);
-            if (idx >= 0) dropped.add(idx);
-          }
-          const headerRows = headerCandidates
-            .filter((_, idx) => !dropped.has(idx))
-            .map((item) => item.text);
-
-          const linesPerPage = Math.max(1, terminalRows - headerRows.length - reservedFooterRows);
-          const pageCount = Math.max(1, Math.ceil(wrappedLines.length / linesPerPage));
-          maxPage = pageCount - 1;
-          pageIndex = Math.min(Math.max(0, pageIndex), maxPage);
-          const start = pageIndex * linesPerPage;
-          const pageRows = wrappedLines.slice(start, start + linesPerPage);
-
-          const footerRows = pageCount > 1
-            ? (reservedFooterRows >= 2
-              ? [
-                  `Part ${pageIndex + 1} of ${pageCount}`,
-                  "Esc close · n/p page · also Enter, PgUp/PgDn, arrows",
-                ]
-              : [`${pageIndex + 1}/${pageCount} n/p Esc close`])
-            : ["Press Enter or Esc to close."];
-
-          renderedRows.push(...headerRows, ...pageRows, ...footerRows);
+          renderedRows.push(...layout.rows);
           return renderedRows;
         },
         dispose: () => {
           renderedRows.length = 0;
         },
         handleInput: (data: string) => {
-          if (SECRET_MODAL_CLOSE_KEY_RE.test(data)) {
+          if (isSecretModalCloseKey(data)) {
             done(true);
-          } else if (SECRET_MODAL_NEXT_PAGE_KEY_RE.test(data)) {
+          } else if (isSecretModalNextPageKey(data)) {
             pageIndex = Math.min(maxPage, pageIndex + 1);
-          } else if (SECRET_MODAL_PREV_PAGE_KEY_RE.test(data)) {
+          } else if (isSecretModalPrevPageKey(data)) {
             pageIndex = Math.max(0, pageIndex - 1);
           }
         },

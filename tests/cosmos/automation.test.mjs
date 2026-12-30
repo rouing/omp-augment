@@ -48,6 +48,7 @@ import { checkCosmosToolCall } from "../../cosmos/guards.ts";
 import {
   ALL_COSMOS_TOOLS,
   READ_ONLY_COSMOS_TOOLS,
+  makeToolsRuntime,
 } from "./helpers.mjs";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
 import { MAX_RESOURCE_ID_CHARS, OVERSIZED_URL_MARKER, boundedUrl } from "../../cosmos/tools-shared.ts";
@@ -134,15 +135,16 @@ function makeFlowDeps(transport, runtimeOverrides = {}) {
   let epoch = runtimeOverrides.epoch ?? 1;
   return {
     deps: {
-      runtime: {
+      runtime: makeToolsRuntime({
         loadSettings: () => ({ settings: makeSettings(), sources: makeSources() }),
         getAttachment: () => null,
         onAttachment: () => {},
+        registerQueuedPromptDrainer: () => {},
         getLifecycleSignal: () => runtimeOverrides.signal ?? controller.signal,
         abortAndRotateLifecycle: () => controller.abort(),
         getOwnerContext: () => (runtimeOverrides.getOwnerContext ? runtimeOverrides.getOwnerContext() : ownerCtx),
         getSessionEpoch: () => (runtimeOverrides.getSessionEpoch ? runtimeOverrides.getSessionEpoch() : epoch),
-      },
+      }),
       loadSettings: () => makeSettings(),
       getTransport: async () => transport,
     },
@@ -168,10 +170,10 @@ function makeRegisterMock(transport, opts = {}) {
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (msg, o) => { sendCalls.push({ msg, o }); };
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings(opts.settingsOverrides) }),
     transportFactory: async () => transport,
-  });
+  }));
   return { ...mock, sendCalls };
 }
 
@@ -1344,7 +1346,7 @@ test("cosmos/ui/automation: workflow edit/3-list delete, webhook create/update/d
     },
   }), deps);
   assert.equal(seenPrefill, "old instructions");
-  assert.match(wfEditPrompt.full, /Expected Resource Version: "3"/);
+  assert.match(wfEditPrompt.full, /Expected Resource Version: 3/);
   assert.match(wfEditPrompt.full, /updated instructions/);
   assert.deepEqual(wfUpdateArgs, {
     workflowId: "wf-1",
@@ -2301,8 +2303,14 @@ test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit acro
     "/cloud-triggers/event-sources/list": {
       event_sources_json: JSON.stringify([{ event_source_id: "es-1", name: "ES", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true }]),
     },
+    "/cloud-triggers/event-sources/get": {
+      event_source_json: JSON.stringify({ event_source_id: "es-1", name: "ES", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true }),
+    },
     "/cloud-experts/experts/list": {
       experts: [{ expert_id: SYNTHETIC_IDS.expert, scope: "user", config: { name: "Exp" } }],
+    },
+    "/cloud-experts/experts/get": {
+      expert: { expert_id: SYNTHETIC_IDS.expert, scope: "user", config: { name: "Exp" } },
     },
     "/cloud-triggers/workflows/create": (body) => {
       const parsed = JSON.parse(body?.workflow_json ?? "{}");
@@ -2797,7 +2805,7 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
   );
   assert.equal(lostRes, undefined);
   assert.equal(createCalls, 0);
-  assert.ok(lostNotifies.some((m) => /became unavailable; webhook was not created/i.test(m)));
+  assert.ok(lostNotifies.some((m) => /became unavailable before dispatch/i.test(m)));
 
   // B-10 / C-5: TUI secret returned without usable ID (webhook: undefined) shows secret once and warns without leaking it.
   const idlessRows = [];
@@ -4454,7 +4462,7 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
   assert.equal(got.active, undefined);
 
   const { pi, state } = makeMockPi();
-  registerCosmosTools(pi, { loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => transport });
+  registerCosmosTools(pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => transport }));
   const toolCtx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -4825,10 +4833,10 @@ test("cosmos/wave4r2 A-10/A-17: missing active renders 'unknown', explicit false
 
   const prompts = [];
   const { pi, state } = makeMockPi();
-  registerCosmosTools(pi, {
+  registerCosmosTools(pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
     transportFactory: async () => transport,
-  });
+  }));
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -5275,5 +5283,79 @@ test("wave5 A-10: cosmos_create_session neutralizes hostile agentName on onUpdat
     assert.equal(res.details.aborted, false);
     assertCleanAgentName(res.details.agentName, "final.details.agentName");
     assertCleanAgentName(JSON.parse(res.content[0].text).agentName, "final.text.agentName");
+  }
+});
+
+test("wave7 S4-4: webhook ephemeral secret display failure notifies user even when opSignal is aborted", async () => {
+  const secret = ["SYNTH", "W7", "WH", "CANARY"].join("-");
+  const ac = new AbortController();
+  const notifies = [];
+  const { transport } = makeFakeTransport({
+    "/cloud-webhooks/webhooks/create": {
+      webhook_json: JSON.stringify({ webhook_id: "wh-w7-s44", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+      url: "https://hooks.example.test/w7-s44",
+      secret,
+    },
+  });
+  await runCreateWebhookFlow(
+    makeTuiCtx({
+      ui: {
+        select: async () => "github",
+        input: async () => "",
+        approve: async () => "once",
+        custom: async () => {
+          ac.abort();
+          return undefined;
+        },
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    }),
+    makeFlowDeps(transport).deps,
+    ac.signal,
+  );
+  assert.equal(ac.signal.aborted, true);
+  assert.ok(notifies.some((n) => n.level === "error" && /secret could not be displayed/i.test(n.msg)));
+  for (const n of notifies) {
+    assert.equal(n.msg.includes(secret), false);
+  }
+});
+
+test("wave7 S4-5: runSetWebhookSecretFlow --from-file resolves relative path against ctx.cwd and displays resolved path", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cosmos-w7-s45-"));
+  const secret = ["SYNTH", "W7", "FILE", "SECRET"].join("-");
+  const absFile = path.join(tmpDir, "webhook-secret.txt");
+  fs.writeFileSync(absFile, `${secret}\n`, "utf8");
+  const realAbsFile = fs.realpathSync(absFile);
+  let approvalPrompt;
+  let sentSecret;
+  try {
+    const { transport } = makeFakeTransport({
+      "/cloud-webhooks/webhooks/set-secret": (body) => {
+        sentSecret = body?.secret;
+        return {
+          webhook_json: JSON.stringify({ webhook_id: "wh-w7-s45", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        };
+      },
+    });
+    const res = await runSetWebhookSecretFlow(
+      "wh-w7-s45",
+      makeTuiCtx({
+        cwd: tmpDir,
+        ui: {
+          approve: async (prompt) => {
+            approvalPrompt = prompt;
+            return "once";
+          },
+          notify: () => {},
+        },
+      }),
+      makeFlowDeps(transport).deps,
+      { fromFile: "webhook-secret.txt" },
+    );
+    assert.equal(res?.webhookId, "wh-w7-s45");
+    assert.equal(sentSecret, secret);
+    assert.ok(approvalPrompt?.full?.includes(realAbsFile), `expected resolved path ${realAbsFile} in approval prompt`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

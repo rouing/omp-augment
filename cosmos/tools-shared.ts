@@ -1,4 +1,4 @@
-// Leaf module: shared Cosmos tool validators, result helpers, attachment persistence, and runtime resolution.
+// Shared Cosmos tool layer: validators, result helpers, attachment persistence, and runtime resolution (depends on client-core, client/experts, client/residents, format, settings).
 
 import { randomUUID } from "node:crypto";
 import type {
@@ -43,6 +43,7 @@ import {
 import type { CosmosExtensionApiLike, CosmosExtensionContextLike } from "./guards.ts";
 import { loadCosmosSettings, type CosmosSettings } from "./settings.ts";
 import type { CosmosStartAgentContextLike, CosmosSubagentTracker } from "./subagent.ts";
+import type { AttachedTurnLock } from "./turn-lock.ts";
 import {
   isRecord,
   type CosmosAgent,
@@ -120,6 +121,9 @@ export interface CosmosMutatingToolPrepareArgs {
   readonly ctx: CosmosExtensionContextLike;
   readonly settings: CosmosSettings;
   readonly transport: CosmosTransport;
+  readonly ensureAttachedTurnLock: (
+    agentId: string,
+  ) => { readonly ok: true; readonly signal: AbortSignal } | { readonly ok: false; readonly reason: string };
 }
 
 export interface CosmosMutatingToolPresentArgs<TInput, TResult> {
@@ -139,6 +143,7 @@ export interface CosmosMutatingToolSpec<TObject, TInput, TResult, TApplied = TRe
   readonly parameters: TObject;
   readonly spec: CosmosMutationSpec<TInput, TResult, TApplied>;
   readonly parseInput: (args: CosmosMutatingToolPrepareArgs) => TInput | Promise<TInput>;
+  readonly attachedTurnTarget?: (input: TInput) => string | undefined;
   readonly presentResult: (
     args: CosmosMutatingToolPresentArgs<TInput, TResult>,
   ) => CosmosToolResult | Promise<CosmosToolResult>;
@@ -263,11 +268,12 @@ export interface CosmosToolsRuntime extends CosmosSpaceFilterState {
   transportFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
   getAttachment?: () => { agentId: string | null; agentName?: string } | null;
   onAttachment?: (entry: CosmosAttachmentEntry) => void;
-  getLifecycleSignal?: () => AbortSignal | undefined;
+  getLifecycleSignal: () => AbortSignal;
   abortAndRotateLifecycle?: (reason?: string) => void;
   getOwnerContext?: () => CosmosStartAgentContextLike | undefined;
   getSessionEpoch?: () => number;
   subagentTracker?: CosmosSubagentTracker;
+  turnLock: AttachedTurnLock;
 }
 
 export type CosmosDefaultTransportFactory = (
@@ -1508,9 +1514,9 @@ export function syncAttachmentWithFallback(
   return res;
 }
 
-// Requires defaultTransportFactory from facades (tools.ts / ui.ts) so this leaf never imports client.ts at runtime.
+// Requires defaultTransportFactory from facades (tools.ts / ui.ts) so this module never imports client.ts at runtime.
 export function resolveRuntimeHelpers(
-  runtime: CosmosToolsRuntime,
+  runtime: Pick<CosmosToolsRuntime, "sessionId" | "loadSettings" | "transportFactory">,
   defaultTransportFactory: CosmosDefaultTransportFactory,
 ) {
   const sessionId = runtime.sessionId ?? randomUUID();

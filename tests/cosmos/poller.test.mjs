@@ -14,6 +14,7 @@ import {
   makeFakeTransport,
   makeMockPi,
   makeSettings,
+  makeToolsRuntime,
   makeTuiCtx,
 } from "./helpers.mjs";
 
@@ -282,10 +283,10 @@ test("cosmos/poller: secret in vm_status is scrubbed in poll result, tool result
   assert.equal(pollRes.vmStatus.includes(SECRET_VALUE), false);
 
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 0.005 }) }),
     transportFactory,
-  });
+  }));
   const toolRes = await mock.state.tools.get("cosmos_send_message").execute(
     "tc-vm-status-secret",
     { agentId: AGENT_ID, message: "hello", wait: true },
@@ -413,10 +414,10 @@ test("cosmos/tools/core: cosmos_send_message propagates newMessagesTruncated, un
       },
     });
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 0.005 }) }),
       transportFactory,
-    });
+    }));
     const res = await mock.state.tools.get("cosmos_send_message").execute(
       "tc-trunc-false",
       { agentId: AGENT_ID, message: "hello", wait: true },
@@ -448,10 +449,10 @@ test("cosmos/tools/core: cosmos_send_message propagates newMessagesTruncated, un
       },
     });
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 0.005 }) }),
       transportFactory,
-    });
+    }));
     const res = await mock.state.tools.get("cosmos_send_message").execute(
       "tc-trunc-true",
       { agentId: AGENT_ID, message: "hello", wait: true },
@@ -485,10 +486,10 @@ test("cosmos/tools/core: cosmos_send_message propagates newMessagesTruncated, un
       },
     });
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 0.005 }) }),
       transportFactory,
-    });
+    }));
     const res = await mock.state.tools.get("cosmos_send_message").execute(
       "tc-has-newer",
       { agentId: AGENT_ID, message: "hello", wait: true },
@@ -518,10 +519,10 @@ test("cosmos/tools/core: cosmos_send_message propagates newMessagesTruncated, un
       }),
     });
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings({ pollIntervalSeconds: 0.005 }) }),
       transportFactory,
-    });
+    }));
     const res = await mock.state.tools.get("cosmos_send_message").execute(
       "tc-unk",
       { agentId: AGENT_ID, message: "hello", wait: true },

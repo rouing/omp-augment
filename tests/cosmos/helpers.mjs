@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { COSMOS_TOOL_TIERS } from "../../cosmos/guards.ts";
+import { AttachedTurnLock } from "../../cosmos/turn-lock.ts";
 import {
   COSMOS_SETTINGS_SCHEMA,
   DEFAULT_COSMOS_SETTINGS,
@@ -313,5 +314,18 @@ export function makeSubagentCtx(overrides = {}) {
       setStatus: () => {},
       ...uiOverrides,
     },
+  };
+}
+
+export function makeToolsRuntime(overrides = {}) {
+  const controller = new AbortController();
+  const getAttachment = overrides.getAttachment ?? (() => null);
+  const turnLock = overrides.turnLock ?? new AttachedTurnLock({
+    getAttachedAgentId: () => getAttachment()?.agentId ?? null,
+  });
+  return {
+    getLifecycleSignal: () => controller.signal,
+    turnLock,
+    ...overrides,
   };
 }

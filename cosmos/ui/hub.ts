@@ -1,4 +1,4 @@
-// UI domain module: hub menu, command parser, argument completions, message renderers, and command handler.
+// UI domain module: declarative command table, hub menu, completions, message renderers, and command handler.
 
 import { resolveAugmentCredentials } from "../../shared/auth.ts";
 import {
@@ -10,26 +10,20 @@ import { getAgent } from "../client/agents.ts";
 import { cleanOneLine } from "../format.ts";
 import {
   assertMainSession,
-  checkCosmosToolCall,
   isInteractiveTuiMainSession,
-  requestOneShotApproval,
-  type CosmosExtensionContextLike,
 } from "../guards.ts";
-import { pollAgentUntilSettled } from "../poller.ts";
 import { loadCosmosSettings, type CosmosSettings } from "../settings.ts";
 import {
   resolveRuntimeHelpers,
-  trySaveAttachment,
   validateRequiredId,
   type CosmosDefaultTransportFactory,
 } from "../tools-shared.ts";
 import {
   isRecord,
-  type CosmosApprovalPrompt,
   type CosmosAttachmentEntry,
-  type CosmosPollResult,
 } from "../types.ts";
 import {
+  NO_FILTER_VALUE,
   formatCosmosStatusLines,
   pickFromList,
   resolveUiSpaceId,
@@ -39,9 +33,15 @@ import {
   type CosmosLinkInspectorDeps,
   type CosmosListItem,
   type CosmosMessageThemeLike,
+  type CosmosUiFlowDeps,
   type CosmosUiRuntime,
 } from "../ui-core.ts";
-import { checkCosmosShortcutConflict, type CosmosLinkInspectors } from "../ux.ts";
+import {
+  checkCosmosShortcutConflict,
+  graphemeDisplayWidth,
+  measureDisplayWidth,
+  type CosmosLinkInspectors,
+} from "../ux.ts";
 import {
   browseEvents,
   browseIntegrations,
@@ -62,7 +62,6 @@ import {
   inspectCosmosEnvironment,
   inspectCosmosNetwork,
   runCreateNetworkInstallTokenFlow,
-  type CosmosUiFlowDeps,
 } from "./env-net.ts";
 import {
   createExpertsResidentsFlows,
@@ -71,12 +70,19 @@ import {
   loadAllExperts,
 } from "./experts-residents.ts";
 import {
+  browseGroups,
+  browseProjects,
+  browseSpaces,
+  inspectCosmosGroup,
+  inspectCosmosProject,
+} from "./org.ts";
+import {
   ATTACHED_HINT,
   createAttachedMessageDispatcher,
+  createBackgroundPollStarter,
+  createPollRunner,
   createSessionFlows,
-  getAttachedTurnLock,
   inspectCosmosSession,
-  postCosmosPollOutcome,
   promptMessage,
   runArchiveSession,
   runDeleteSession,
@@ -85,59 +91,11 @@ import {
   runRenameSession,
   runStandaloneLaunch,
   runUploadFile,
-  setFooter,
-  setPollingFooter,
+  type AttachedMessageDispatcher,
 } from "./sessions.ts";
-import {
-  browseGroups,
-  browseProjects,
-  browseSpaces,
-  inspectCosmosGroup,
-  inspectCosmosProject,
-} from "./org.ts";
 import { createVfsKbFlows, inspectCosmosVfsFile } from "./vfs-kb.ts";
 
-export const COSMOS_COMMAND_USAGE =
-  "Usage: /cosmos [spaces | projects | groups | experts [query] | sessions [filter] | residents | skills [query] | triggers | events [source] | workflows | webhooks [set-secret <webhookId> [--from-file <path>]] | integrations | envs | tunnels [agentId] | networks [install-token <tunnelId>] | vfs [scope] | kb [action] | launch | attach <agentId> | subagent <agentId> | send <message> | model [modelId] | rename <newName> | tags [agentId] | mcp-request [agentId] [mcpConfigId] | refresh-git [agentId] | archive [agentId] | unarchive <agentId> | delete <agentId> | pin [agentId] | unpin [agentId] | upload <filePath> | detach | status]";
-
-const NON_ASCII_RE = /[^\x00-\x7F]/;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const COMMAND_COMPLETIONS = [
-  { value: "spaces", label: "spaces", description: "Browse, create, rename, delete, or select active Cosmos Space filter" },
-  { value: "projects", label: "projects", description: "Browse, create, manage agents, or delete Cosmos Projects" },
-  { value: "groups", label: "groups", description: "Browse, create, edit, delete, or manage Cosmos Group members" },
-  { value: "experts", label: "experts", description: "Browse or launch Cosmos Experts" },
-  { value: "sessions", label: "sessions", description: "Browse, view, attach, or message cloud sessions" },
-  { value: "residents", label: "residents", description: "Browse Cosmos Residents and sessions" },
-  { value: "skills", label: "skills", description: "Browse, create, import, or update Cloud Skills" },
-  { value: "triggers", label: "triggers", description: "Browse, create, edit, or delete Cloud Triggers" },
-  { value: "events", label: "events", description: "Inspect recent Cloud Events" },
-  { value: "workflows", label: "workflows", description: "Browse, create, edit, or delete Cloud Workflows" },
-  { value: "webhooks", label: "webhooks", description: "Browse webhooks or set a webhook secret" },
-  { value: "integrations", label: "integrations", description: "Browse integrations, list Slack channels, or invoke actions" },
-  { value: "envs", label: "envs", description: "Browse cloud environments, base images, daemon pools, and operations" },
-  { value: "tunnels", label: "tunnels", description: "Browse, open, or close cloud tunnels for a session" },
-  { value: "networks", label: "networks", description: "Browse private networks, CAs, routes, and install tokens" },
-  { value: "vfs", label: "vfs", description: "Browse, read, version, upload, comment, or delete VFS files" },
-  { value: "kb", label: "kb", description: "Inspect KB manifest, preview snapshot, or sync locally" },
-  { value: "launch", label: "launch", description: "Launch a standalone Cosmos session on default environment" },
-  { value: "attach", label: "attach", description: "Attach this OMP branch to a cloud session ID" },
-  { value: "subagent", label: "subagent", description: "Open a Cosmos session as a native OMP agent:// subagent" },
-  { value: "send", label: "send", description: "Send a message to the attached Cosmos session" },
-  { value: "model", label: "model", description: "Change the model for the attached Cosmos session" },
-  { value: "rename", label: "rename", description: "Rename the attached Cosmos session" },
-  { value: "tags", label: "tags", description: "Set or delete tags on a Cosmos session (defaults to attached)" },
-  { value: "mcp-request", label: "mcp-request", description: "Request an MCP server for a Cosmos session" },
-  { value: "refresh-git", label: "refresh-git", description: "Refresh github.com credentials for a session or daemon VM" },
-  { value: "archive", label: "archive", description: "Archive a Cosmos session (defaults to attached)" },
-  { value: "unarchive", label: "unarchive", description: "Unarchive a Cosmos session by ID" },
-  { value: "delete", label: "delete", description: "Permanently delete a Cosmos session (one-shot approval)" },
-  { value: "pin", label: "pin", description: "Pin a Cosmos session (defaults to attached)" },
-  { value: "unpin", label: "unpin", description: "Unpin a Cosmos session (defaults to attached)" },
-  { value: "upload", label: "upload", description: "Upload a local file (and send link if attached)" },
-  { value: "detach", label: "detach", description: "Detach and cancel active Cosmos polling" },
-  { value: "status", label: "status", description: "Show attachment, Space filter, auth readiness, and settings" },
-] as const;
 
 export type ParsedCosmosCommand =
   | { kind: "hub" }
@@ -179,6 +137,18 @@ export type ParsedCosmosCommand =
   | { kind: "status" }
   | { kind: "invalid"; reason: string; usage: string };
 
+type InvalidCommand = Extract<ParsedCosmosCommand, { kind: "invalid" }>;
+
+function invalid(reason: string): InvalidCommand {
+  return { kind: "invalid", reason, usage: COSMOS_COMMAND_USAGE };
+}
+
+function splitFirstToken(text: string): [string, string] {
+  const trimmed = text.trim();
+  const idx = trimmed.search(/\s/);
+  if (idx === -1) return [trimmed, ""];
+  return [trimmed.slice(0, idx), trimmed.slice(idx).trim()];
+}
 
 function stripMatchingQuotes(value: string): string {
   if (value.length >= 2) {
@@ -191,302 +161,735 @@ function stripMatchingQuotes(value: string): string {
   return value;
 }
 
+function parseNoArgs<K extends ParsedCosmosCommand["kind"]>(
+  name: string,
+  kind: K,
+): (rest: string) => ParsedCosmosCommand {
+  return (rest) =>
+    rest.length > 0
+      ? invalid(`${name} does not accept extra arguments.`)
+      : ({ kind } as ParsedCosmosCommand);
+}
+
+function parseOptionalSingleToken(
+  name: string,
+  argName: string,
+  build: (value?: string) => ParsedCosmosCommand,
+): (rest: string) => ParsedCosmosCommand {
+  return (rest) => {
+    if (/\s/.test(rest)) return invalid(`${name} accepts at most one <${argName}>.`);
+    return build(rest.length > 0 ? rest : undefined);
+  };
+}
+
+function parseRequiredSingleToken(
+  name: string,
+  argName: string,
+  build: (value: string) => ParsedCosmosCommand,
+): (rest: string) => ParsedCosmosCommand {
+  return (rest) => {
+    if (rest.length === 0 || /\s/.test(rest)) return invalid(`${name} requires exactly one <${argName}>.`);
+    return build(rest);
+  };
+}
+
+function parseWebhookFromFile(afterId: string): { ok: true; fromFile: string } | { ok: false; reason: string } {
+  const [flag, rawRest] = splitFirstToken(afterId);
+  if (flag !== "--from-file") {
+    return {
+      ok: false,
+      reason: "Invalid arguments for webhooks set-secret. Expected: webhooks set-secret <webhookId> [--from-file <path>].",
+    };
+  }
+  const quote = rawRest[0];
+  if (quote === "\"" || quote === "'") {
+    const closeIdx = rawRest.indexOf(quote, 1);
+    if (closeIdx === -1) return { ok: false, reason: "webhooks set-secret --from-file has an unclosed quote." };
+    if (rawRest.slice(closeIdx + 1).trim().length > 0) {
+      return { ok: false, reason: "webhooks set-secret accepts only --from-file <path>." };
+    }
+    const quotedPath = rawRest.slice(1, closeIdx).trim();
+    return quotedPath.length > 0
+      ? { ok: true, fromFile: quotedPath }
+      : { ok: false, reason: "webhooks set-secret --from-file requires a <path>." };
+  }
+  if (rawRest.split(/\s+/).some((tok) => tok.length > 1 && tok.startsWith("-"))) {
+    return { ok: false, reason: "webhooks set-secret --from-file requires a <path> (and accepts no extra flags)." };
+  }
+  return rawRest.length > 0
+    ? { ok: true, fromFile: rawRest }
+    : { ok: false, reason: "webhooks set-secret --from-file requires a <path>." };
+}
+
+function parseWebhooksArgs(rest: string): ParsedCosmosCommand {
+  if (rest.length === 0) return { kind: "webhooks" };
+  const [action, actionRest] = splitFirstToken(rest);
+  if (action.toLowerCase() !== "set-secret") {
+    return invalid("Unknown webhooks subcommand. Expected: webhooks set-secret <webhookId> [--from-file <path>].");
+  }
+  const [webhookId, afterId] = splitFirstToken(actionRest);
+  if (webhookId.length === 0 || webhookId.startsWith("-")) {
+    return invalid("webhooks set-secret requires a <webhookId>.");
+  }
+  if (afterId.length === 0) return { kind: "webhook_set_secret", webhookId };
+  const parsedFile = parseWebhookFromFile(afterId);
+  return parsedFile.ok
+    ? { kind: "webhook_set_secret", webhookId, fromFile: parsedFile.fromFile }
+    : invalid(parsedFile.reason);
+}
+
+function parseNetworksArgs(rest: string): ParsedCosmosCommand {
+  if (rest.length === 0) return { kind: "networks" };
+  const [action, actionRest] = splitFirstToken(rest);
+  if (action.toLowerCase() !== "install-token") {
+    return invalid("Unknown networks subcommand. Expected: networks install-token <tunnelId>.");
+  }
+  if (actionRest.length === 0 || /\s/.test(actionRest)) {
+    return invalid("networks install-token requires exactly one <tunnelId>.");
+  }
+  return { kind: "network_install_token", tunnelId: actionRest };
+}
+
+function parseMcpRequestArgs(rest: string): ParsedCosmosCommand {
+  const tokens = rest.length > 0 ? rest.split(/\s+/).filter((t) => t.length > 0) : [];
+  if (tokens.length > 2) return invalid("mcp-request accepts at most <agentId> and <mcpConfigId>.");
+  return {
+    kind: "mcp-request",
+    ...(tokens[0] ? { agentId: tokens[0] } : {}),
+    ...(tokens[1] ? { mcpConfigId: tokens[1] } : {}),
+  };
+}
+
+type ValidCosmosCommand = Exclude<ParsedCosmosCommand, { kind: "invalid" }>;
+type CommandOf<K extends ValidCosmosCommand["kind"]> = Extract<ValidCosmosCommand, { kind: K }>;
+type HubSection = "sessions" | "experts" | "automation" | "infra" | "attached" | "status";
+type AttachedCosmosEntry = CosmosAttachmentEntry & { readonly agentId: string };
+
+interface CosmosCommandAction<K extends ValidCosmosCommand["kind"] = ValidCosmosCommand["kind"]> {
+  readonly kind: K;
+  readonly requiresUi: boolean;
+  readonly directNoSignal?: boolean;
+  readonly run: (
+    parsed: CommandOf<K>,
+    env: CommandEnv,
+    ctx: CosmosCommandContextLike,
+    opSignal: AbortSignal,
+  ) => Promise<void> | void;
+}
+
+type AnyCosmosCommandAction = {
+  [K in ValidCosmosCommand["kind"]]: CosmosCommandAction<K>;
+}[ValidCosmosCommand["kind"]];
+
+type CosmosHubMeta<K extends ValidCosmosCommand["kind"]> =
+  | {
+      readonly section: Exclude<HubSection, "attached">;
+      readonly order: number;
+      readonly label: string;
+      readonly description?: string;
+      readonly requiresCanSend?: boolean;
+      readonly defaultParsed: CommandOf<K>;
+      readonly run?: undefined;
+    }
+  | {
+      readonly section: Exclude<HubSection, "attached">;
+      readonly order: number;
+      readonly label: string;
+      readonly description?: string;
+      readonly requiresCanSend?: boolean;
+      readonly defaultParsed?: undefined;
+      readonly run: (env: CommandEnv, ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void> | void;
+    }
+  | {
+      readonly section: "attached";
+      readonly order: number;
+      readonly label: string;
+      readonly description?: string | ((attached: AttachedCosmosEntry) => string);
+      readonly requiresCanSend?: boolean;
+      readonly buildParsed: (attached: AttachedCosmosEntry) => CommandOf<K>;
+      readonly run?: undefined;
+    }
+  | {
+      readonly section: "attached";
+      readonly order: number;
+      readonly label: string;
+      readonly description?: string | ((attached: AttachedCosmosEntry) => string);
+      readonly requiresCanSend?: boolean;
+      readonly buildParsed?: undefined;
+      readonly run: (
+        env: CommandEnv,
+        ctx: CosmosCommandContextLike,
+        opSignal: AbortSignal,
+        attached: AttachedCosmosEntry,
+      ) => Promise<void> | void;
+    };
+
+function defineAction<const K extends ValidCosmosCommand["kind"]>(
+  spec: CosmosCommandAction<K>,
+): CosmosCommandAction<K> {
+  return spec;
+}
+
+function defineCommand<
+  const K extends ValidCosmosCommand["kind"],
+  const Sub extends readonly AnyCosmosCommandAction[] = readonly [],
+>(spec: {
+  readonly name: string;
+  readonly usage: string;
+  readonly description: string;
+  readonly parse: (rest: string) => ParsedCosmosCommand;
+  readonly kind: K;
+  readonly requiresUi: boolean;
+  readonly directNoSignal?: boolean;
+  readonly run: CosmosCommandAction<K>["run"];
+  readonly subActions?: Sub;
+  readonly hub?: CosmosHubMeta<K> | readonly CosmosHubMeta<K>[];
+}) {
+  return spec;
+}
+
+async function runAttachedOrTargetAction(
+  parsed: CommandOf<"archive" | "pin" | "unpin">,
+  env: CommandEnv,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const targetId = parsed.agentId ?? env.runtime.getAttachment()?.agentId;
+  if (!targetId) {
+    ctx.ui?.notify?.(`No Cosmos session specified or attached. Usage: /cosmos ${parsed.kind} [agentId]`, "warning");
+    return;
+  }
+  if (parsed.kind === "archive") {
+    await runArchiveSession(env.flowDeps, ctx, targetId, true, opSignal);
+    return;
+  }
+  await runPinSession(env.flowDeps, ctx, targetId, parsed.kind === "pin", opSignal);
+}
+
+async function runSubagentCommand(
+  parsed: CommandOf<"subagent">,
+  env: CommandEnv,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<void> {
+  if (!isInteractiveTuiMainSession(ctx)) {
+    ctx.ui?.notify?.("Opening a Cosmos session as an OMP subagent requires an interactive TUI main session.", "warning");
+    return;
+  }
+  const validAgentId = validateRequiredId(parsed.agentId, "agentId");
+  const settings = env.loadSettings(ctx);
+  const transport = await env.getTransport(ctx, settings);
+  const agent = await getAgent(transport, validAgentId, opSignal);
+  if (!opSignal.aborted) {
+    await runOpenAsSubagent(agent, { deps: env.flowDeps, ctx, opSignal, transport, settings });
+  }
+}
+
+async function runSendCommand(
+  parsed: CommandOf<"send">,
+  env: CommandEnv,
+  ctx: CosmosCommandContextLike,
+): Promise<void> {
+  const attached = env.runtime.getAttachment();
+  if (!attached?.agentId) {
+    ctx.ui?.notify?.("No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.", "warning");
+    return;
+  }
+  if (!isInteractiveTuiMainSession(ctx)) {
+    ctx.ui?.notify?.("Sending messages via /cosmos send requires an interactive TUI main session.", "warning");
+    return;
+  }
+  await env.dispatchAttachedMessage(attached, parsed.message, ctx);
+}
+
+const COSMOS_COMMANDS = [
+  defineCommand({
+    name: "spaces",
+    usage: "spaces",
+    description: "Browse, create, rename, delete, or select active Cosmos Space filter",
+    parse: parseNoArgs("spaces", "spaces"),
+    kind: "spaces",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseSpaces(env.flowDeps, ctx, s),
+    hub: { section: "infra", order: 4, label: "Spaces", description: "[Infrastructure & Org] Browse, create, rename, delete, or select active Space filter", defaultParsed: { kind: "spaces" } },
+  }),
+  defineCommand({
+    name: "projects",
+    usage: "projects",
+    description: "Browse, create, manage agents, or delete Cosmos Projects",
+    parse: parseNoArgs("projects", "projects"),
+    kind: "projects",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseProjects(env.flowDeps, ctx, s),
+    hub: { section: "infra", order: 5, label: "Projects", description: "[Infrastructure & Org] Browse, create, manage agents, or delete Cosmos Projects", defaultParsed: { kind: "projects" } },
+  }),
+  defineCommand({
+    name: "groups",
+    usage: "groups",
+    description: "Browse, create, edit, delete, or manage Cosmos Group members",
+    parse: parseNoArgs("groups", "groups"),
+    kind: "groups",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseGroups(env.flowDeps, ctx, s),
+    hub: { section: "infra", order: 6, label: "Groups", description: "[Infrastructure & Org] Browse, create, edit, delete, or manage Cosmos Group members", defaultParsed: { kind: "groups" } },
+  }),
+  defineCommand({
+    name: "experts",
+    usage: "experts [query]",
+    description: "Browse or launch Cosmos Experts",
+    parse: (r) => r.length > 0 ? { kind: "experts", query: r } : { kind: "experts" },
+    kind: "experts",
+    requiresUi: true,
+    run: (p, env, ctx, s) => env.browseExperts(ctx, p.query, s),
+    hub: { section: "experts", order: 1, label: "Browse Experts", description: "[Experts & Residents] Inspect posture or launch a cloud Expert", defaultParsed: { kind: "experts" } },
+  }),
+  defineCommand({
+    name: "sessions",
+    usage: "sessions [filter]",
+    description: "Browse, view, attach, or message cloud sessions",
+    parse: (r) => r.length > 0 ? { kind: "sessions", filter: r } : { kind: "sessions" },
+    kind: "sessions",
+    requiresUi: true,
+    run: (p, env, ctx, s) => env.browseSessions(ctx, p.filter, s),
+    hub: [
+      { section: "sessions", order: 1, label: "Browse Cloud Sessions", description: "[Sessions & Files] View transcript, attach, or send message", defaultParsed: { kind: "sessions" } },
+      { section: "sessions", order: 3, label: "Filter Cloud Sessions", description: "[Sessions & Files] Include archived sessions or filter by Expert", run: (env, c, s) => env.promptSessionFilters(c, s) },
+      { section: "attached", order: 1, label: "Attached: View transcript", description: (a) => cleanOneLine(a.agentName || a.agentId, a.agentId, 50), run: (env, c, s, a) => env.viewTranscript(c, a.agentId, s) },
+      { section: "attached", order: 2, label: "Attached: Refresh", description: "Fetch latest status from Cosmos", run: (env, c, s, a) => env.refreshAttachedSession(c, a, s) },
+    ],
+  }),
+  defineCommand({
+    name: "residents",
+    usage: "residents",
+    description: "Browse Cosmos Residents and sessions",
+    parse: parseNoArgs("residents", "residents"),
+    kind: "residents",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => env.browseResidents(ctx, s),
+    hub: { section: "experts", order: 2, label: "Browse Residents", description: "[Experts & Residents] Inspect Residents and sessions", defaultParsed: { kind: "residents" } },
+  }),
+  defineCommand({
+    name: "skills",
+    usage: "skills [query]",
+    description: "Browse, create, import, or update Cloud Skills",
+    parse: (r) => r.length > 0 ? { kind: "skills", query: r } : { kind: "skills" },
+    kind: "skills",
+    requiresUi: true,
+    run: (p, env, ctx, s) => browseSkills(ctx, env.flowDeps, p.query, s),
+    hub: { section: "automation", order: 1, label: "Cloud Skills", description: "[Automation] Browse, create, import, or propose versions for skills", defaultParsed: { kind: "skills" } },
+  }),
+  defineCommand({
+    name: "triggers",
+    usage: "triggers",
+    description: "Browse, create, edit, or delete Cloud Triggers",
+    parse: parseNoArgs("triggers", "triggers"),
+    kind: "triggers",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseTriggers(ctx, env.flowDeps, s),
+    hub: { section: "automation", order: 2, label: "Cloud Triggers", description: "[Automation] Manage event sources (webhooks, schedules, integrations)", defaultParsed: { kind: "triggers" } },
+  }),
+  defineCommand({
+    name: "events",
+    usage: "events [source]",
+    description: "Inspect recent Cloud Events",
+    parse: (r) => r.length > 0 ? { kind: "events", source: r } : { kind: "events" },
+    kind: "events",
+    requiresUi: true,
+    run: (p, env, ctx, s) => browseEvents(ctx, env.flowDeps, p.source, s),
+    hub: { section: "automation", order: 3, label: "Cloud Events", description: "[Automation] Inspect recent redacted cloud events", defaultParsed: { kind: "events" } },
+  }),
+  defineCommand({
+    name: "workflows",
+    usage: "workflows",
+    description: "Browse, create, edit, or delete Cloud Workflows",
+    parse: parseNoArgs("workflows", "workflows"),
+    kind: "workflows",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseWorkflows(ctx, env.flowDeps, s),
+    hub: { section: "automation", order: 4, label: "Cloud Workflows", description: "[Automation] Browse, create, edit, or delete Cloud Workflows", defaultParsed: { kind: "workflows" } },
+  }),
+  defineCommand({
+    name: "webhooks",
+    usage: "webhooks [set-secret <webhookId> [--from-file <path>]]",
+    description: "Browse webhooks or set a webhook secret",
+    parse: parseWebhooksArgs,
+    kind: "webhooks",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseWebhooks(ctx, env.flowDeps, s),
+    subActions: [
+      defineAction({
+        kind: "webhook_set_secret",
+        requiresUi: false,
+        run: async (p, env, ctx, s) => {
+          await runSetWebhookSecretFlow(p.webhookId, ctx, env.flowDeps, { fromFile: p.fromFile, opSignal: s });
+        },
+      }),
+    ],
+    hub: { section: "automation", order: 5, label: "Cloud Webhooks", description: "[Automation] Browse webhooks, setup instructions, or set secrets", defaultParsed: { kind: "webhooks" } },
+  }),
+  defineCommand({
+    name: "integrations",
+    usage: "integrations",
+    description: "Browse integrations, list Slack channels, or invoke actions",
+    parse: parseNoArgs("integrations", "integrations"),
+    kind: "integrations",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseIntegrations(ctx, env.flowDeps, s),
+    hub: { section: "automation", order: 6, label: "Cloud Integrations", description: "[Automation] Browse integrations, list Slack channels, or invoke actions", defaultParsed: { kind: "integrations" } },
+  }),
+  defineCommand({
+    name: "envs",
+    usage: "envs",
+    description: "Browse cloud environments, base images, daemon pools, and operations",
+    parse: parseNoArgs("envs", "envs"),
+    kind: "envs",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseEnvironments(env.flowDeps, ctx, s),
+    hub: { section: "infra", order: 1, label: "Cloud Environments", description: "[Infrastructure & Org] Browse base images, daemon pools, and async operations", defaultParsed: { kind: "envs" } },
+  }),
+  defineCommand({
+    name: "tunnels",
+    usage: "tunnels [agentId]",
+    description: "Browse, open, or close cloud tunnels for a session",
+    parse: parseOptionalSingleToken("tunnels", "agentId", (agentId) => agentId ? { kind: "tunnels", agentId } : { kind: "tunnels" }),
+    kind: "tunnels",
+    requiresUi: true,
+    run: (p, env, ctx, s) => browseTunnels(env.flowDeps, ctx, s, p.agentId),
+    hub: { section: "infra", order: 2, label: "Cloud Tunnels", description: "[Infrastructure & Org] Browse, open, or close cloud tunnels", defaultParsed: { kind: "tunnels" } },
+  }),
+  defineCommand({
+    name: "networks",
+    usage: "networks [install-token <tunnelId>]",
+    description: "Browse private networks, CAs, routes, and install tokens",
+    parse: parseNetworksArgs,
+    kind: "networks",
+    requiresUi: true,
+    run: (_p, env, ctx, s) => browseNetworks(env.flowDeps, ctx, s),
+    subActions: [
+      defineAction({
+        kind: "network_install_token",
+        requiresUi: false,
+        run: async (p, env, ctx, s) => {
+          await runCreateNetworkInstallTokenFlow(p.tunnelId, ctx, env.flowDeps, s);
+        },
+      }),
+    ],
+    hub: { section: "infra", order: 3, label: "Private Networks", description: "[Infrastructure & Org] Browse networks, CAs, routes, and install tokens", defaultParsed: { kind: "networks" } },
+  }),
+  defineCommand({
+    name: "vfs",
+    usage: "vfs [scope]",
+    description: "Browse, read, version, upload, comment, or delete VFS files",
+    parse: (r) => r.length > 0 ? { kind: "vfs", args: r } : { kind: "vfs" },
+    kind: "vfs",
+    requiresUi: true,
+    run: (p, env, ctx, s) => env.browseVfs(ctx, s, p.args),
+    hub: { section: "sessions", order: 4, label: "Files / VFS", description: "[Sessions & Files] Browse, read, version, upload, comment, or delete VFS files", defaultParsed: { kind: "vfs" } },
+  }),
+  defineCommand({
+    name: "kb",
+    usage: "kb [action]",
+    description: "Inspect KB manifest, preview snapshot, or sync locally",
+    parse: (r) => r.length > 0 ? { kind: "kb", args: r } : { kind: "kb" },
+    kind: "kb",
+    requiresUi: true,
+    run: (p, env, ctx, s) => env.browseKb(ctx, s, p.args),
+    hub: { section: "sessions", order: 5, label: "Knowledge Base", description: "[Sessions & Files] Inspect KB manifest, preview snapshot, or sync locally", defaultParsed: { kind: "kb" } },
+  }),
+  defineCommand({
+    name: "launch",
+    usage: "launch",
+    description: "Launch a standalone Cosmos session on default environment",
+    parse: parseNoArgs("launch", "launch"),
+    kind: "launch",
+    requiresUi: false,
+    run: (_p, env, ctx, s) => runStandaloneLaunch(env.flowDeps, ctx, s),
+    hub: { section: "sessions", order: 2, requiresCanSend: true, label: "Launch standalone session", description: "[Sessions & Files] Start a cloud session on the default Cosmos environment", defaultParsed: { kind: "launch" } },
+  }),
+  defineCommand({
+    name: "attach",
+    usage: "attach <agentId>",
+    description: "Attach this OMP branch to a cloud session ID",
+    parse: parseRequiredSingleToken("attach", "agentId", (agentId) => ({ kind: "attach", agentId })),
+    kind: "attach",
+    requiresUi: false,
+    run: (p, env, ctx, s) => env.attachSession(ctx, p.agentId, s),
+  }),
+  defineCommand({
+    name: "subagent",
+    usage: "subagent <agentId>",
+    description: "Open a Cosmos session as a native OMP agent:// subagent",
+    parse: parseRequiredSingleToken("subagent", "agentId", (agentId) => ({ kind: "subagent", agentId })),
+    kind: "subagent",
+    requiresUi: false,
+    run: runSubagentCommand,
+  }),
+  defineCommand({
+    name: "send",
+    usage: "send <message>",
+    description: "Send a message to the attached Cosmos session",
+    parse: (r) => r.length > 0 ? { kind: "send", message: r } : invalid("send requires a <message>."),
+    kind: "send",
+    requiresUi: false,
+    directNoSignal: true,
+    run: (p, env, ctx) => runSendCommand(p, env, ctx),
+    hub: {
+      section: "attached",
+      order: 3,
+      label: "Attached: Send message",
+      requiresCanSend: true,
+      run: (env, c, s, a) => env.runSendFollowUp(c, a.agentId, s, a.agentName || a.agentId),
+    },
+  }),
+  defineCommand({
+    name: "model",
+    usage: "model [modelId]",
+    description: "Change the model for the attached Cosmos session",
+    parse: parseOptionalSingleToken("model", "modelId", (modelId) => modelId ? { kind: "model", modelId } : { kind: "model" }),
+    kind: "model",
+    requiresUi: false,
+    run: async (p, env, ctx, s) => {
+      const attached = env.runtime.getAttachment();
+      if (!attached?.agentId) {
+        ctx.ui?.notify?.("No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.", "warning");
+        return;
+      }
+      await env.runChangeModel(ctx, attached.agentId, p.modelId, s, attached.agentName || attached.agentId);
+    },
+    hub: {
+      section: "attached",
+      order: 4,
+      label: "Attached: Change model",
+      description: "Switch the model used by this Cosmos session",
+      requiresCanSend: true,
+      buildParsed: () => ({ kind: "model" }),
+    },
+  }),
+  defineCommand({
+    name: "rename",
+    usage: "rename <newName>",
+    description: "Rename the attached Cosmos session",
+    parse: (r) => r.length > 0 ? { kind: "rename", newName: r } : invalid("rename requires a <newName>."),
+    kind: "rename",
+    requiresUi: false,
+    run: async (p, env, ctx, s) => {
+      const attached = env.runtime.getAttachment();
+      if (!attached?.agentId) {
+        ctx.ui?.notify?.("No attached Cosmos session to rename. Attach one via /cosmos sessions or pass /cosmos attach <agentId> first.", "warning");
+        return;
+      }
+      await runRenameSession(env.flowDeps, ctx, attached.agentId, p.newName, s, attached.agentName);
+    },
+  }),
+  defineCommand({
+    name: "tags",
+    usage: "tags [agentId]",
+    description: "Set or delete tags on a Cosmos session (defaults to attached)",
+    parse: parseOptionalSingleToken("tags", "agentId", (agentId) => agentId ? { kind: "tags", agentId } : { kind: "tags" }),
+    kind: "tags",
+    requiresUi: false,
+    run: (p, env, ctx, s) => env.runSessionTagsCommand(p.agentId, ctx, s),
+    hub: {
+      section: "attached",
+      order: 5,
+      label: "Attached: Manage tags",
+      description: "Set or delete tags on the attached session",
+      requiresCanSend: true,
+      buildParsed: (a) => ({ kind: "tags", agentId: a.agentId }),
+    },
+  }),
+  defineCommand({
+    name: "mcp-request",
+    usage: "mcp-request [agentId] [mcpConfigId]",
+    description: "Request an MCP server for a Cosmos session",
+    parse: parseMcpRequestArgs,
+    kind: "mcp-request",
+    requiresUi: false,
+    run: (p, env, ctx, s) => env.runRequestMcpCommand({ agentId: p.agentId, mcpConfigId: p.mcpConfigId }, ctx, s),
+    hub: {
+      section: "attached",
+      order: 6,
+      label: "Attached: Request MCP server",
+      description: "Request an MCP server for the attached session",
+      requiresCanSend: true,
+      buildParsed: (a) => ({ kind: "mcp-request", agentId: a.agentId }),
+    },
+  }),
+  defineCommand({
+    name: "refresh-git",
+    usage: "refresh-git [agentId]",
+    description: "Refresh github.com credentials for a session or daemon VM",
+    parse: parseOptionalSingleToken("refresh-git", "agentId", (agentId) => agentId ? { kind: "refresh-git", agentId } : { kind: "refresh-git" }),
+    kind: "refresh-git",
+    requiresUi: false,
+    run: (p, env, ctx, s) => env.runRefreshGitCommand(p.agentId, ctx, s),
+    hub: {
+      section: "attached",
+      order: 7,
+      label: "Attached: Refresh git credentials",
+      description: "Refresh github.com credentials for a session or daemon VM",
+      requiresCanSend: true,
+      buildParsed: (a) => ({ kind: "refresh-git", agentId: a.agentId }),
+    },
+  }),
+  defineCommand({
+    name: "archive",
+    usage: "archive [agentId]",
+    description: "Archive a Cosmos session (defaults to attached)",
+    parse: parseOptionalSingleToken("archive", "agentId", (agentId) => agentId ? { kind: "archive", agentId } : { kind: "archive" }),
+    kind: "archive",
+    requiresUi: false,
+    run: runAttachedOrTargetAction,
+  }),
+  defineCommand({
+    name: "unarchive",
+    usage: "unarchive <agentId>",
+    description: "Unarchive a Cosmos session by ID",
+    parse: parseRequiredSingleToken("unarchive", "agentId", (agentId) => ({ kind: "unarchive", agentId })),
+    kind: "unarchive",
+    requiresUi: false,
+    run: (p, env, ctx, s) => runArchiveSession(env.flowDeps, ctx, p.agentId, false, s),
+  }),
+  defineCommand({
+    name: "delete",
+    usage: "delete <agentId>",
+    description: "Permanently delete a Cosmos session (one-shot approval)",
+    parse: parseRequiredSingleToken("delete", "agentId", (agentId) => ({ kind: "delete", agentId })),
+    kind: "delete",
+    requiresUi: false,
+    run: (p, env, ctx, s) => runDeleteSession(env.flowDeps, ctx, p.agentId, s),
+  }),
+  defineCommand({
+    name: "pin",
+    usage: "pin [agentId]",
+    description: "Pin a Cosmos session (defaults to attached)",
+    parse: parseOptionalSingleToken("pin", "agentId", (agentId) => agentId ? { kind: "pin", agentId } : { kind: "pin" }),
+    kind: "pin",
+    requiresUi: false,
+    run: runAttachedOrTargetAction,
+  }),
+  defineCommand({
+    name: "unpin",
+    usage: "unpin [agentId]",
+    description: "Unpin a Cosmos session (defaults to attached)",
+    parse: parseOptionalSingleToken("unpin", "agentId", (agentId) => agentId ? { kind: "unpin", agentId } : { kind: "unpin" }),
+    kind: "unpin",
+    requiresUi: false,
+    run: runAttachedOrTargetAction,
+  }),
+  defineCommand({
+    name: "upload",
+    usage: "upload <filePath>",
+    description: "Upload a local file (and send link if attached)",
+    parse: (r) => {
+      const filePath = stripMatchingQuotes(r);
+      return filePath.length > 0 ? { kind: "upload", filePath } : invalid("upload requires a <filePath>.");
+    },
+    kind: "upload",
+    requiresUi: false,
+    run: (p, env, ctx, s) => runUploadFile(p.filePath, ctx, env.flowDeps, s),
+  }),
+  defineCommand({
+    name: "detach",
+    usage: "detach",
+    description: "Detach and cancel active Cosmos polling",
+    parse: parseNoArgs("detach", "detach"),
+    kind: "detach",
+    requiresUi: false,
+    directNoSignal: true,
+    run: (_p, env, ctx) => env.detachSession(ctx),
+    hub: {
+      section: "attached",
+      order: 8,
+      label: "Attached: Detach",
+      buildParsed: () => ({ kind: "detach" }),
+    },
+  }),
+  defineCommand({
+    name: "status",
+    usage: "status",
+    description: "Show attachment, Space filter, auth readiness, and settings",
+    parse: parseNoArgs("status", "status"),
+    kind: "status",
+    requiresUi: false,
+    directNoSignal: true,
+    run: (_p, env, ctx) => env.showStatus(ctx),
+    hub: { section: "status", order: 1, label: "Status", description: "Show attachment, Space filter, auth readiness, and settings", defaultParsed: { kind: "status" } },
+  }),
+] as const;
+
+type AnyCommandSpec = (typeof COSMOS_COMMANDS)[number];
+type CoveredCommandKind =
+  | AnyCommandSpec["kind"]
+  | (NonNullable<AnyCommandSpec["subActions"]>[number] extends { readonly kind: infer K } ? K : never);
+type MissingCommandKinds = Exclude<ValidCosmosCommand["kind"], "hub" | CoveredCommandKind>;
+// Compile-time check: every non-hub/non-invalid command kind must be registered in COSMOS_COMMANDS.
+const _ALL_COMMAND_KINDS_COVERED: [MissingCommandKinds] extends [never] ? true : MissingCommandKinds = true;
+void _ALL_COMMAND_KINDS_COVERED;
+
+interface ErasedCommandAction {
+  readonly requiresUi: boolean;
+  readonly directNoSignal?: boolean;
+  readonly run: (
+    parsed: ValidCosmosCommand,
+    env: CommandEnv,
+    ctx: CosmosCommandContextLike,
+    opSignal: AbortSignal,
+  ) => Promise<void> | void;
+}
+
+const COMMAND_BY_NAME: ReadonlyMap<string, AnyCommandSpec> = new Map(
+  COSMOS_COMMANDS.map((spec) => [spec.name, spec]),
+);
+
+const ACTION_BY_KIND: ReadonlyMap<ValidCosmosCommand["kind"], ErasedCommandAction> = (() => {
+  const map = new Map<ValidCosmosCommand["kind"], ErasedCommandAction>();
+  map.set("hub", {
+    requiresUi: true,
+    run: (_p, env, ctx, s) => openHub(env, ctx, s),
+  });
+  for (const spec of COSMOS_COMMANDS) {
+    map.set(spec.kind, {
+      requiresUi: spec.requiresUi,
+      directNoSignal: spec.directNoSignal,
+      run: spec.run as ErasedCommandAction["run"],
+    });
+    if ("subActions" in spec && spec.subActions) {
+      for (const sub of spec.subActions) {
+        map.set(sub.kind, {
+          requiresUi: sub.requiresUi,
+          directNoSignal: sub.directNoSignal,
+          run: sub.run as ErasedCommandAction["run"],
+        });
+      }
+    }
+  }
+  return map;
+})();
+
+export const COSMOS_COMMAND_USAGE = `Usage: /cosmos [${COSMOS_COMMANDS.map((spec) => spec.usage).join(" | ")}]`;
+
 export function getCosmosCommandCompletions(argumentPrefix: string): CosmosAutocompleteItemLike[] | null {
   const trimmed = argumentPrefix.trimStart();
   if (trimmed.includes(" ")) return null;
   const lowered = trimmed.toLowerCase();
-  const matches = COMMAND_COMPLETIONS.filter((item) => item.value.startsWith(lowered));
-  return matches.length > 0 ? matches.map((item) => ({ ...item })) : null;
+  const matches = COSMOS_COMMANDS.filter((item) => item.name.startsWith(lowered));
+  return matches.length > 0
+    ? matches.map((item) => ({ value: item.name, label: item.name, description: item.description }))
+    : null;
 }
 
 export function parseCosmosCommandArgs(rawArgs: string): ParsedCosmosCommand {
   const trimmed = rawArgs.trim();
   if (trimmed.length === 0) return { kind: "hub" };
-  const firstSpace = trimmed.search(/\s/);
-  const subcommand = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).toLowerCase();
-  const rest = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
-
-  if (subcommand === "spaces") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "spaces does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "spaces" };
-  }
-  if (subcommand === "projects") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "projects does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "projects" };
-  }
-  if (subcommand === "groups") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "groups does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "groups" };
-  }
-  if (subcommand === "experts") {
-    return rest.length > 0 ? { kind: "experts", query: rest } : { kind: "experts" };
-  }
-  if (subcommand === "sessions") {
-    return rest.length > 0 ? { kind: "sessions", filter: rest } : { kind: "sessions" };
-  }
-  if (subcommand === "residents") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "residents does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "residents" };
-  }
-  if (subcommand === "skills") {
-    return rest.length > 0 ? { kind: "skills", query: rest } : { kind: "skills" };
-  }
-  if (subcommand === "triggers") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "triggers does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "triggers" };
-  }
-  if (subcommand === "events") {
-    return rest.length > 0 ? { kind: "events", source: rest } : { kind: "events" };
-  }
-  if (subcommand === "workflows") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "workflows does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "workflows" };
-  }
-  if (subcommand === "webhooks") {
-    if (rest.length === 0) return { kind: "webhooks" };
-    const actionMatch = /^(\S+)(?:\s+(.*))?$/.exec(rest);
-    const action = (actionMatch?.[1] ?? "").toLowerCase();
-    const actionRest = (actionMatch?.[2] ?? "").trim();
-    if (action !== "set-secret") {
-      return {
-        kind: "invalid",
-        reason: "Unknown webhooks subcommand. Expected: webhooks set-secret <webhookId> [--from-file <path>].",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    }
-    const idMatch = /^(\S+)(?:\s+(.*))?$/.exec(actionRest);
-    const webhookId = idMatch?.[1] ?? "";
-    if (webhookId.length === 0 || webhookId.startsWith("-")) {
-      return {
-        kind: "invalid",
-        reason: "webhooks set-secret requires a <webhookId>.",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    }
-    const afterId = (idMatch?.[2] ?? "").trim();
-    if (afterId.length === 0) {
-      return { kind: "webhook_set_secret", webhookId };
-    }
-    const flagMatch = /^--from-file(?:\s+(.*))?$/.exec(afterId);
-    if (!flagMatch) {
-      return {
-        kind: "invalid",
-        reason: "Invalid arguments for webhooks set-secret. Expected: webhooks set-secret <webhookId> [--from-file <path>].",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    }
-    const rawFromFile = (flagMatch[1] ?? "").trim();
-    let fromFile = "";
-    const quote = rawFromFile[0];
-    if (quote === "\"" || quote === "'") {
-      const closeIdx = rawFromFile.indexOf(quote, 1);
-      if (closeIdx === -1) {
-        return {
-          kind: "invalid",
-          reason: "webhooks set-secret --from-file has an unclosed quote.",
-          usage: COSMOS_COMMAND_USAGE,
-        };
-      }
-      if (rawFromFile.slice(closeIdx + 1).trim().length > 0) {
-        return {
-          kind: "invalid",
-          reason: "webhooks set-secret accepts only --from-file <path>.",
-          usage: COSMOS_COMMAND_USAGE,
-        };
-      }
-      fromFile = rawFromFile.slice(1, closeIdx).trim();
-    } else if (/(?:^|\s)-(?=\S)/.test(rawFromFile)) {
-      return {
-        kind: "invalid",
-        reason: "webhooks set-secret --from-file requires a <path> (and accepts no extra flags).",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    } else {
-      fromFile = rawFromFile;
-    }
-    if (fromFile.length === 0) {
-      return {
-        kind: "invalid",
-        reason: "webhooks set-secret --from-file requires a <path>.",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    }
-    return { kind: "webhook_set_secret", webhookId, fromFile };
-  }
-  if (subcommand === "integrations") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "integrations does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "integrations" };
-  }
-  if (subcommand === "envs") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "envs does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "envs" };
-  }
-  if (subcommand === "tunnels") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "tunnels accepts at most one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "tunnels", agentId: rest } : { kind: "tunnels" };
-  }
-  if (subcommand === "networks") {
-    if (rest.length === 0) return { kind: "networks" };
-    const actionMatch = /^(\S+)(?:\s+(.*))?$/.exec(rest);
-    const action = (actionMatch?.[1] ?? "").toLowerCase();
-    const actionRest = (actionMatch?.[2] ?? "").trim();
-    if (action !== "install-token") {
-      return {
-        kind: "invalid",
-        reason: "Unknown networks subcommand. Expected: networks install-token <tunnelId>.",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    }
-    if (actionRest.length === 0 || /\s/.test(actionRest)) {
-      return {
-        kind: "invalid",
-        reason: "networks install-token requires exactly one <tunnelId>.",
-        usage: COSMOS_COMMAND_USAGE,
-      };
-    }
-    return { kind: "network_install_token", tunnelId: actionRest };
-  }
-  if (subcommand === "vfs") {
-    return rest.length > 0 ? { kind: "vfs", args: rest } : { kind: "vfs" };
-  }
-  if (subcommand === "kb") {
-    return rest.length > 0 ? { kind: "kb", args: rest } : { kind: "kb" };
-  }
-  if (subcommand === "launch") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "launch does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "launch" };
-  }
-  if (subcommand === "attach") {
-    if (rest.length === 0 || /\s/.test(rest)) {
-      return { kind: "invalid", reason: "attach requires exactly one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "attach", agentId: rest };
-  }
-  if (subcommand === "subagent") {
-    if (rest.length === 0 || /\s/.test(rest)) {
-      return { kind: "invalid", reason: "subagent requires exactly one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "subagent", agentId: rest };
-  }
-  if (subcommand === "send") {
-    if (rest.length === 0) {
-      return { kind: "invalid", reason: "send requires a <message>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "send", message: rest };
-  }
-  if (subcommand === "model") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "model accepts at most one <modelId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "model", modelId: rest } : { kind: "model" };
-  }
-  if (subcommand === "rename") {
-    if (rest.length === 0) {
-      return { kind: "invalid", reason: "rename requires a <newName>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "rename", newName: rest };
-  }
-  if (subcommand === "tags") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "tags accepts at most one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "tags", agentId: rest } : { kind: "tags" };
-  }
-  if (subcommand === "mcp-request") {
-    const tokens = rest.length > 0 ? rest.split(/\s+/).filter((t) => t.length > 0) : [];
-    if (tokens.length > 2) {
-      return { kind: "invalid", reason: "mcp-request accepts at most <agentId> and <mcpConfigId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return {
-      kind: "mcp-request",
-      ...(tokens[0] ? { agentId: tokens[0] } : {}),
-      ...(tokens[1] ? { mcpConfigId: tokens[1] } : {}),
-    };
-  }
-  if (subcommand === "refresh-git") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "refresh-git accepts at most one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "refresh-git", agentId: rest } : { kind: "refresh-git" };
-  }
-  if (subcommand === "archive") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "archive accepts at most one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "archive", agentId: rest } : { kind: "archive" };
-  }
-  if (subcommand === "unarchive") {
-    if (rest.length === 0 || /\s/.test(rest)) {
-      return { kind: "invalid", reason: "unarchive requires exactly one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "unarchive", agentId: rest };
-  }
-  if (subcommand === "delete") {
-    if (rest.length === 0 || /\s/.test(rest)) {
-      return { kind: "invalid", reason: "delete requires exactly one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "delete", agentId: rest };
-  }
-  if (subcommand === "pin") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "pin accepts at most one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "pin", agentId: rest } : { kind: "pin" };
-  }
-  if (subcommand === "unpin") {
-    if (/\s/.test(rest)) {
-      return { kind: "invalid", reason: "unpin accepts at most one <agentId>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return rest.length > 0 ? { kind: "unpin", agentId: rest } : { kind: "unpin" };
-  }
-  if (subcommand === "upload") {
-    const filePath = stripMatchingQuotes(rest);
-    if (filePath.length === 0) {
-      return { kind: "invalid", reason: "upload requires a <filePath>.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "upload", filePath };
-  }
-  if (subcommand === "detach") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "detach does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "detach" };
-  }
-  if (subcommand === "status") {
-    if (rest.length > 0) {
-      return { kind: "invalid", reason: "status does not accept extra arguments.", usage: COSMOS_COMMAND_USAGE };
-    }
-    return { kind: "status" };
-  }
-  return {
-    kind: "invalid",
-    reason: `Unknown subcommand: ${cleanOneLine(subcommand, "unknown", 40)}.`,
-    usage: COSMOS_COMMAND_USAGE,
-  };
+  const [rawSub, rest] = splitFirstToken(trimmed);
+  const subcommand = rawSub.toLowerCase();
+  const spec = COMMAND_BY_NAME.get(subcommand);
+  if (!spec) return invalid(`Unknown subcommand: ${cleanOneLine(subcommand, "unknown", 40)}.`);
+  return spec.parse(rest);
 }
 
-
-// Splits on newlines, expands tabs, and wraps by grapheme width (non-ASCII counted as 2 cells).
+// Splits on newlines, expands tabs, and wraps by Unicode grapheme display width.
 function wrapTextLine(line: string, width: number): string[] {
   const maxWidth = Math.max(1, Math.floor(width));
   const expanded = line.replace(/\r\n|\r|\n/g, "\n").replace(/\t/g, "  ");
@@ -499,7 +902,7 @@ function wrapTextLine(line: string, width: number): string[] {
     let current = "";
     let currentWidth = 0;
     for (const { segment } of GRAPHEME_SEGMENTER.segment(rawPart)) {
-      const cellWidth = NON_ASCII_RE.test(segment) ? 2 : 1;
+      const cellWidth = graphemeDisplayWidth(segment);
       if (currentWidth > 0 && currentWidth + cellWidth > maxWidth) {
         out.push(current);
         current = segment;
@@ -512,14 +915,6 @@ function wrapTextLine(line: string, width: number): string[] {
     out.push(current);
   }
   return out;
-}
-
-function measureDisplayWidth(text: string): number {
-  let total = 0;
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
-    total += NON_ASCII_RE.test(segment) ? 2 : 1;
-  }
-  return total;
 }
 
 function styleFg(
@@ -590,12 +985,7 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
     render: (width: number) => {
       const details = isRecord(message.details) ? message.details : undefined;
       const status = typeof details?.status === "string" ? details.status : undefined;
-      return renderCosmosReplyRows(
-        typeof message.content === "string" ? message.content : "",
-        status,
-        width,
-        theme,
-      );
+      return renderCosmosReplyRows(typeof message.content === "string" ? message.content : "", status, width, theme);
     },
   }));
 
@@ -603,9 +993,7 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
     render: (width: number) => {
       const safeWidth = Math.max(1, Math.floor(width));
       const raw = typeof message.content === "string" ? message.content : "";
-      return wrapTextLine(sanitizeForDisplay(raw), safeWidth).map((line) =>
-        styleFg(theme, "muted", line),
-      );
+      return wrapTextLine(sanitizeForDisplay(raw), safeWidth).map((line) => styleFg(theme, "muted", line));
     },
     isTranscriptBlockCompact: () => true,
   }));
@@ -631,58 +1019,251 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
           items.push({ role: rawItem.role, text: rawItem.text });
         }
       }
-      if (items.length > 0 && header.length > 0) {
-        out.push("");
-      }
+      if (items.length > 0 && header.length > 0) out.push("");
       for (const item of items) {
-        if (item.role === "user") {
-          out.push(...renderCosmosUserRows(item.text, safeWidth, theme), "");
-          continue;
-        }
-        out.push(...renderCosmosReplyRows(item.text, undefined, safeWidth, theme));
+        out.push(
+          ...(item.role === "user"
+            ? [...renderCosmosUserRows(item.text, safeWidth, theme), ""]
+            : renderCosmosReplyRows(item.text, undefined, safeWidth, theme)),
+        );
       }
       return out;
     },
   }));
 }
 
-
-
-// Strictly read-only link inspectors for cosmos:session/<id>, expert/<id>, skill/<id>, trigger/<id>, workflow/<id>, webhook/<id>, project/<id>, group/<id>, network/<id>, env/<id>, and vfs/<scope>/<spaceId-or-->/<encoded-path>.
+// Strictly read-only link inspectors for cosmos:<kind>/<id> and cosmos:vfs/... links.
 export function createCosmosLinkInspectorsCore(
   runtime: CosmosUiRuntime,
   defaultTransportFactory: CosmosDefaultTransportFactory,
 ): CosmosLinkInspectors {
   const { loadSettings, getTransport } = resolveRuntimeHelpers(
-    {
-      sessionId: runtime.sessionId,
-      loadSettings: runtime.loadSettings,
-      transportFactory: runtime.transportFactory,
-    },
+    { sessionId: runtime.sessionId, loadSettings: runtime.loadSettings, transportFactory: runtime.transportFactory },
     defaultTransportFactory,
   );
   const deps: CosmosLinkInspectorDeps = { loadSettings, getTransport };
   return {
     inspectSession: (id, ctx) => inspectCosmosSession(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectExpert: (id, ctx) => inspectCosmosExpert(deps, ctx, id, runtime.getLifecycleSignal()),
-    inspectSkill: (skillId, ctx) => inspectCosmosSkill(skillId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectEventSource: (eventSourceId, ctx) =>
-      inspectCosmosEventSource(eventSourceId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectWorkflow: (workflowId, ctx) =>
-      inspectCosmosWorkflow(workflowId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectWebhook: (webhookId, ctx) =>
-      inspectCosmosWebhook(webhookId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectProject: (projectId, ctx) =>
-      inspectCosmosProject(projectId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectGroup: (groupId, ctx) =>
-      inspectCosmosGroup(groupId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectNetwork: (networkId, ctx) =>
-      inspectCosmosNetwork(networkId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectEnvironment: (envId, ctx) =>
-      inspectCosmosEnvironment(envId, ctx, deps, runtime.getLifecycleSignal()),
-    inspectVfsFile: (target, ctx) =>
-      inspectCosmosVfsFile(target, ctx, deps, runtime.getLifecycleSignal()),
+    inspectSkill: (id, ctx) => inspectCosmosSkill(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectEventSource: (id, ctx) => inspectCosmosEventSource(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectWorkflow: (id, ctx) => inspectCosmosWorkflow(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectWebhook: (id, ctx) => inspectCosmosWebhook(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectProject: (id, ctx) => inspectCosmosProject(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectGroup: (id, ctx) => inspectCosmosGroup(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectNetwork: (id, ctx) => inspectCosmosNetwork(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectEnvironment: (id, ctx) => inspectCosmosEnvironment(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectVfsFile: (target, ctx) => inspectCosmosVfsFile(deps, ctx, target, runtime.getLifecycleSignal()),
   };
+}
+
+async function showCosmosStatus(
+  pi: CosmosCommandApiLike,
+  runtime: CosmosUiRuntime,
+  ctx: CosmosCommandContextLike,
+): Promise<void> {
+  const { settings, sources } = runtime.loadSettings
+    ? runtime.loadSettings(ctx)
+    : loadCosmosSettings({ cwd: ctx?.cwd });
+  let authenticated: boolean;
+  try {
+    authenticated = runtime.checkAuth
+      ? await runtime.checkAuth(ctx)
+      : (await resolveAugmentCredentials(ctx.modelRegistry), true);
+  } catch {
+    authenticated = false;
+  }
+  let activeSpaceId: string | undefined;
+  try {
+    const override = runtime.getSelectedSpaceId?.();
+    const resolved = resolveUiSpaceId(settings, runtime);
+    if (resolved) activeSpaceId = override !== undefined ? `${cleanOneLine(resolved)} (override)` : resolved;
+    else if (override !== undefined) activeSpaceId = "all spaces (override)";
+  } catch (err) {
+    activeSpaceId = `invalid (${sanitizeCosmosErrorMessage(err)})`;
+  }
+  const shortcutCheck = checkCosmosShortcutConflict(
+    pi,
+    runtime.registeredShortcut !== undefined ? { ...settings, hubShortcut: runtime.registeredShortcut } : settings,
+  );
+  const shortcutStatus = shortcutCheck.shortcut.length === 0
+    ? "(disabled)"
+    : shortcutCheck.conflict
+      ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (conflict: ${cleanOneLine(shortcutCheck.warning ?? shortcutCheck.conflict.kind, "conflict", 240)})`
+      : shortcutCheck.warning
+        ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (invalid: ${cleanOneLine(shortcutCheck.warning, "invalid chord", 240)})`
+        : `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (OK)`;
+  const activeSubagents = runtime.subagentTracker
+    ? runtime.subagentTracker.list().map((entry) => `agent://${cleanOneLine(entry.info.id)}`)
+    : [];
+  const lines = formatCosmosStatusLines({
+    attachment: runtime.getAttachment(),
+    activeSpaceId,
+    authenticated,
+    settings,
+    sources,
+    shortcutStatus,
+    activeSubagents,
+  });
+  ctx.ui?.notify?.(lines.join("\n"), "info");
+}
+
+interface HubEntry {
+  readonly label: string;
+  readonly description?: string;
+  readonly run: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void> | void;
+}
+
+interface CommandEnv {
+  readonly runtime: CosmosUiRuntime;
+  readonly loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
+  readonly getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  readonly dispatchAttachedMessage: AttachedMessageDispatcher;
+  readonly flowDeps: CosmosUiFlowDeps;
+  readonly attachSession: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
+  readonly viewTranscript: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
+  readonly refreshAttachedSession: (ctx: CosmosCommandContextLike, attached: CosmosAttachmentEntry, opSignal: AbortSignal) => Promise<void>;
+  readonly detachSession: (ctx: CosmosCommandContextLike) => void;
+  readonly runSendFollowUp: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal, initialLabel?: string) => Promise<void>;
+  readonly runChangeModel: (ctx: CosmosCommandContextLike, agentId: string, modelId: string | undefined, opSignal: AbortSignal, label?: string) => Promise<void>;
+  readonly runSessionTagsCommand: (args: string | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) => Promise<void>;
+  readonly runRequestMcpCommand: (args: { readonly agentId?: string; readonly mcpConfigId?: string } | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) => Promise<void>;
+  readonly runRefreshGitCommand: (args: string | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) => Promise<void>;
+  readonly browseSessions: (ctx: CosmosCommandContextLike, filter: string | undefined, opSignal: AbortSignal) => Promise<void>;
+  readonly promptSessionFilters: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void>;
+  readonly browseExperts: (ctx: CosmosCommandContextLike, query: string | undefined, opSignal: AbortSignal) => Promise<void>;
+  readonly browseResidents: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void>;
+  readonly browseVfs: (ctx: CosmosCommandContextLike, opSignal: AbortSignal, args?: string) => Promise<void>;
+  readonly browseKb: (ctx: CosmosCommandContextLike, opSignal: AbortSignal, args?: string) => Promise<void>;
+  readonly showStatus: (ctx: CosmosCommandContextLike) => Promise<void>;
+}
+
+const HUB_SECTION_ORDER: readonly HubSection[] = [
+  "sessions",
+  "experts",
+  "automation",
+  "infra",
+  "attached",
+  "status",
+];
+
+type AnyHubMeta = {
+  [K in ValidCosmosCommand["kind"]]: CosmosHubMeta<K>;
+}[ValidCosmosCommand["kind"]];
+
+function materializeHubEntry(
+  hub: AnyHubMeta,
+  commandRun: ErasedCommandAction["run"],
+  env: CommandEnv,
+  attached: AttachedCosmosEntry | null,
+): HubEntry | undefined {
+  if (hub.section === "attached") {
+    if (!attached) return undefined;
+    const description = typeof hub.description === "function" ? hub.description(attached) : hub.description;
+    return {
+      label: hub.label,
+      ...(description ? { description } : {}),
+      run: hub.run
+        ? (c, s) => hub.run(env, c, s, attached)
+        : (c, s) => commandRun(hub.buildParsed(attached), env, c, s),
+    };
+  }
+  return {
+    label: hub.label,
+    ...(hub.description ? { description: hub.description } : {}),
+    run: hub.run
+      ? (c, s) => hub.run(env, c, s)
+      : (c, s) => commandRun(hub.defaultParsed, env, c, s),
+  };
+}
+
+function collectHubSection(
+  section: HubSection,
+  env: CommandEnv,
+  canSend: boolean,
+  attached: AttachedCosmosEntry | null,
+): HubEntry[] {
+  if (section === "attached" && !attached) return [];
+  const items: Array<{ readonly order: number; readonly entry: HubEntry }> = [];
+  for (const spec of COSMOS_COMMANDS) {
+    if (!("hub" in spec) || !spec.hub) continue;
+    const hubSpecs: readonly AnyHubMeta[] = Array.isArray(spec.hub)
+      ? spec.hub
+      : [spec.hub as AnyHubMeta];
+    const commandRun = spec.run as ErasedCommandAction["run"];
+    for (const hub of hubSpecs) {
+      if (hub.section !== section) continue;
+      if (hub.requiresCanSend && !canSend) continue;
+      const entry = materializeHubEntry(hub, commandRun, env, attached);
+      if (entry) items.push({ order: hub.order, entry });
+    }
+  }
+  return items.sort((a, b) => a.order - b.order).map((item) => item.entry);
+}
+
+function buildHubEntries(env: CommandEnv, ctx: CosmosCommandContextLike): HubEntry[] {
+  const rawAttached = env.runtime.getAttachment();
+  const attached: AttachedCosmosEntry | null = rawAttached?.agentId
+    ? { ...rawAttached, action: "sync", agentId: rawAttached.agentId, updatedAt: rawAttached.updatedAt ?? "" }
+    : null;
+  const canSend = isInteractiveTuiMainSession(ctx);
+  return HUB_SECTION_ORDER.flatMap((section) => collectHubSection(section, env, canSend, attached));
+}
+
+async function openHub(env: CommandEnv, ctx: CosmosCommandContextLike, opSignal: AbortSignal): Promise<void> {
+  const entries = buildHubEntries(env, ctx);
+  const items: Array<CosmosListItem<HubEntry>> = entries.map((entry) => ({
+    label: entry.label,
+    ...(entry.description ? { description: entry.description } : {}),
+    value: entry,
+  }));
+  const picked = await pickFromList(ctx, "Augment Cosmos", items, {
+    noun: "actions",
+    signal: opSignal,
+    filterThreshold: NO_FILTER_VALUE,
+  });
+  if (!picked || opSignal.aborted) return;
+  await picked.run(ctx, opSignal);
+}
+
+async function executeCosmosCommand(
+  rawArgs: string,
+  env: CommandEnv,
+  ctx: CosmosCommandContextLike,
+): Promise<void> {
+  const parsed = parseCosmosCommandArgs(rawArgs);
+  if (parsed.kind === "invalid") {
+    ctx.ui?.notify?.(`${parsed.reason}\n${parsed.usage}`, "warning");
+    return;
+  }
+  const mainGate = assertMainSession(ctx, "/cosmos");
+  if (!mainGate.ok) {
+    ctx.ui?.notify?.(mainGate.reason, "warning");
+    return;
+  }
+  const action = ACTION_BY_KIND.get(parsed.kind);
+  if (!action) {
+    ctx.ui?.notify?.(`Unknown subcommand: ${cleanOneLine(parsed.kind, "unknown", 40)}.\n${COSMOS_COMMAND_USAGE}`, "warning");
+    return;
+  }
+  const opSignal = env.runtime.getLifecycleSignal();
+  if (action.directNoSignal) {
+    await action.run(parsed, env, ctx, opSignal);
+    return;
+  }
+  if (action.requiresUi && !ctx.hasUI) {
+    ctx.ui?.notify?.(`Interactive /cosmos ${parsed.kind} requires a UI. Use /cosmos status, attach, or detach.`, "warning");
+    return;
+  }
+  try {
+    await action.run(parsed, env, ctx, opSignal);
+  } catch (err) {
+    if (opSignal.aborted) {
+      ctx.ui?.notify?.("Cosmos operation cancelled.", "info");
+      return;
+    }
+    ctx.ui?.notify?.(`Cosmos error: ${sanitizeCosmosErrorMessage(err)}`, "error");
+  }
 }
 
 export function createCosmosCommandHandlerCore(
@@ -691,670 +1272,57 @@ export function createCosmosCommandHandlerCore(
   defaultTransportFactory: CosmosDefaultTransportFactory,
 ): (rawArgs: string, ctx: CosmosCommandContextLike) => Promise<void> {
   const { loadSettings, getTransport } = resolveRuntimeHelpers(
-    {
-      sessionId: runtime.sessionId,
-      loadSettings: runtime.loadSettings,
-      transportFactory: runtime.transportFactory,
-    },
+    { sessionId: runtime.sessionId, loadSettings: runtime.loadSettings, transportFactory: runtime.transportFactory },
     defaultTransportFactory,
   );
   const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultTransportFactory);
-
-  const approveMutation = async (
-    ctx: CosmosCommandContextLike,
-    toolName: string,
-    prompt: CosmosApprovalPrompt,
-    signal: AbortSignal,
-  ): Promise<CosmosSettings | undefined> => {
-    const currentSettings = loadSettings(ctx);
-    const initialBlock = checkCosmosToolCall(toolName, ctx, currentSettings);
-    if (initialBlock) {
-      ctx.ui?.notify?.(initialBlock.reason, "warning");
-      return undefined;
-    }
-    const approval = await requestOneShotApproval(ctx, prompt, signal);
-    if (!approval.approved) {
-      ctx.ui?.notify?.(approval.reason, "info");
-      return undefined;
-    }
-    const freshSettings = loadSettings(ctx);
-    const recheckBlock = checkCosmosToolCall(toolName, ctx, freshSettings);
-    if (recheckBlock) {
-      ctx.ui?.notify?.(recheckBlock.reason, "warning");
-      return undefined;
-    }
-    if (signal.aborted) return undefined;
-    return freshSettings;
-  };
-
-  const checkAuthReady = async (ctx: CosmosExtensionContextLike): Promise<boolean> => {
-    if (runtime.checkAuth) {
-      return runtime.checkAuth(ctx);
-    }
-    try {
-      await resolveAugmentCredentials(ctx.modelRegistry);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const runPoll = async (opts: {
-    ctx: CosmosCommandContextLike;
-    transport: CosmosTransport;
-    agentId: string;
-    pollLabel: string;
-    footerAdvisor?: string;
-    previousMessageIds: ReadonlySet<string>;
-    settings: CosmosSettings;
-    signal: AbortSignal;
-    syncAttachmentBase?: CosmosAttachmentEntry;
-    refreshMetadataOnSettle?: boolean;
-    model?: string;
-  }): Promise<void> => {
-    const startedAt = Date.now();
-    const footerLabel = opts.footerAdvisor || opts.pollLabel;
-    setPollingFooter(opts.ctx, opts.settings, footerLabel, "STARTING", 0, opts.model);
-
-    let pollResult: CosmosPollResult;
-    try {
-      pollResult = await pollAgentUntilSettled({
-        transport: opts.transport,
-        agentId: opts.agentId,
-        previousMessageIds: opts.previousMessageIds,
-        pollIntervalMs: opts.settings.pollIntervalSeconds * 1000,
-        timeoutMs: opts.settings.pollTimeoutSeconds * 1000,
-        signal: opts.signal,
-        messageLimit: opts.settings.defaultListLimit,
-        onProgress: (event) => {
-          if (opts.signal.aborted) return;
-          const elapsedSeconds = (Date.now() - startedAt) / 1000;
-          setPollingFooter(opts.ctx, opts.settings, footerLabel, event.status, elapsedSeconds, opts.model);
-        },
-      });
-    } finally {
-      if (!opts.signal.aborted) {
-        setFooter(opts.ctx, opts.settings, runtime.getAttachment());
-      }
-    }
-
-    if (opts.signal.aborted || pollResult.aborted) {
-      opts.ctx.ui?.notify?.(`Polling cancelled for Cosmos session ${cleanOneLine(opts.agentId)}.`, "info");
-      return;
-    }
-    if (opts.syncAttachmentBase) {
-      let refreshedName: string | undefined;
-      let refreshedModel: string | undefined;
-      if (!pollResult.unknownStateCutoff && (opts.refreshMetadataOnSettle || !opts.syncAttachmentBase.agentName || !opts.syncAttachmentBase.model)) {
-        try {
-          const latestAgent = await getAgent(opts.transport, opts.agentId, opts.signal);
-          if (!opts.signal.aborted) {
-            refreshedName = latestAgent.agentName || undefined;
-            refreshedModel = latestAgent.model || undefined;
-          }
-        } catch {
-          // Best-effort metadata sync; never drop the settled reply.
-        }
-      }
-      if (opts.signal.aborted) return;
-      const lastMessageId = pollResult.messages.at(-1)?.id;
-      const syncedEntry: CosmosAttachmentEntry = {
-        version: 1,
-        action: "sync",
-        agentId: opts.agentId,
-        ...(refreshedName ? { agentName: refreshedName } : {}),
-        ...(refreshedModel ? { model: refreshedModel } : {}),
-        lastStatus: pollResult.status,
-        ...(lastMessageId ? { lastMessageId } : {}),
-        updatedAt: new Date().toISOString(),
-      };
-      const syncRes = trySaveAttachment(pi, syncedEntry, runtime.onAttachment);
-      if (syncRes.error) {
-        opts.ctx.ui?.notify?.(`Warning: failed to persist session sync: ${syncRes.error}`, "warning");
-      }
-      setFooter(opts.ctx, opts.settings, runtime.getAttachment());
-    }
-    postCosmosPollOutcome(pi, opts.ctx, opts.agentId, opts.pollLabel, pollResult, opts.settings);
-  };
-
-  const turnLock = getAttachedTurnLock(runtime);
-
-  const acquireAttachedTurnLock = (signal: AbortSignal): boolean => {
-    if (signal.aborted) return false;
-    if (turnLock.inFlight && !turnLock.signal?.aborted) return false;
-    turnLock.inFlight = true;
-    turnLock.signal = signal;
-    return true;
-  };
-
-  const releaseAttachedTurnLock = (signal: AbortSignal): void => {
-    if (turnLock.signal === signal) {
-      turnLock.inFlight = false;
-      turnLock.signal = undefined;
-    }
-  };
-
-  const startBackgroundPoll: NonNullable<CosmosUiFlowDeps["startBackgroundPoll"]> = (opts) => {
-    if (opts.signal.aborted) return;
-    // Poll in the background with the shared attached-turn lock so the prompt stays responsive and /cosmos detach cancels it.
-    turnLock.inFlight = true;
-    turnLock.signal = opts.signal;
-    const onAbort = (): void => {
-      if (turnLock.signal === opts.signal) {
-        turnLock.inFlight = false;
-        turnLock.signal = undefined;
-      }
-    };
-    opts.signal.addEventListener("abort", onAbort, { once: true });
-    setPollingFooter(opts.ctx, opts.settings, opts.footerAdvisor || opts.pollLabel, "STARTING", 0, opts.model);
-
-    void (async () => {
-      try {
-        await runPoll({
-          ctx: opts.ctx,
-          transport: opts.transport,
-          agentId: opts.agentId,
-          pollLabel: opts.pollLabel,
-          footerAdvisor: opts.footerAdvisor,
-          previousMessageIds: opts.previousMessageIds ?? new Set<string>(),
-          settings: opts.settings,
-          signal: opts.signal,
-          syncAttachmentBase: opts.syncAttachmentBase,
-          refreshMetadataOnSettle: opts.refreshMetadataOnSettle,
-          model: opts.model,
-        });
-      } catch (err) {
-        if (opts.signal.aborted) {
-          opts.ctx.ui?.notify?.(`Polling cancelled for Cosmos session ${cleanOneLine(opts.agentId)}.`, "info");
-          return;
-        }
-        opts.ctx.ui?.notify?.(`Cosmos error: ${sanitizeCosmosErrorMessage(err)}`, "error");
-      } finally {
-        opts.signal.removeEventListener("abort", onAbort);
-        if (turnLock.signal === opts.signal) {
-          turnLock.inFlight = false;
-          turnLock.signal = undefined;
-        }
-      }
-    })();
-  };
-
-
-  const showStatus = async (ctx: CosmosCommandContextLike): Promise<void> => {
-    const { settings, sources } = runtime.loadSettings
-      ? runtime.loadSettings(ctx)
-      : loadCosmosSettings({ cwd: ctx?.cwd });
-    const authenticated = await checkAuthReady(ctx);
-    let activeSpaceId: string | undefined;
-    try {
-      const override = runtime.getSelectedSpaceId?.();
-      const resolved = resolveUiSpaceId(settings, runtime);
-      if (resolved) {
-        activeSpaceId = override !== undefined ? `${cleanOneLine(resolved)} (override)` : resolved;
-      }
-      if (!resolved && override !== undefined) {
-        activeSpaceId = "all spaces (override)";
-      }
-    } catch (err) {
-      activeSpaceId = `invalid (${sanitizeCosmosErrorMessage(err)})`;
-    }
-    const shortcutCheck = checkCosmosShortcutConflict(
-      pi,
-      runtime.registeredShortcut !== undefined
-        ? { ...settings, hubShortcut: runtime.registeredShortcut }
-        : settings,
-    );
-    const shortcutStatus = shortcutCheck.shortcut.length === 0
-      ? "(disabled)"
-      : shortcutCheck.conflict
-        ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (conflict: ${cleanOneLine(shortcutCheck.warning ?? shortcutCheck.conflict.kind, "conflict", 240)})`
-        : shortcutCheck.warning
-          ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (invalid: ${cleanOneLine(shortcutCheck.warning, "invalid chord", 240)})`
-          : `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (OK)`;
-    const activeSubagents = runtime.subagentTracker
-      ? runtime.subagentTracker.list().map((entry) => `agent://${cleanOneLine(entry.info.id)}`)
-      : [];
-    const lines = formatCosmosStatusLines({
-      attachment: runtime.getAttachment(),
-      activeSpaceId,
-      authenticated,
-      settings,
-      sources,
-      shortcutStatus,
-      activeSubagents,
-    });
-    ctx.ui?.notify?.(lines.join("\n"), "info");
-  };
-
-
-  const {
-    flowDeps,
-    runSendFollowUp,
-    attachSession,
-    runChangeModel,
-    refreshAttachedSession,
-    detachSession,
-    viewTranscript,
-    showSessionActions,
-    browseSessions,
-    promptSessionFilters,
-    runSessionTagsCommand,
-    runRequestMcpCommand,
-    runRefreshGitCommand,
-  } = createSessionFlows({
+  const runPoll = createPollRunner(pi, runtime);
+  const startBackgroundPoll = createBackgroundPollStarter(runPoll);
+  const sessionFlows = createSessionFlows({
     pi,
     runtime,
     loadSettings,
     getTransport,
-    approveMutation,
     runPoll,
     startBackgroundPoll,
-    acquireAttachedTurnLock,
-    releaseAttachedTurnLock,
     loadAllExperts,
     formatExpertListItem,
   });
-
-  const {
-    browseVfs,
-    browseKb,
-  } = createVfsKbFlows(flowDeps);
-
-  const {
-    browseExperts,
-    browseResidents,
-  } = createExpertsResidentsFlows({
+  const { browseVfs, browseKb } = createVfsKbFlows(sessionFlows.flowDeps);
+  const { browseExperts, browseResidents } = createExpertsResidentsFlows({
     pi,
     runtime,
     loadSettings,
     getTransport,
-    approveMutation,
     startBackgroundPoll,
-    flowDeps,
+    flowDeps: sessionFlows.flowDeps,
     attachedHint: ATTACHED_HINT,
     promptMessage,
-    attachSession,
-    showSessionActions,
+    attachSession: sessionFlows.attachSession,
+    showSessionActions: sessionFlows.showSessionActions,
   });
-
-  const openHub = async (ctx: CosmosCommandContextLike, opSignal: AbortSignal): Promise<void> => {
-    const attached = runtime.getAttachment();
-    const canSend = isInteractiveTuiMainSession(ctx);
-    const items: Array<CosmosListItem<"spaces" | "projects" | "groups" | "experts" | "launch" | "sessions" | "filter_sessions" | "residents" | "skills" | "triggers" | "events" | "workflows" | "webhooks" | "integrations" | "envs" | "tunnels" | "networks" | "vfs" | "kb" | "view_attached" | "refresh_attached" | "send_attached" | "model_attached" | "tags_attached" | "mcp_attached" | "refresh_git_attached" | "detach" | "status">> = [
-      { label: "Browse Cloud Sessions", description: "[Sessions & Files] View transcript, attach, or send message", value: "sessions" },
-      ...(canSend ? [
-        { label: "Launch standalone session", description: "[Sessions & Files] Start a cloud session on the default Cosmos environment", value: "launch" as const },
-      ] : []),
-      { label: "Filter Cloud Sessions", description: "[Sessions & Files] Include archived sessions or filter by Expert", value: "filter_sessions" },
-      { label: "Files / VFS", description: "[Sessions & Files] Browse, read, version, upload, comment, or delete VFS files", value: "vfs" },
-      { label: "Knowledge Base", description: "[Sessions & Files] Inspect KB manifest, preview snapshot, or sync locally", value: "kb" },
-      { label: "Browse Experts", description: "[Experts & Residents] Inspect posture or launch a cloud Expert", value: "experts" },
-      { label: "Browse Residents", description: "[Experts & Residents] Inspect Residents and sessions", value: "residents" },
-      { label: "Cloud Skills", description: "[Automation] Browse, create, import, or propose versions for skills", value: "skills" },
-      { label: "Cloud Triggers", description: "[Automation] Manage event sources (webhooks, schedules, integrations)", value: "triggers" },
-      { label: "Cloud Events", description: "[Automation] Inspect recent redacted cloud events", value: "events" },
-      { label: "Cloud Workflows", description: "[Automation] Browse, create, edit, or delete Cloud Workflows", value: "workflows" },
-      { label: "Cloud Webhooks", description: "[Automation] Browse webhooks, setup instructions, or set secrets", value: "webhooks" },
-      { label: "Cloud Integrations", description: "[Automation] Browse integrations, list Slack channels, or invoke actions", value: "integrations" },
-      { label: "Cloud Environments", description: "[Infrastructure & Org] Browse base images, daemon pools, and async operations", value: "envs" },
-      { label: "Cloud Tunnels", description: "[Infrastructure & Org] Browse, open, or close cloud tunnels", value: "tunnels" },
-      { label: "Private Networks", description: "[Infrastructure & Org] Browse networks, CAs, routes, and install tokens", value: "networks" },
-      { label: "Spaces", description: "[Infrastructure & Org] Browse, create, rename, delete, or select active Space filter", value: "spaces" },
-      { label: "Projects", description: "[Infrastructure & Org] Browse, create, manage agents, or delete Cosmos Projects", value: "projects" },
-      { label: "Groups", description: "[Infrastructure & Org] Browse, create, edit, delete, or manage Cosmos Group members", value: "groups" },
-      ...(attached?.agentId ? [
-        { label: "Attached: View transcript", description: cleanOneLine(attached.agentName || attached.agentId, attached.agentId, 50), value: "view_attached" as const },
-        { label: "Attached: Refresh", description: "Fetch latest status from Cosmos", value: "refresh_attached" as const },
-        ...(canSend ? [
-          { label: "Attached: Send message", value: "send_attached" as const },
-          { label: "Attached: Change model", description: "Switch the model used by this Cosmos session", value: "model_attached" as const },
-          { label: "Attached: Manage tags", description: "Set or delete tags on the attached session", value: "tags_attached" as const },
-          { label: "Attached: Request MCP server", description: "Request an MCP server for the attached session", value: "mcp_attached" as const },
-          { label: "Attached: Refresh git credentials", description: "Refresh github.com credentials for a session or daemon VM", value: "refresh_git_attached" as const },
-        ] : []),
-        { label: "Attached: Detach", value: "detach" as const },
-      ] : []),
-      { label: "Status", description: "Show attachment, Space filter, auth readiness, and settings", value: "status" },
-    ];
-    const choice = await pickFromList(ctx, "Augment Cosmos", items, {
-      noun: "actions",
-      signal: opSignal,
-      filterThreshold: Number.POSITIVE_INFINITY,
-    });
-    if (!choice || opSignal.aborted) return;
-    if (choice === "spaces") {
-      await browseSpaces(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "projects") {
-      await browseProjects(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "groups") {
-      await browseGroups(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "experts") {
-      await browseExperts(ctx, undefined, opSignal);
-      return;
-    }
-    if (choice === "launch") {
-      await runStandaloneLaunch(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "sessions") {
-      await browseSessions(ctx, undefined, opSignal);
-      return;
-    }
-    if (choice === "filter_sessions") {
-      await promptSessionFilters(ctx, opSignal);
-      return;
-    }
-    if (choice === "residents") {
-      await browseResidents(ctx, opSignal);
-      return;
-    }
-    if (choice === "skills") {
-      await browseSkills(ctx, flowDeps, undefined, opSignal);
-      return;
-    }
-    if (choice === "triggers") {
-      await browseTriggers(ctx, flowDeps, opSignal);
-      return;
-    }
-    if (choice === "events") {
-      await browseEvents(ctx, flowDeps, undefined, opSignal);
-      return;
-    }
-    if (choice === "workflows") {
-      await browseWorkflows(ctx, flowDeps, undefined, opSignal);
-      return;
-    }
-    if (choice === "webhooks") {
-      await browseWebhooks(ctx, flowDeps, opSignal);
-      return;
-    }
-    if (choice === "integrations") {
-      await browseIntegrations(ctx, flowDeps, opSignal);
-      return;
-    }
-    if (choice === "envs") {
-      await browseEnvironments(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "tunnels") {
-      await browseTunnels(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "networks") {
-      await browseNetworks(flowDeps, ctx, opSignal);
-      return;
-    }
-    if (choice === "vfs") {
-      await browseVfs(ctx, opSignal);
-      return;
-    }
-    if (choice === "kb") {
-      await browseKb(ctx, opSignal);
-      return;
-    }
-    if (choice === "view_attached" && attached?.agentId) {
-      await viewTranscript(ctx, attached.agentId, opSignal);
-      return;
-    }
-    if (choice === "refresh_attached" && attached?.agentId) {
-      await refreshAttachedSession(ctx, attached, opSignal);
-      return;
-    }
-    if (choice === "send_attached" && attached?.agentId) {
-      await runSendFollowUp(ctx, attached.agentId, opSignal, attached.agentName || attached.agentId);
-      return;
-    }
-    if (choice === "model_attached" && attached?.agentId) {
-      await runChangeModel(ctx, attached.agentId, undefined, opSignal, attached.agentName || attached.agentId);
-      return;
-    }
-    if (choice === "tags_attached" && attached?.agentId) {
-      await runSessionTagsCommand(attached.agentId, ctx, opSignal);
-      return;
-    }
-    if (choice === "mcp_attached" && attached?.agentId) {
-      await runRequestMcpCommand(attached.agentId, ctx, opSignal);
-      return;
-    }
-    if (choice === "refresh_git_attached" && attached?.agentId) {
-      await runRefreshGitCommand(attached.agentId, ctx, opSignal);
-      return;
-    }
-    if (choice === "detach") {
-      detachSession(ctx);
-      return;
-    }
-    await showStatus(ctx);
+  const env: CommandEnv = {
+    runtime,
+    loadSettings,
+    getTransport,
+    dispatchAttachedMessage,
+    flowDeps: sessionFlows.flowDeps,
+    attachSession: sessionFlows.attachSession,
+    viewTranscript: sessionFlows.viewTranscript,
+    refreshAttachedSession: sessionFlows.refreshAttachedSession,
+    detachSession: sessionFlows.detachSession,
+    runSendFollowUp: sessionFlows.runSendFollowUp,
+    runChangeModel: sessionFlows.runChangeModel,
+    runSessionTagsCommand: sessionFlows.runSessionTagsCommand,
+    runRequestMcpCommand: sessionFlows.runRequestMcpCommand,
+    runRefreshGitCommand: sessionFlows.runRefreshGitCommand,
+    browseSessions: sessionFlows.browseSessions,
+    promptSessionFilters: sessionFlows.promptSessionFilters,
+    browseExperts,
+    browseResidents,
+    browseVfs,
+    browseKb,
+    showStatus: (ctx) => showCosmosStatus(pi, runtime, ctx),
   };
-
-  return async (rawArgs: string, ctx: CosmosCommandContextLike): Promise<void> => {
-    const parsed = parseCosmosCommandArgs(rawArgs);
-    if (parsed.kind === "invalid") {
-      ctx.ui?.notify?.(`${parsed.reason}\n${parsed.usage}`, "warning");
-      return;
-    }
-    const mainGate = assertMainSession(ctx, "/cosmos");
-    if (!mainGate.ok) {
-      ctx.ui?.notify?.(mainGate.reason, "warning");
-      return;
-    }
-    if (parsed.kind === "detach") {
-      detachSession(ctx);
-      return;
-    }
-    if (parsed.kind === "status") {
-      await showStatus(ctx);
-      return;
-    }
-    if (parsed.kind === "send") {
-      const attached = runtime.getAttachment();
-      if (!attached?.agentId) {
-        ctx.ui?.notify?.("No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.", "warning");
-        return;
-      }
-      if (!isInteractiveTuiMainSession(ctx)) {
-        ctx.ui?.notify?.("Sending messages via /cosmos send requires an interactive TUI main session.", "warning");
-        return;
-      }
-      await dispatchAttachedMessage(attached, parsed.message, ctx);
-      return;
-    }
-
-    const opSignal = runtime.getLifecycleSignal();
-    try {
-      if (parsed.kind === "model") {
-        const attached = runtime.getAttachment();
-        if (!attached?.agentId) {
-          ctx.ui?.notify?.("No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.", "warning");
-          return;
-        }
-        await runChangeModel(ctx, attached.agentId, parsed.modelId, opSignal, attached.agentName || attached.agentId);
-        return;
-      }
-      if (parsed.kind === "attach") {
-        await attachSession(ctx, parsed.agentId, opSignal);
-        return;
-      }
-      if (parsed.kind === "subagent") {
-        if (!isInteractiveTuiMainSession(ctx)) {
-          ctx.ui?.notify?.("Opening a Cosmos session as an OMP subagent requires an interactive TUI main session.", "warning");
-          return;
-        }
-        const validAgentId = validateRequiredId(parsed.agentId, "agentId");
-        const settings = loadSettings(ctx);
-        const transport = await getTransport(ctx, settings);
-        const agent = await getAgent(transport, validAgentId, opSignal);
-        if (opSignal.aborted) return;
-        await runOpenAsSubagent(agent, {
-          deps: flowDeps,
-          ctx,
-          opSignal,
-          transport,
-          settings,
-        });
-        return;
-      }
-      if (parsed.kind === "launch") {
-        await runStandaloneLaunch(flowDeps, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "rename") {
-        const attached = runtime.getAttachment();
-        if (!attached?.agentId) {
-          ctx.ui?.notify?.("No attached Cosmos session to rename. Attach one via /cosmos sessions or pass /cosmos attach <agentId> first.", "warning");
-          return;
-        }
-        await runRenameSession(flowDeps, ctx, attached.agentId, parsed.newName, opSignal, attached.agentName);
-        return;
-      }
-      if (parsed.kind === "tags") {
-        await runSessionTagsCommand(parsed.agentId, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "mcp-request") {
-        const rawMcpArgs = [parsed.agentId, parsed.mcpConfigId].filter((v): v is string => Boolean(v)).join(" ") || undefined;
-        await runRequestMcpCommand(rawMcpArgs, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "refresh-git") {
-        await runRefreshGitCommand(parsed.agentId, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "archive") {
-        const targetId = parsed.agentId ?? runtime.getAttachment()?.agentId;
-        if (!targetId) {
-          ctx.ui?.notify?.("No Cosmos session specified or attached. Usage: /cosmos archive [agentId]", "warning");
-          return;
-        }
-        await runArchiveSession(flowDeps, ctx, targetId, true, opSignal);
-        return;
-      }
-      if (parsed.kind === "unarchive") {
-        await runArchiveSession(flowDeps, ctx, parsed.agentId, false, opSignal);
-        return;
-      }
-      if (parsed.kind === "delete") {
-        await runDeleteSession(flowDeps, ctx, parsed.agentId, opSignal);
-        return;
-      }
-      if (parsed.kind === "pin") {
-        const targetId = parsed.agentId ?? runtime.getAttachment()?.agentId;
-        if (!targetId) {
-          ctx.ui?.notify?.("No Cosmos session specified or attached. Usage: /cosmos pin [agentId]", "warning");
-          return;
-        }
-        await runPinSession(flowDeps, ctx, targetId, true, opSignal);
-        return;
-      }
-      if (parsed.kind === "unpin") {
-        const targetId = parsed.agentId ?? runtime.getAttachment()?.agentId;
-        if (!targetId) {
-          ctx.ui?.notify?.("No Cosmos session specified or attached. Usage: /cosmos unpin [agentId]", "warning");
-          return;
-        }
-        await runPinSession(flowDeps, ctx, targetId, false, opSignal);
-        return;
-      }
-      if (parsed.kind === "upload") {
-        await runUploadFile(parsed.filePath, ctx, flowDeps, opSignal);
-        return;
-      }
-      if (parsed.kind === "webhook_set_secret") {
-        await runSetWebhookSecretFlow(parsed.webhookId, ctx, flowDeps, {
-          fromFile: parsed.fromFile,
-          opSignal,
-        });
-        return;
-      }
-      if (parsed.kind === "network_install_token") {
-        await runCreateNetworkInstallTokenFlow(parsed.tunnelId, ctx, flowDeps, opSignal);
-        return;
-      }
-      if (!ctx.hasUI) {
-        ctx.ui?.notify?.(`Interactive /cosmos ${parsed.kind} requires a UI. Use /cosmos status, attach, or detach.`, "warning");
-        return;
-      }
-      if (parsed.kind === "hub") {
-        await openHub(ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "spaces") {
-        await browseSpaces(flowDeps, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "projects") {
-        await browseProjects(flowDeps, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "groups") {
-        await browseGroups(flowDeps, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "experts") {
-        await browseExperts(ctx, parsed.query, opSignal);
-        return;
-      }
-      if (parsed.kind === "sessions") {
-        await browseSessions(ctx, parsed.filter, opSignal);
-        return;
-      }
-      if (parsed.kind === "skills") {
-        await browseSkills(ctx, flowDeps, parsed.query, opSignal);
-        return;
-      }
-      if (parsed.kind === "triggers") {
-        await browseTriggers(ctx, flowDeps, opSignal);
-        return;
-      }
-      if (parsed.kind === "events") {
-        await browseEvents(ctx, flowDeps, parsed.source, opSignal);
-        return;
-      }
-      if (parsed.kind === "workflows") {
-        await browseWorkflows(ctx, flowDeps, undefined, opSignal);
-        return;
-      }
-      if (parsed.kind === "webhooks") {
-        await browseWebhooks(ctx, flowDeps, opSignal);
-        return;
-      }
-      if (parsed.kind === "integrations") {
-        await browseIntegrations(ctx, flowDeps, opSignal);
-        return;
-      }
-      if (parsed.kind === "envs") {
-        await browseEnvironments(flowDeps, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "tunnels") {
-        await browseTunnels(flowDeps, ctx, opSignal, parsed.agentId);
-        return;
-      }
-      if (parsed.kind === "networks") {
-        await browseNetworks(flowDeps, ctx, opSignal);
-        return;
-      }
-      if (parsed.kind === "vfs") {
-        await browseVfs(ctx, opSignal, parsed.args);
-        return;
-      }
-      if (parsed.kind === "kb") {
-        await browseKb(ctx, opSignal, parsed.args);
-        return;
-      }
-      await browseResidents(ctx, opSignal);
-    } catch (err) {
-      if (opSignal.aborted) {
-        ctx.ui?.notify?.("Cosmos operation cancelled.", "info");
-        return;
-      }
-      ctx.ui?.notify?.(`Cosmos error: ${sanitizeCosmosErrorMessage(err)}`, "error");
-    }
-  };
+  return (rawArgs, ctx) => executeCosmosCommand(rawArgs, env, ctx);
 }

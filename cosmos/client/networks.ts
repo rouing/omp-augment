@@ -458,7 +458,7 @@ function parseInstallTokenMeta(raw: unknown): CosmosPrivateNetworkInstallTokenMe
     revokedAt: asString(raw.revoked_at),
     usedAt: asString(raw.used_at),
     createdBy: asString(raw.created_by),
-    status: asString(raw.status),
+    status: raw.status === undefined ? undefined : (typeof raw.status === "string" && raw.status.length > 0 ? raw.status : "UNRECOGNIZED"),
   };
 }
 
@@ -497,7 +497,11 @@ function parseUnverifiedNetworkMutationAck(raw: unknown, endpoint: string): Cosm
   for (const key of RECOGNIZED_ACK_STRING_KEYS) {
     if (typeof raw[key] === "string") summary[key] = raw[key];
   }
-  const tokenMeta = isPlainObject(raw.token) ? parseInstallTokenMeta(raw.token) : undefined;
+  const tokenMeta = isPlainObject(raw.token)
+    ? parseInstallTokenMeta(raw.token)
+    : typeof raw.token_id === "string"
+      ? parseInstallTokenMeta(raw)
+      : undefined;
   if (Object.keys(summary).length === 0 && tokenMeta === undefined) {
     return { recognized: false, message: "succeeded, response shape unrecognized" };
   }

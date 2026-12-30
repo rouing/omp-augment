@@ -1,4 +1,4 @@
-// Leaf-compatible UX helpers: display width, attached composer shape, link routing, working message, and hub shortcut.
+// UX helpers over ui-core: display width, attached composer shape, link routing, working message, and hub shortcut.
 
 import type {
   ComposerChromeContext as HostComposerChromeContext,
@@ -18,25 +18,22 @@ import {
   type CosmosExtensionUiLike,
 } from "./guards.ts";
 import type { CosmosSettings } from "./settings.ts";
-import { COSMOS_AGENT_STATUSES, type CosmosAgentStatus } from "./types.ts";
+import { COSMOS_AGENT_STATUSES } from "./types.ts";
 import { MAX_VFS_PATH_CHARS } from "./types/vfs-kb.ts";
 import {
   formatCosmosFooterStatus,
   resolveCosmosAdvisorLabel,
+  stripTerminalEscapes,
   type CosmosAttachmentState,
 } from "./ui-core.ts";
 
 export const COSMOS_ATTACHED_SHAPE_ID = "cosmos-attached";
-export const COSMOS_ATTACHED_SHAPE_LABEL = "Cosmos Attached";
+const COSMOS_ATTACHED_SHAPE_LABEL = "Cosmos Attached";
 export const COSMOS_LINK_SCHEME = "cosmos";
 
-const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-const ANSI_ESC_RE = /\x1b[@-Z\\-_]/g;
 const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
 const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
 const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
-const REGIONAL_INDICATOR_PAIR_RE = /^[\u{1f1e6}-\u{1f1ff}]{2}/u;
 const COSMOS_LINK_RE = /^cosmos:([a-z]+)\/([A-Za-z0-9._:@-]{1,128})$/;
 const COSMOS_VFS_LINK_RE =
   /^cosmos:vfs\/(user|org|space)\/([A-Za-z0-9._:@-]{1,128})\/([^\s]+)$/;
@@ -52,22 +49,12 @@ const HUB_SHORTCUT_KEY_RE =
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-export type ComposerChromeContext = HostComposerChromeContext;
-
-export type ComposerRowContext = HostComposerRowContext;
-
 export type CosmosUxUiLike = CosmosExtensionUiLike &
   Partial<Pick<ExtensionUIContext, "composer" | "setWidget" | "setWorkingMessage">>;
 
 export interface CosmosUxContextLike extends CosmosExtensionContextLike {
   ui?: CosmosUxUiLike;
 }
-
-export type CosmosVfsLinkTarget = {
-  readonly scope: "user" | "org" | "space";
-  readonly spaceId?: string;
-  readonly path: string;
-};
 
 const COSMOS_ID_LINK_KINDS = [
   "session",
@@ -109,7 +96,10 @@ export interface CosmosLinkInspectors {
   inspectGroup: (groupId: string, ctx: CosmosExtensionContextLike) => Promise<void>;
   inspectNetwork: (networkId: string, ctx: CosmosExtensionContextLike) => Promise<void>;
   inspectEnvironment: (envId: string, ctx: CosmosExtensionContextLike) => Promise<void>;
-  inspectVfsFile: (target: CosmosVfsLinkTarget, ctx: CosmosExtensionContextLike) => Promise<void>;
+  inspectVfsFile: (
+    target: { readonly scope: "user" | "org" | "space"; readonly spaceId?: string; readonly path: string },
+    ctx: CosmosExtensionContextLike,
+  ) => Promise<void>;
 }
 
 export type CosmosShortcutConflict = ShortcutConflict;
@@ -124,12 +114,6 @@ export interface CosmosShortcutConflictCheck {
   warning: string | undefined;
 }
 
-export function stripAnsi(text: string): string {
-  return text
-    .replace(ANSI_OSC_RE, "")
-    .replace(ANSI_CSI_RE, "")
-    .replace(ANSI_ESC_RE, "");
-}
 
 function isWideCodePoint(cp: number): boolean {
   return (
@@ -156,7 +140,7 @@ function isWideCodePoint(cp: number): boolean {
 }
 
 // shortcut: pure-JS wcwidth subset instead of full Unicode EAW tables; upgrade if rare BMP symbols misalign.
-export function charDisplayWidth(codePoint: number): number {
+function charDisplayWidth(codePoint: number): number {
   if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return 0;
   if (codePoint >= 0x20 && codePoint <= 0x7e) return 1;
   if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) return 0;
@@ -178,9 +162,17 @@ export function charDisplayWidth(codePoint: number): number {
   return 1;
 }
 
-function graphemeDisplayWidth(segment: string): number {
+function startsWithRegionalIndicatorPair(segment: string): boolean {
+  if (segment.length < 4) return false;
+  const first = segment.codePointAt(0);
+  const second = segment.codePointAt(2);
+  return first !== undefined && first >= 0x1f1e6 && first <= 0x1f1ff
+    && second !== undefined && second >= 0x1f1e6 && second <= 0x1f1ff;
+}
+
+export function graphemeDisplayWidth(segment: string): number {
   if (segment.length === 0) return 0;
-  if (REGIONAL_INDICATOR_PAIR_RE.test(segment)) return 2;
+  if (startsWithRegionalIndicatorPair(segment)) return 2;
   if (segment.includes("\u20e3")) return 2;
   if (segment.includes("\ufe0f") && EXTENDED_PICTOGRAPHIC_RE.test(segment)) return 2;
   let width = 0;
@@ -194,7 +186,7 @@ function graphemeDisplayWidth(segment: string): number {
 }
 
 export function measureDisplayWidth(text: string): number {
-  const clean = stripAnsi(text);
+  const clean = stripTerminalEscapes(text);
   let total = 0;
   for (const { segment } of GRAPHEME_SEGMENTER.segment(clean)) {
     total += graphemeDisplayWidth(segment);
@@ -202,10 +194,10 @@ export function measureDisplayWidth(text: string): number {
   return total;
 }
 
-export function truncateToDisplayWidth(text: string, maxWidth: number): string {
+function truncateToDisplayWidth(text: string, maxWidth: number): string {
   const budget = Math.floor(maxWidth);
   if (budget <= 0) return "";
-  const clean = stripAnsi(text);
+  const clean = stripTerminalEscapes(text);
   if (measureDisplayWidth(clean) <= budget) return clean;
   if (budget === 1) return "…";
   const target = budget - 1;
@@ -220,18 +212,16 @@ export function truncateToDisplayWidth(text: string, maxWidth: number): string {
   return `${out}…`;
 }
 
-const VALID_AGENT_STATUSES: ReadonlySet<string> = new Set<CosmosAgentStatus>(COSMOS_AGENT_STATUSES);
-
 function formatAttachedTopLabel(attachment: CosmosAttachmentState | null): string {
   if (!attachment) return "Cosmos: Attached";
   const advisor = resolveCosmosAdvisorLabel(attachment);
   const status = attachment.lastStatus
-    ? (VALID_AGENT_STATUSES.has(attachment.lastStatus) ? attachment.lastStatus : "UNKNOWN")
+    ? (COSMOS_AGENT_STATUSES.some((s) => s === attachment.lastStatus) ? attachment.lastStatus : "UNKNOWN")
     : "ATTACHED";
   return `Cosmos: ${advisor} · ${status}`;
 }
 
-function renderBottomBorder(cx: ComposerChromeContext): string {
+function renderBottomBorder(cx: HostComposerChromeContext): string {
   const width = Math.max(0, Math.floor(cx.width));
   if (width <= 0) return "";
   const g = cx.box;
@@ -252,7 +242,7 @@ export function createCosmosAttachedComposerShape(
     sideWidth(paddingX: number): number {
       return paddingX + 1;
     },
-    top(cx: ComposerChromeContext): string {
+    top(cx: HostComposerChromeContext): string {
       const width = Math.max(0, Math.floor(cx.width));
       if (width <= 0) return "";
       const g = cx.box;
@@ -275,7 +265,7 @@ export function createCosmosAttachedComposerShape(
         + cx.border(g.horizontal.repeat(trailCount) + g.topRight)
       );
     },
-    row(cx: ComposerRowContext): string[] {
+    row(cx: HostComposerRowContext): string[] {
       const g = cx.box;
       const width = Math.max(0, Math.floor(cx.width));
       if (width === 0) return [""];
@@ -306,14 +296,10 @@ export function createCosmosAttachedComposerShape(
       const right = cx.border(" ".repeat(rightPad) + rightBorder);
       return [left + cx.text + cx.pad + right];
     },
-    bottom(cx: ComposerChromeContext): string {
+    bottom(cx: HostComposerChromeContext): string {
       return renderBottomBorder(cx);
     },
   };
-}
-
-export function formatCosmosAttachedBanner(attachment: CosmosAttachmentState): string {
-  return formatCosmosFooterStatus(attachment) ?? "Cosmos: Attached";
 }
 
 export interface CosmosComposerCueState {
@@ -337,7 +323,7 @@ export function syncAttachedComposerCue(
     if (state) state.shapeActive = false;
     ui.setWidget?.(
       COSMOS_ATTACHED_SHAPE_ID,
-      [formatCosmosAttachedBanner(attachment)],
+      [formatCosmosFooterStatus(attachment) ?? "Cosmos: Attached"],
       { placement: "aboveEditor" },
     );
     return;
@@ -418,6 +404,19 @@ export function parseCosmosLinkUrl(rawUrl: string): CosmosParsedLink | null {
   };
 }
 
+const LINK_INSPECTOR_KEYS = {
+  session: "inspectSession",
+  expert: "inspectExpert",
+  skill: "inspectSkill",
+  trigger: "inspectEventSource",
+  workflow: "inspectWorkflow",
+  webhook: "inspectWebhook",
+  project: "inspectProject",
+  group: "inspectGroup",
+  network: "inspectNetwork",
+  env: "inspectEnvironment",
+} as const satisfies Record<CosmosIdLinkKind, keyof Omit<CosmosLinkInspectors, "inspectVfsFile">>;
+
 export function createCosmosLinkActivateHandler(
   inspectors: CosmosLinkInspectors,
 ): (ev: CosmosLinkActivateEventLike, ctx: CosmosExtensionContextLike) => Promise<void> {
@@ -429,53 +428,19 @@ export function createCosmosLinkActivateHandler(
       ctx.ui?.notify?.("Unsupported or invalid Cosmos link.", "warning");
       return;
     }
-    switch (parsed.kind) {
-      case "session":
-        await inspectors.inspectSession(parsed.id, ctx);
-        return;
-      case "expert":
-        await inspectors.inspectExpert(parsed.id, ctx);
-        return;
-      case "skill":
-        await inspectors.inspectSkill(parsed.id, ctx);
-        return;
-      case "trigger":
-        await inspectors.inspectEventSource(parsed.id, ctx);
-        return;
-      case "workflow":
-        await inspectors.inspectWorkflow(parsed.id, ctx);
-        return;
-      case "webhook":
-        await inspectors.inspectWebhook(parsed.id, ctx);
-        return;
-      case "project":
-        await inspectors.inspectProject(parsed.id, ctx);
-        return;
-      case "group":
-        await inspectors.inspectGroup(parsed.id, ctx);
-        return;
-      case "network":
-        await inspectors.inspectNetwork(parsed.id, ctx);
-        return;
-      case "env":
-        await inspectors.inspectEnvironment(parsed.id, ctx);
-        return;
-      case "vfs":
-        await inspectors.inspectVfsFile(
-          {
-            scope: parsed.scope,
-            ...(parsed.spaceId !== undefined ? { spaceId: parsed.spaceId } : {}),
-            path: parsed.path,
-          },
-          ctx,
-        );
-        return;
-      default: {
-        const _exhaustive: never = parsed;
-        void _exhaustive;
-        return;
-      }
+    if (parsed.kind === "vfs") {
+      await inspectors.inspectVfsFile(
+        {
+          scope: parsed.scope,
+          ...(parsed.spaceId !== undefined ? { spaceId: parsed.spaceId } : {}),
+          path: parsed.path,
+        },
+        ctx,
+      );
+      return;
     }
+    const key = LINK_INSPECTOR_KEYS[parsed.kind];
+    await inspectors[key](parsed.id, ctx);
   };
 }
 
@@ -533,7 +498,7 @@ export function registerCosmosHubShortcut(
   return keyId;
 }
 
-export function formatShortcutConflictMessage(
+function formatShortcutConflictMessage(
   shortcut: string,
   conflict: CosmosShortcutConflict,
 ): string {

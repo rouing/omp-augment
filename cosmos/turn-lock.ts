@@ -1,7 +1,7 @@
 export interface QueuedAttachedPrompt {
-  readonly text: string;
   readonly agentId: string;
-  readonly queuedAtMs: number;
+  readonly text: string;
+  readonly images?: readonly unknown[];
 }
 
 export interface AttachedTurnLease {
@@ -98,9 +98,9 @@ export class AttachedTurnLock {
       return false;
     }
     this.#queued = {
-      text: prompt.text,
       agentId: prompt.agentId,
-      queuedAtMs: prompt.queuedAtMs,
+      text: prompt.text,
+      ...(prompt.images !== undefined ? { images: [...prompt.images] } : {}),
     };
     return true;
   }

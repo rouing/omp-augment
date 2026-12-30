@@ -8,6 +8,7 @@ import {
 } from "./guards.ts";
 import { loadCosmosSettings, type CosmosSettingSource, type CosmosSettings } from "./settings.ts";
 import { CosmosSubagentTracker } from "./subagent.ts";
+import { AttachedTurnLock } from "./turn-lock.ts";
 import type { CosmosTransport } from "./client-core.ts";
 import {
   createCosmosToolCallGuard,
@@ -65,12 +66,20 @@ export function createCosmosExtensionRuntime(
   const subagentTracker = new CosmosSubagentTracker();
   const composerCueState: CosmosComposerCueState = { shapeActive: false };
   let shortcutConflictWarned = false;
+  let queuedPromptDrainer: ((agentId: string) => void) | undefined;
+  const turnLock = new AttachedTurnLock({
+    getAttachedAgentId: () => attachedSession?.agentId ?? null,
+    onReleased: (agentId) => queuedPromptDrainer?.(agentId),
+  });
+  const registerQueuedPromptDrainer = (drain: (agentId: string) => void): void => {
+    queuedPromptDrainer = drain;
+  };
 
   const loadSettingsWithSources = (ctx?: CosmosExtensionContextLike) =>
     overrides.loadSettings ? overrides.loadSettings(ctx) : loadCosmosSettings({ cwd: ctx?.cwd });
 
-  const syncFooterStatus = (ctx?: CosmosExtensionContextLike): void => {
-    const showStatusBar = loadSettingsWithSources(ctx).settings.showStatusBar;
+  const syncFooterStatus = (ctx?: CosmosExtensionContextLike, preloadedSettings?: CosmosSettings): void => {
+    const showStatusBar = (preloadedSettings ?? loadSettingsWithSources(ctx).settings).showStatusBar;
     const text = showStatusBar ? formatCosmosFooterStatus(attachedSession) : undefined;
     ctx?.ui?.setStatus?.("cosmos", text);
   };
@@ -80,47 +89,54 @@ export function createCosmosExtensionRuntime(
     lifecycleController = new AbortController();
   };
 
-  const rehydrateFromBranch = (ctx?: CosmosCommandContextLike): void => {
+  const rehydrateFromBranch = (ctx?: CosmosCommandContextLike, preloadedSettings?: CosmosSettings): void => {
+    const settings = preloadedSettings ?? loadSettingsWithSources(ctx).settings;
     const branch = typeof ctx?.sessionManager?.getBranch === "function"
       ? ctx.sessionManager.getBranch()
       : [];
     attachedSession = reconstructAttachmentState(branch);
-    syncFooterStatus(ctx);
+    syncFooterStatus(ctx, settings);
     syncAttachedComposerCue(ctx, attachedSession, composerCueState);
     syncOmpSessionName(pi, attachedSession);
   };
 
-  const syncActive = async (ctx?: CosmosExtensionContextLike): Promise<void> => {
-    await syncCosmosActiveTools(pi, ctx, loadSettingsWithSources(ctx).settings);
+  const syncActive = async (ctx?: CosmosExtensionContextLike, preloadedSettings?: CosmosSettings): Promise<void> => {
+    await syncCosmosActiveTools(pi, ctx, preloadedSettings ?? loadSettingsWithSources(ctx).settings);
   };
 
   const handleBranchTransition = async (reason: string, ctx: ExtensionContext): Promise<void> => {
     sessionEpoch += 1;
     ownerCtx = undefined;
     void subagentTracker.closeAll();
+    turnLock.abortCurrent(reason);
+    turnLock.clearQueuedPrompt();
     abortAndRotateLifecycle(reason);
     attachedSession = null;
     ctx.ui?.setStatus?.("cosmos", undefined);
     syncAttachedComposerCue(ctx, null, composerCueState);
     lastCtx = ctx;
     ownerCtx = ctx;
-    rehydrateFromBranch(ctx);
-    await syncActive(ctx);
+    const settings = loadSettingsWithSources(ctx).settings;
+    rehydrateFromBranch(ctx, settings);
+    await syncActive(ctx, settings);
   };
 
   const applyAttachmentUpdate = (entry: CosmosAttachmentEntry): void => {
+    const prevAgentId = attachedSession?.agentId ?? null;
     if (entry.action === "sync") {
       if (!attachedSession) return;
       attachedSession = reconstructAttachmentState([
         { customType: "cosmos-attachment", data: attachedSession },
         { customType: "cosmos-attachment", data: entry },
       ]);
-      syncFooterStatus(lastCtx);
-      syncAttachedComposerCue(lastCtx, attachedSession, composerCueState);
-      syncOmpSessionName(pi, attachedSession);
-      return;
+    } else {
+      attachedSession = reconstructAttachmentState([{ customType: "cosmos-attachment", data: entry }]);
     }
-    attachedSession = reconstructAttachmentState([{ customType: "cosmos-attachment", data: entry }]);
+    const nextAgentId = entry.action === "detach" ? null : (attachedSession?.agentId ?? null);
+    if (nextAgentId !== prevAgentId) {
+      turnLock.abortIfAgentMismatch(nextAgentId);
+      turnLock.clearQueuedPrompt();
+    }
     syncFooterStatus(lastCtx);
     syncAttachedComposerCue(lastCtx, attachedSession, composerCueState);
     syncOmpSessionName(pi, attachedSession);
@@ -147,6 +163,7 @@ export function createCosmosExtensionRuntime(
     getOwnerContext,
     getSessionEpoch,
     subagentTracker,
+    turnLock,
   });
 
   const uiRuntime: CosmosUiRuntime = {
@@ -163,6 +180,8 @@ export function createCosmosExtensionRuntime(
     getOwnerContext,
     getSessionEpoch,
     subagentTracker,
+    turnLock,
+    registerQueuedPromptDrainer,
   };
   registerCosmosMessageRenderers(pi);
   const commandHandler = createCosmosCommandHandler(pi, uiRuntime);
@@ -214,14 +233,15 @@ export function createCosmosExtensionRuntime(
   pi.on("before_agent_start", async (_ev, ctx) => {
     lastCtx = ctx;
     ownerCtx = ctx;
-    syncFooterStatus(ctx);
+    const settings = loadSettingsWithSources(ctx).settings;
+    syncFooterStatus(ctx, settings);
     syncAttachedComposerCue(ctx, attachedSession, composerCueState);
-    await syncActive(ctx);
+    await syncActive(ctx, settings);
   });
 
   pi.on("tool_call", createCosmosToolCallGuard({ loadSettings: loadSettingsWithSources }));
 
-  pi.on("input", async (ev, ctx) => {
+  pi.on("input", (ev, ctx) => {
     lastCtx = ctx;
     ownerCtx = ctx;
     return inputHandler(ev, ctx);
@@ -231,6 +251,8 @@ export function createCosmosExtensionRuntime(
     sessionEpoch += 1;
     ownerCtx = undefined;
     void subagentTracker.closeAll();
+    turnLock.abortCurrent("session_shutdown");
+    turnLock.clearQueuedPrompt();
     lifecycleController.abort("session_shutdown");
     attachedSession = null;
     selectedSpaceId = undefined;

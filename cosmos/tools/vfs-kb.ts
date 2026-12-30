@@ -104,7 +104,7 @@ async function parseSyncKbInput(
   const allowedRoot = await realpath(ctx.cwd);
   return {
     candidateDir: resolveTargetDirAgainstCwd(rawTargetDir, ctx.cwd, allowedRoot),
-    allowedRoot,
+    rootPolicy: { kind: "confined", allowedRoot },
   };
 }
 

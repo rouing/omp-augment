@@ -36,7 +36,10 @@ import type {
   CosmosRoutingTarget,
 } from "../types.ts";
 import {
+  buildExpertIdentityDisclosureFields,
   buildExpertLaunchDisclosureFields,
+  buildExpertPostureDisclosureFields,
+  formatResidentEnvironmentOverrideTarget,
   preparedMutation,
   type CosmosMutationSpec,
   type PreparedCosmosMutation,
@@ -78,12 +81,16 @@ export interface SendMessageMutationInput {
   readonly message: string;
   readonly wait?: boolean;
   readonly pollTimeoutSeconds: number;
+  readonly beforeSend?: () =>
+    | { readonly ok: true; readonly signal: AbortSignal }
+    | { readonly ok: false; readonly reason: string };
 }
 
 export interface SendMessageMutationResult {
   readonly agent: CosmosAgent;
   readonly shouldWait: boolean;
   readonly previousMessageIds: Set<string>;
+  readonly expertName?: string;
 }
 
 export interface StartResidentMutationInput {
@@ -156,39 +163,29 @@ function buildSendMessagePromptFields(
   expert: CosmosExpert | undefined,
   message: string,
 ): ApprovalPromptField[] {
-  const routingTarget: CosmosRoutingTarget | undefined = agent.daemonPoolId
-    ? { poolId: agent.daemonPoolId }
-    : agent.daemonId
-      ? { daemonVmId: agent.daemonId }
-      : undefined;
   const fields: ApprovalPromptField[] = [];
-  if (!expert) {
-    fields.push({ label: "Bound Expert", value: "none (standalone cloud session)" });
+  if (expert) {
+    fields.push(...buildExpertIdentityDisclosureFields(expert));
+  } else {
+    fields.push({ label: "Bound Expert", value: "none (standalone cloud session)", kind: "json" });
   }
   fields.push({ label: "Target Session ID", value: agent.agentId, kind: "exact" });
   if (agent.agentName) {
     fields.push({ label: "Session Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
   }
-  if (expert) {
-    fields.push(
-      ...buildExpertLaunchDisclosureFields(expert, {
-        expertId: expert.expertId,
-        spaceId: agent.spaceId,
-        routingTarget,
-      }),
-    );
-  } else {
-    fields.push({
-      label: "Effective Space",
-      value: agent.spaceId ? cleanOneLine(agent.spaceId) : "default (unpinned)",
-    });
-    const target = routingTarget
-      ? ("poolId" in routingTarget && routingTarget.poolId !== undefined
-          ? `pool:${cleanOneLine(routingTarget.poolId)}`
-          : `daemon:${cleanOneLine(routingTarget.daemonVmId)}`)
-      : "default";
-    fields.push({ label: "Effective Target", value: target });
-  }
+  fields.push({
+    label: "Effective Space",
+    value: agent.spaceId ? cleanOneLine(agent.spaceId) : "default (unpinned)",
+    kind: "json",
+  });
+  const effectiveTarget = [
+    `env=${agent.executionEnvironment ? cleanOneLine(agent.executionEnvironment) : "unknown"}`,
+    `pool=${cleanOneLine(agent.daemonPoolId, "unknown")}`,
+    `daemon=${cleanOneLine(agent.daemonId, "unknown")}`,
+    `environmentId=${cleanOneLine(agent.environmentId, "unknown")}`,
+  ].join(", ");
+  fields.push({ label: "Effective Target", value: effectiveTarget, kind: "json" });
+  fields.push(...buildExpertPostureDisclosureFields(expert));
   fields.push({ label: "Message", value: message, kind: "payload" });
   return fields;
 }
@@ -203,9 +200,10 @@ function buildResidentLifecycleFields(
   fields.push({
     label: "Resident",
     value: `${resName} (id: ${cleanOneLine(resident.residentId)}, scope: ${resident.scope})`,
+    kind: "json",
   });
   if (resident.config?.runAsUserId) {
-    fields.push({ label: "Run-As User", value: cleanOneLine(resident.config.runAsUserId) });
+    fields.push({ label: "Run-As User", value: cleanOneLine(resident.config.runAsUserId), kind: "json" });
   }
   if (resident.config?.overrides?.model) {
     fields.push({ label: "Model Override", value: cleanOneLine(resident.config.overrides.model) });
@@ -214,24 +212,34 @@ function buildResidentLifecycleFields(
     fields.push({ label: "Reasoning Override", value: cleanOneLine(resident.config.overrides.reasoningEffort) });
   }
   if (resident.currentAgentId) {
-    fields.push({ label: "Current Session ID", value: cleanOneLine(resident.currentAgentId) });
+    fields.push({ label: "Current Session ID", value: cleanOneLine(resident.currentAgentId), kind: "json" });
   }
+  const envOverride = resident.config?.overrides?.environment;
   if (expert) {
     fields.push(
       ...buildExpertLaunchDisclosureFields(expert, {
         expertId: expert.expertId,
         spaceId: resident.spaceSummary?.spaceId,
+        ...(envOverride ? { environmentOverride: envOverride } : {}),
       }),
     );
   } else {
     const label = opts.expertId
       ? `${cleanOneLine(opts.expertId)}${opts.expertLookupNote ? ` — ${opts.expertLookupNote}` : ""}`
       : "none";
-    fields.push({ label: "Bound Expert", value: label });
+    fields.push({ label: "Bound Expert", value: label, kind: "json" });
     fields.push({
       label: "Effective Space",
       value: resident.spaceSummary?.spaceId ? cleanOneLine(resident.spaceSummary.spaceId) : "default (unpinned)",
+      kind: "json",
     });
+    if (envOverride) {
+      fields.push({
+        label: "Effective Target",
+        value: formatResidentEnvironmentOverrideTarget(envOverride),
+        kind: "json",
+      });
+    }
   }
   if (opts.includeMessage) {
     const effectiveMessage = opts.message || resident.config?.initialMessage;
@@ -297,7 +305,7 @@ export const createSessionMutationSpec: CosmosMutationSpec<CreateSessionMutation
         .map((tag) => cleanOneLine(tag, "", MAX_AGENT_NAME_CHARS))
         .filter((tag) => tag.length > 0);
       if (cleanedTags.length > 0) {
-        fields.push({ label: "Tags", value: cleanedTags.join(", ") });
+        fields.push({ label: "Tags", value: cleanedTags.join(", "), kind: "json" });
       }
     }
     fields.push({ label: "Environment", value: "Runs on the default Cosmos environment." });
@@ -355,8 +363,24 @@ export const sendMessageMutationSpec: CosmosMutationSpec<SendMessageMutationInpu
             });
           }
         }
-        await sendMessage(transport, { agentId: input.agentId, message: input.message, signal: opSignal });
-        return { agent, shouldWait, previousMessageIds };
+        let sendSignal = opSignal;
+        if (input.beforeSend) {
+          const gate = input.beforeSend();
+          if (!gate.ok) {
+            throw new CosmosApiError({
+              message: gate.reason,
+              status: 0,
+              code: "CONFLICT",
+              retryable: false,
+              endpoint: "/cloud-agents/agents/send-message",
+              notDispatched: true,
+            });
+          }
+          sendSignal = gate.signal;
+        }
+        await sendMessage(transport, { agentId: input.agentId, message: input.message, signal: sendSignal });
+        const expertName = expert?.config?.name || expert?.slug || undefined;
+        return { agent, shouldWait, previousMessageIds, ...(expertName ? { expertName } : {}) };
       },
     });
   },

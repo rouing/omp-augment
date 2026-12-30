@@ -100,6 +100,7 @@ import {
   makeSettings,
   makeSources,
   makeSubagentCtx,
+  makeToolsRuntime,
   makeTuiCtx,
   writeJson,
 } from "./helpers.mjs";
@@ -287,15 +288,16 @@ function makeFlowDeps(transport, runtimeOverrides = {}) {
   const settings = makeSettings(runtimeOverrides.settingsOverrides);
   return {
     deps: {
-      runtime: {
+      runtime: makeToolsRuntime({
         loadSettings: () => ({ settings, sources: makeSources() }),
         getAttachment: () => runtimeOverrides.attachment ?? null,
         onAttachment: () => {},
+        registerQueuedPromptDrainer: () => {},
         getLifecycleSignal: () => runtimeOverrides.signal ?? controller.signal,
         abortAndRotateLifecycle: () => controller.abort(),
         getOwnerContext: () => ownerCtx,
         getSessionEpoch: () => epoch,
-      },
+      }),
       loadSettings: () => settings,
       getTransport: async () => transport,
     },
@@ -308,10 +310,10 @@ function makeRegisterMock(transport, settingsOverrides = {}) {
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (msg, opts) => { sendCalls.push({ msg, opts }); };
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings(settingsOverrides) }),
     transportFactory: async () => transport,
-  });
+  }));
   return { ...mock, sendCalls };
 }
 
@@ -2105,7 +2107,7 @@ test("A-7, A-8, A-10, A-11: TUI cancel safety, long grants unclipped JSON, unkno
   });
   await browseNetworks(  makeFlowDeps(uiTransport, { ownerCtx: promptCtx }).deps, promptCtx, acPrompt.signal);
   assert.ok(prompts.length >= 2);
-  assert.ok(prompts[0].includes("New Grants:") && prompts[0].includes("new-target-user"));
+  assert.ok(prompts[0].includes("New Default Grants:") && prompts[0].includes("new-target-user"));
   assert.ok(prompts[1].includes("NETWORK SECURITY: REMOVES ALL SOURCE IP RESTRICTIONS"));
 
   // A-8: TUI tunnel open defaults to 127.0.0.1 and matches sent local_host; close approval includes NETWORK EXPOSURE
@@ -2869,7 +2871,7 @@ test("B-5: input-only base-image edit preserves/clears repos & tags; branch '@' 
       { owner: "org", name: "app", project: "proj-a", branch: "feature@team" },
       { owner: "org", name: "lib", branch: "release" },
     ]);
-    assert.deepEqual(updatePayloads[2].tags, { keepTag: "val ", other: "two" });
+    assert.deepEqual(updatePayloads[2].tags, { keepTag: "val", other: "two" });
     assert.equal(editorPrefills.length, 2);
   }
 
@@ -3841,12 +3843,12 @@ test("S2-Ctx-2: listBaseImageBuilds truncation across cap, invalid items, server
   {
     const builds = Array.from({ length: 201 }, (_, i) => makeBuild(i));
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings() }),
       transportFactory: makeFakeTransport({
         "/cloud-environments/base-images/builds/list": () => ({ builds }),
       }).transportFactory,
-    });
+    }));
     const tool = mock.state.tools.get("cosmos_inspect_environment");
     assert.ok(tool);
     const result = await tool.execute(
@@ -4502,4 +4504,389 @@ test("wave5 A-2: cosmos_inspect_environment neutralizes hostile frame markers in
     assert.ok(!val.includes("[END UNTRUSTED REMOTE DATA]"), `raw marker leaked in get_version repos[0].${field}`);
     assert.ok(val.includes("⟦END UNTRUSTED"), `missing neutralized marker in get_version repos[0].${field}`);
   }
+});
+
+test("wave7 S4-4: runCreateNetworkInstallTokenFlow conditional abort revocation checks exact tokenId, status, live signal, and leaks zero tokens", async () => {
+  const tokenSecret = ["SYNTH", "W7", "TOK", "CANARY"].join("-");
+  const cases = [
+    { label: "REVOKED-top-level", tokenId: "tok-w7-1", revokeResp: { status: "REVOKED", token_id: "tok-w7-1" }, listResp: [], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "INSTALL_TOKEN_STATUS_REVOKED-nested", tokenId: "tok-w7-2", revokeResp: { token: { token_id: "tok-w7-2", status: "INSTALL_TOKEN_STATUS_REVOKED" } }, listResp: [], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "empty-list-REVOKED", tokenId: "tok-w7-2b", revokeResp: {}, listResp: [{ token_id: "tok-w7-2b", status: "REVOKED" }], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "empty-list-revoked_at-no-status", tokenId: "tok-w7-2c", revokeResp: {}, listResp: [{ token_id: "tok-w7-2c", revoked_at: "2027-01-01T00:00:00Z" }], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "ACTIVE-with-revoked_at", tokenId: "tok-w7-2d", revokeResp: { token_id: "tok-w7-2d", status: "ACTIVE", revoked_at: "2027-01-01T00:00:00Z" }, listResp: [{ token_id: "tok-w7-2d", status: "ACTIVE", revoked_at: "2027-01-01T00:00:00Z" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    ...["", null, 123, "   ", " REVOKED "].flatMap((badStatus, idx) => [
+      {
+        label: `revoke-malformed-status-${idx}-${JSON.stringify(badStatus)}`,
+        tokenId: `tok-w7-mrev-${idx}`,
+        revokeResp: { token_id: `tok-w7-mrev-${idx}`, status: badStatus, revoked_at: "2027-01-01T00:00:00Z" },
+        listResp: [],
+        expectRevoke: 1,
+        expectMatch: /\bunconfirmed\b/i,
+        rejectMatch: /\bconfirmed\b/i,
+      },
+      {
+        label: `list-malformed-status-${idx}-${JSON.stringify(badStatus)}`,
+        tokenId: `tok-w7-mlist-${idx}`,
+        revokeResp: {},
+        listResp: [{ token_id: `tok-w7-mlist-${idx}`, status: badStatus, revoked_at: "2027-01-01T00:00:00Z" }],
+        expectRevoke: 1,
+        expectMatch: /\bunconfirmed\b/i,
+        rejectMatch: /\bconfirmed\b/i,
+      },
+    ]),
+    { label: "mismatched-id", tokenId: "tok-w7-2e", revokeResp: { token_id: "tok-other", status: "REVOKED" }, listResp: [{ token_id: "tok-other", status: "REVOKED" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "lowercase-revoked", tokenId: "tok-w7-2f", revokeResp: { token_id: "tok-w7-2f", status: "revoked" }, listResp: [{ token_id: "tok-w7-2f", status: "revoked" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "NOT_REVOKED", tokenId: "tok-w7-3", revokeResp: { token_id: "tok-w7-3", status: "NOT_REVOKED" }, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "UNREVOKED", tokenId: "tok-w7-4", revokeResp: { token_id: "tok-w7-4", status: "UNREVOKED" }, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "empty", tokenId: "tok-w7-5", revokeResp: {}, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "revoke-failed", tokenId: "tok-w7-6", revokeStatus: 500, revokeResp: { error: "boom" }, listResp: [{ token_id: "tok-w7-6", status: "REVOKED" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "list-failed", tokenId: "tok-w7-7", revokeResp: {}, listStatus: 500, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "padded-id", tokenId: " tok-1 ", revokeResp: {}, listResp: [], expectRevoke: 0, expectMatch: /missing or unusable/i },
+  ];
+
+  for (const tc of cases) {
+    const ac = new AbortController();
+    let revokeCalls = 0;
+    let revokeSignalAborted;
+    const notifies = [];
+    const { transport: baseTransport } = makeTransportWithFetch((call) => {
+      if (call.pathname === "/cloud-networks/install-tokens/create") {
+        return makeJsonResponse({ token_id: tc.tokenId, install_token: tokenSecret, expires_at: "2027-01-01T00:00:00Z" });
+      }
+      if (call.pathname === "/cloud-networks/install-tokens/revoke") {
+        revokeCalls += 1;
+        return makeJsonResponse(tc.revokeResp, tc.revokeStatus ?? 200);
+      }
+      if (call.pathname === "/cloud-networks/install-tokens/list") {
+        return makeJsonResponse(tc.listStatus ? { error: "list failed" } : { tokens: tc.listResp }, tc.listStatus ?? 200);
+      }
+      return makeJsonResponse({}, 404);
+    });
+    const transport = {
+      ...baseTransport,
+      postJson: async (endpoint, body, opts) => {
+        const res = await baseTransport.postJson(endpoint, body, opts);
+        if (endpoint === "/cloud-networks/install-tokens/create") ac.abort();
+        return res;
+      },
+      postUnknown: async (endpoint, body, opts) => {
+        if (endpoint === "/cloud-networks/install-tokens/revoke") {
+          revokeSignalAborted = opts?.signal?.aborted;
+        }
+        return baseTransport.postUnknown(endpoint, body, opts);
+      },
+    };
+    const ctx = makeTuiCtx({
+      ui: {
+        approve: async () => "once",
+        custom: async () => undefined,
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    await runCreateNetworkInstallTokenFlow("net-synth-01", ctx, makeFlowDeps(transport, { ownerCtx: ctx }).deps, ac.signal);
+    assert.equal(ac.signal.aborted, true, `${tc.label}: opSignal should be aborted`);
+    assert.equal(revokeCalls, tc.expectRevoke, `${tc.label}: unexpected revoke POST count`);
+    if (tc.expectRevoke > 0) {
+      assert.equal(revokeSignalAborted, false, `${tc.label}: revoke must run on a live cleanup signal`);
+    }
+    assert.ok(notifies.some((n) => n.level === "error" && tc.expectMatch.test(n.msg)), `${tc.label}: expected ${tc.expectMatch} in ${JSON.stringify(notifies)}`);
+    if (tc.rejectMatch) {
+      assert.equal(notifies.some((n) => tc.rejectMatch.test(n.msg)), false, `${tc.label}: unexpected ${tc.rejectMatch} in ${JSON.stringify(notifies)}`);
+    }
+    for (const n of notifies) {
+      assert.equal(n.msg.includes(tokenSecret), false, `${tc.label}: token leaked in notice`);
+    }
+  }
+});
+
+test("wave7 A-5: install-token issuance and failed-display cleanup reuse the same transport instance", async () => {
+  const tokenSecret = ["SYNTH", "W7", "A5", "CANARY"].join("-");
+  const trace = [];
+  const makeTaggedTransport = (tag) => {
+    const { transport: base } = makeTransportWithFetch((call) => {
+      trace.push({ tag, pathname: call.pathname });
+      if (call.pathname === "/cloud-networks/install-tokens/create") {
+        return makeJsonResponse({ token_id: "tok-a5-1", install_token: tokenSecret, expires_at: "2027-01-01T00:00:00Z" });
+      }
+      if (call.pathname === "/cloud-networks/install-tokens/revoke") {
+        return makeJsonResponse({ token_id: "tok-a5-1", status: "REVOKED" });
+      }
+      return makeJsonResponse({}, 404);
+    });
+    return base;
+  };
+  const t1 = makeTaggedTransport("t1");
+  const t2 = makeTaggedTransport("t2");
+  let transportGets = 0;
+  const notifies = [];
+  const capturedPrompts = [];
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (p) => { capturedPrompts.push(p); return "once"; },
+      custom: async () => { throw new Error("display lost"); },
+      notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+    },
+  });
+  const { deps } = makeFlowDeps(t1, { ownerCtx: ctx });
+  deps.getTransport = async () => {
+    transportGets += 1;
+    return transportGets === 1 ? t1 : t2;
+  };
+  const meta = await runCreateNetworkInstallTokenFlow("net-synth-01", ctx, deps);
+  assert.deepEqual(meta, { tokenId: "tok-a5-1", expiresAt: "2027-01-01T00:00:00Z" });
+  assert.equal(JSON.stringify(meta).includes(tokenSecret), false);
+  assert.equal(transportGets, 1, "must fetch transport once per flow invocation");
+  assert.deepEqual(trace, [
+    { tag: "t1", pathname: "/cloud-networks/install-tokens/create" },
+    { tag: "t1", pathname: "/cloud-networks/install-tokens/revoke" },
+  ]);
+  assert.equal(capturedPrompts.length, 1);
+  const fullPrompt = promptText(capturedPrompts[0]);
+  const authLine = fullPrompt.split("\n").find((l) => l.startsWith("Auto-Revocation Authorization:"));
+  assert.ok(authLine, `expected Auto-Revocation Authorization line in:\n${fullPrompt}`);
+  assert.ok(
+    authLine.includes("if the token is not successfully displayed (you cancel, the session aborts, or the display fails)"),
+    `unexpected authorization wording: ${authLine}`,
+  );
+  assert.ok(authLine.length < 500, `expected authorization line < 500 chars, got ${authLine.length}`);
+  assert.ok(notifies.some((n) => /\bconfirmed\b/i.test(n.msg)));
+  assert.equal(notifies.some((n) => n.msg.includes(tokenSecret)), false);
+});
+
+test("wave7 A-1: abort during install-token creation POST emits redacted error notice and leaks zero token chars", async () => {
+  const tokenSecret = ["SYNTH", "W7", "A1", "CANARY"].join("-");
+  const ac = new AbortController();
+  const notifies = [];
+  const { transport: base } = makeTransportWithFetch(() => makeJsonResponse({}, 404));
+  const transport = {
+    ...base,
+    postJson: async () => {
+      ac.abort();
+      throw new Error(`aborted while returning ${tokenSecret}`);
+    },
+  };
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async () => "once",
+      custom: async () => undefined,
+      notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+    },
+  });
+  const meta = await runCreateNetworkInstallTokenFlow("net-synth-01", ctx, makeFlowDeps(transport, { ownerCtx: ctx }).deps, ac.signal);
+  assert.equal(meta, undefined);
+  const errors = notifies.filter((n) => n.level === "error");
+  assert.equal(errors.length, 1, `expected exactly one error notice, got ${JSON.stringify(notifies)}`);
+  assert.match(errors[0].msg, /was not confirmed and may have taken effect/i);
+  assert.match(errors[0].msg, /error details suppressed to protect secret values/i);
+  assert.equal(errors[0].msg.includes(tokenSecret), false);
+});
+
+test("wave7 S4-5: browseNetworks PEM and JWKS relative file paths resolve against ctx.cwd and display resolved path in approval prompt", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cosmos-w7-net-s45-"));
+  const pemPath = path.join(tmpDir, "ca.pem");
+  const jwksPath = path.join(tmpDir, "jwks.json");
+  fs.writeFileSync(pemPath, SYNTH_CERT_PEM, "utf8");
+  fs.writeFileSync(jwksPath, JSON.stringify({ keys: [{ kty: "RSA", kid: "k1", n: "abc", e: "AQAB" }] }), "utf8");
+  const realPemPath = fs.realpathSync(pemPath);
+  const realJwksPath = fs.realpathSync(jwksPath);
+  try {
+    const netSummary = makeWireNetwork({ tunnel_id: "net-s45", name: "NetS45", status: "ACTIVE", version: 1 });
+    const { transport } = makeFakeTransport({
+      "/cloud-networks/networks/list": { tunnels: [netSummary] },
+      "/cloud-networks/networks/get": { tunnel: netSummary, cas: [], federation_rules: [], default_grants: [] },
+      "/cloud-networks/cas/register": { ok: true, message: "registered" },
+      "/cloud-networks/federation-rules/create": { ok: true, message: "created" },
+    });
+
+    // CA PEM relative path
+    const acPem = new AbortController();
+    const pemPrompts = [];
+    let pemStep = 0;
+    const pemCtx = makeTuiCtx({
+      cwd: tmpDir,
+      ui: {
+        select: async (_t, opts) => {
+          pemStep += 1;
+          if (pemStep === 1) return opts[0].label;
+          if (pemStep === 2) return "Actions";
+          if (pemStep === 3) return "Manage CAs & server certs";
+          if (pemStep === 4) return "+ Register CA (PEM file or editor)";
+          if (pemStep === 5) return "Read from local PEM file";
+          acPem.abort();
+          return undefined;
+        },
+        input: async () => "ca.pem",
+        approve: async (p) => { pemPrompts.push(promptText(p)); return "once"; },
+        notify: () => {},
+      },
+    });
+    await browseNetworks(makeFlowDeps(transport, { ownerCtx: pemCtx }).deps, pemCtx, acPem.signal);
+    assert.ok(pemPrompts.length >= 1, "expected CA PEM approval prompt");
+    assert.ok(pemPrompts[0].includes(realPemPath), `expected resolved PEM path ${realPemPath} in prompt`);
+
+    // JWKS relative path
+    const acJwks = new AbortController();
+    const jwksPrompts = [];
+    let jwksStep = 0;
+    let jwksInputStep = 0;
+    const jwksCtx = makeTuiCtx({
+      cwd: tmpDir,
+      ui: {
+        select: async (_t, opts) => {
+          jwksStep += 1;
+          if (jwksStep === 1) return opts[0].label;
+          if (jwksStep === 2) return "Actions";
+          if (jwksStep === 3) return "Manage federation rules";
+          if (jwksStep === 4) return "+ Create federation rule";
+          if (jwksStep === 5) return "Read from local JSON file";
+          acJwks.abort();
+          return undefined;
+        },
+        input: async () => {
+          jwksInputStep += 1;
+          if (jwksInputStep === 1) return "https://issuer.example";
+          if (jwksInputStep === 2) return "system:serviceaccount:ns:sa";
+          return "jwks.json";
+        },
+        approve: async (p) => { jwksPrompts.push(promptText(p)); return "once"; },
+        notify: () => {},
+      },
+    });
+    await browseNetworks(makeFlowDeps(transport, { ownerCtx: jwksCtx }).deps, jwksCtx, acJwks.signal);
+    assert.ok(jwksPrompts.length >= 1, "expected JWKS approval prompt");
+    assert.ok(jwksPrompts[0].includes(realJwksPath), `expected resolved JWKS path ${realJwksPath} in prompt`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("wave7 A2-6: base-image repo line parser rejects empty segments and accepts 2-part and 3-part specs", async () => {
+  const updatePayloads = [];
+  const wireBaseImage = makeWireBaseImage({
+    image_id: "img-a26",
+    display_name: "RepoCheck",
+    visibility: 1,
+    resource_version: 1,
+    repos: [],
+    tags: {},
+  });
+  const { transport } = makeFakeTransport({
+    "/cloud-environments/environments/list": {
+      environment_summaries: [{ id: "img-a26", kind: 1, display_name: "RepoCheck" }],
+    },
+    "/cloud-environments/environments/get": {
+      summary: { id: "img-a26", kind: 1, display_name: "RepoCheck" },
+      details: { base_image: wireBaseImage },
+    },
+    "/cloud-environments/base-images/update": (body) => {
+      updatePayloads.push(body);
+      return { environment: wireBaseImage };
+    },
+  });
+
+  const runEdit = async (reposInput, tagsInput = "") => {
+    const warnings = [];
+    const ac = new AbortController();
+    let step = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          step += 1;
+          if (step === 1) return pickOption(options, "RepoCheck");
+          if (step === 2) return "Actions";
+          if (step === 3) return pickOption(options, "Edit metadata");
+          if (step === 4) return "Keep current";
+          ac.abort();
+          return undefined;
+        },
+        input: async (title) => {
+          if (title.startsWith("Repositories")) return reposInput;
+          if (title.startsWith("Tags")) return tagsInput;
+          return "";
+        },
+        approve: async () => "once",
+        notify: (msg, level) => { if (level === "warning") warnings.push(String(msg)); },
+      },
+    });
+    await browseEnvironments(makeFlowDeps(transport, { ownerCtx: ctx }).deps, ctx, ac.signal);
+    return warnings;
+  };
+
+  for (const badRepo of ["host/ /repo", "a//b", "/a/b", "a/b/"]) {
+    const before = updatePayloads.length;
+    const warnings = await runEdit(badRepo);
+    assert.equal(updatePayloads.length, before, `expected "${badRepo}" to be rejected`);
+    assert.ok(warnings.some((w) => /invalid repo line/i.test(w)), `expected warning for "${badRepo}", got ${JSON.stringify(warnings)}`);
+  }
+
+  for (const [spec, expected] of [
+    ["owner/repo", [{ owner: "owner", name: "repo" }]],
+    ["owner/repo@main", [{ owner: "owner", name: "repo", branch: "main" }]],
+    ["host/owner/repo", [{ host: "host", owner: "owner", name: "repo" }]],
+    ["host/owner/repo@dev", [{ host: "host", owner: "owner", name: "repo", branch: "dev" }]],
+  ]) {
+    const before = updatePayloads.length;
+    const warnings = await runEdit(spec);
+    assert.deepEqual(warnings, [], `unexpected warning for "${spec}": ${JSON.stringify(warnings)}`);
+    assert.equal(updatePayloads.length, before + 1, `expected update for "${spec}"`);
+    assert.deepEqual(updatePayloads.at(-1).repos, expected);
+  }
+});
+
+test("wave7 A2-9: base-image JSON tags trim values and reject padded keys identically via shared parseTagsInput", async () => {
+  const updatePayloads = [];
+  const wireBaseImage = makeWireBaseImage({
+    image_id: "img-a29",
+    display_name: "TagCheck",
+    visibility: 1,
+    resource_version: 1,
+    repos: [],
+    tags: {},
+  });
+  const { transport } = makeFakeTransport({
+    "/cloud-environments/environments/list": {
+      environment_summaries: [{ id: "img-a29", kind: 1, display_name: "TagCheck" }],
+    },
+    "/cloud-environments/environments/get": {
+      summary: { id: "img-a29", kind: 1, display_name: "TagCheck" },
+      details: { base_image: wireBaseImage },
+    },
+    "/cloud-environments/base-images/update": (body) => {
+      updatePayloads.push(body);
+      return { environment: wireBaseImage };
+    },
+  });
+
+  const runEditTags = async (tagsInput) => {
+    const warnings = [];
+    const ac = new AbortController();
+    let step = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          step += 1;
+          if (step === 1) return pickOption(options, "TagCheck");
+          if (step === 2) return "Actions";
+          if (step === 3) return pickOption(options, "Edit metadata");
+          if (step === 4) return "Keep current";
+          ac.abort();
+          return undefined;
+        },
+        input: async (title) => (title.startsWith("Tags") ? tagsInput : ""),
+        approve: async () => "once",
+        notify: (msg, level) => { if (level === "warning") warnings.push(String(msg)); },
+      },
+    });
+    await browseEnvironments(makeFlowDeps(transport, { ownerCtx: ctx }).deps, ctx, ac.signal);
+    return warnings;
+  };
+
+  const okWarnings = await runEditTags('{"env":" prod "}');
+  assert.deepEqual(okWarnings, []);
+  assert.equal(updatePayloads.length, 1);
+  assert.deepEqual(updatePayloads[0].tags, { env: "prod" });
+
+  const badWarnings = await runEditTags('{" env ":"prod"}');
+  assert.equal(updatePayloads.length, 1);
+  assert.ok(badWarnings.some((w) => /tag/i.test(w)), `expected padded-key rejection warning, got ${JSON.stringify(badWarnings)}`);
 });

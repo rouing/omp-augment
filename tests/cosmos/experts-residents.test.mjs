@@ -45,7 +45,7 @@ import {
   COSMOS_TOOL_TIERS,
   checkCosmosToolCall,
 } from "../../cosmos/guards.ts";
-import { RESIDENT_LIFECYCLE_TOOLS } from "./helpers.mjs";
+import { RESIDENT_LIFECYCLE_TOOLS, makeToolsRuntime } from "./helpers.mjs";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
 import {
   budgetedListPayload,
@@ -61,7 +61,9 @@ import {
   requestMaskedSecretInput,
 } from "../../cosmos/ui-core.ts";
 import {
+  MAX_EXPERT_PAGES,
   createExpertsResidentsFlows,
+  loadAllExperts,
   runCreateExpertFlow,
   runCreateResidentFlow,
   runDeleteExpertFlow,
@@ -576,11 +578,12 @@ function makeFlowDeps({ client, ownerRef, epochRef, settings = makeSettings(), i
     loadSettings: () => settings,
     getTransport: async () => makeFlowTransport(client, initialExpert),
     attachSession: async () => {},
-    runtime: {
+    runtime: makeToolsRuntime({
+      registerQueuedPromptDrainer: () => {},
       getLifecycleSignal: () => new AbortController().signal,
       getOwnerContext: () => ownerRef.current,
       getSessionEpoch: () => epochRef.current,
-    },
+    }),
   };
 }
 
@@ -1223,10 +1226,10 @@ test("tools: COSMOS_TOOL_TIERS parity, registration metadata, RPC/subagent block
 
   const mock = makeMockPi();
   let enableLifecycle = false;
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: enableLifecycle }) }),
     transportFactory: makeFakeTransport({}).transportFactory,
-  });
+  }));
 
   const listTool = mock.state.tools.get("cosmos_list_resident_versions");
   const expertTool = mock.state.tools.get("cosmos_manage_expert");
@@ -1260,7 +1263,7 @@ test("tools: COSMOS_TOOL_TIERS parity, registration metadata, RPC/subagent block
 
 test("tools: cosmos_list_resident_versions handles list mode, single resourceVersion=0, and untrusted framing", async () => {
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/versions/list": {
@@ -1290,7 +1293,7 @@ test("tools: cosmos_list_resident_versions handles list mode, single resourceVer
         },
       }),
     }).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_list_resident_versions");
   const listRes = await tool.execute("tc-rv-list", { residentId: SYNTHETIC_IDS.resident }, undefined, undefined, makeTuiCtx());
   const listPayload = JSON.parse(listRes.content[0].text);
@@ -1336,7 +1339,7 @@ test("tools: cosmos_manage_expert happy paths, untruncated approval prompts, and
 
   let expertGetCalls = 0;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/get": () => {
@@ -1374,7 +1377,7 @@ test("tools: cosmos_manage_expert happy paths, untruncated approval prompts, and
         return { expert: toRawExpert(makeParsedExpert({ expertId: longExpertId, slug: longSlug })) };
       },
     }).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_manage_expert");
   const ctx = makeTuiCtx({
     ui: {
@@ -1498,7 +1501,7 @@ test("tools: cosmos_manage_resident create, update (clear* flags & conflict), an
   const longPoolId = `pool-${"p".repeat(520)}`;
   let residentGetCalls = 0;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/get": () => {
@@ -1519,7 +1522,7 @@ test("tools: cosmos_manage_resident create, update (clear* flags & conflict), an
         resident: toRawResident(makeParsedResident({ residentId: longResidentId, resourceVersion: 6 })),
       }),
     }).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_manage_resident");
   const ctx = makeTuiCtx({
     ui: {
@@ -1650,7 +1653,7 @@ test("tools/destructive: expert delete, resident soft/hard delete prompts, faile
   let failNext = false;
 
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/get": () => ({
@@ -1675,7 +1678,7 @@ test("tools/destructive: expert delete, resident soft/hard delete prompts, faile
           : { deleted_resident_ids: [SYNTHETIC_IDS.resident], failed_resident_ids: [] };
       },
     }).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_delete_resource");
   const ctx = makeTuiCtx({
     ui: {
@@ -2361,7 +2364,7 @@ test("prompts: A-1/A-4/A-9 privileged fields and full payloads in both full & co
   const longInitialMessage = `Start task ${"M".repeat(600)} END_INIT`;
 
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/create": { expert: toRawExpert(makeParsedExpert()) },
@@ -2369,7 +2372,7 @@ test("prompts: A-1/A-4/A-9 privileged fields and full payloads in both full & co
       "/cloud-residents/residents/get": { resident: toRawResident(makeParsedResident({ scope: "USER", resourceVersion: 5 })) },
       "/cloud-residents/residents/update": { resident: toRawResident(makeParsedResident({ scope: "TENANT", resourceVersion: 6 })) },
     }).transportFactory,
-  });
+  }));
   const expertTool = mock.state.tools.get("cosmos_manage_expert");
   const residentTool = mock.state.tools.get("cosmos_manage_resident");
   const ctx = makeTuiCtx({
@@ -2765,7 +2768,7 @@ test("tools: A-7 hardened LLM argument boundary (normalized keys, [REDACTED] key
   let approvals = 0;
   let httpCalls = 0;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/create": () => { httpCalls += 1; return { expert: toRawExpert(makeParsedExpert()) }; },
@@ -2777,7 +2780,7 @@ test("tools: A-7 hardened LLM argument boundary (normalized keys, [REDACTED] key
       "/cloud-experts/experts/get": () => { httpCalls += 1; return { expert: toRawExpert(makeParsedExpert()) }; },
       "/cloud-residents/residents/get": () => { httpCalls += 1; return { resident: toRawResident(makeParsedResident()) }; },
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx({
     ui: {
       approve: async () => {
@@ -2863,7 +2866,7 @@ test("reconcileDeletion/ui/destructive: A-8 empty, mismatched, and conflicting d
   // LLM destructive reports error for empty, mismatched, and conflicting delete responses.
   let expResp = { deletedExpertIds: [], failedExpertIds: [] };
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/get": () => ({ expert: toRawExpert(makeParsedExpert()) }),
@@ -2872,7 +2875,7 @@ test("reconcileDeletion/ui/destructive: A-8 empty, mismatched, and conflicting d
         failed_expert_ids: expResp.failedExpertIds,
       }),
     }).transportFactory,
-  });
+  }));
   const delTool = mock.state.tools.get("cosmos_delete_resource");
   const approveCtx = makeTuiCtx({ ui: { approve: async () => "once" } });
 
@@ -2900,6 +2903,8 @@ test("reconcileDeletion/ui/destructive: A-8 empty, mismatched, and conflicting d
   ownerRef.current = tuiCtx;
   const deps = makeFlowDeps({
     client: {
+      getExpert: async () => makeParsedExpert(),
+      getResident: async () => makeParsedResident(),
       deleteExperts: async () => ({ deletedExpertIds: [], failedExpertIds: [] }),
       deleteResidents: async () => ({ deletedResidentIds: [], failedResidentIds: [] }),
     },
@@ -2920,7 +2925,7 @@ test("restore: A-10 restore never calls /get in tools or TUI browse; active refu
   const prompts = [];
 
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/get": () => { getExpertCalls += 1; return { expert: toRawExpert(makeParsedExpert()) }; },
@@ -2930,7 +2935,7 @@ test("restore: A-10 restore never calls /get in tools or TUI browse; active refu
       "/cloud-experts/experts/restore": (body) => ({ expert: toRawExpert(makeParsedExpert({ expertId: body.expert_id })) }),
       "/cloud-residents/residents/restore": (body) => ({ resident: toRawResident(makeParsedResident({ residentId: body.resident_id })) }),
     }).transportFactory,
-  });
+  }));
   const expertTool = mock.state.tools.get("cosmos_manage_expert");
   const residentTool = mock.state.tools.get("cosmos_manage_resident");
   const ctx = makeTuiCtx({
@@ -2982,11 +2987,12 @@ test("restore: A-10 restore never calls /get in tools or TUI browse; active refu
         "/cloud-residents/residents/get": () => { browseGets += 1; return { resident: toRawResident(deletedResident) }; },
       }).transport,
     attachSession: async () => {},
-    runtime: {
+    runtime: makeToolsRuntime({
+      registerQueuedPromptDrainer: () => {},
       getLifecycleSignal: () => new AbortController().signal,
       getOwnerContext: () => undefined,
       getSessionEpoch: () => 1,
-    },
+    }),
     startBackgroundPoll: () => {},
     showSessionActions: async () => {},
   });
@@ -3028,7 +3034,7 @@ test("tools: A-12/A-13/A-14/A-15 budget caps, resourceVersion/deletedAt, version
     const hugeDesc = "A".repeat(40_000);
     const manyTags = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`tag_${i}`, "v".repeat(200)]));
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings() }),
       transportFactory: makeFakeTransport({
         "/cloud-residents/residents/versions/list": {
@@ -3057,7 +3063,7 @@ test("tools: A-12/A-13/A-14/A-15 budget caps, resourceVersion/deletedAt, version
           },
         }),
       }).transportFactory,
-    });
+    }));
     const rvTool = mock.state.tools.get("cosmos_list_resident_versions");
     const listRes = await rvTool.execute("tc-a12-list", { residentId: SYNTHETIC_IDS.resident }, undefined, undefined, makeTuiCtx());
     assert.ok(listRes.content[0].text.length <= MAX_TRANSCRIPT_TOTAL_CHARS);
@@ -3087,14 +3093,14 @@ test("tools: A-12/A-13/A-14/A-15 budget caps, resourceVersion/deletedAt, version
       },
     });
     const resItem = makeParsedResident({ resourceVersion: 9, deletedAt: "2026-12-04T00:00:00Z" });
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings() }),
       transportFactory: makeFakeTransport({
         "/cloud-experts/experts/get": { expert: toRawExpert(exp) },
         "/cloud-experts/experts/list": { experts: [toRawExpert(exp)] },
         "/cloud-residents/residents/list": { residents: [toRawResident(resItem)] },
       }).transportFactory,
-    });
+    }));
     const getExp = JSON.parse((await mock.state.tools.get("cosmos_get_expert").execute("tc-a13-ge", { expertId: exp.expertId, includePrompt: true }, undefined, undefined, makeTuiCtx())).content[0].text);
     assert.equal(getExp.expert.resourceVersion, 11);
     assert.equal(getExp.expert.deletedAt, "2026-12-03T00:00:00Z");
@@ -3112,14 +3118,14 @@ test("tools: A-12/A-13/A-14/A-15 budget caps, resourceVersion/deletedAt, version
   // A-14: version 0 works in cosmos_list_expert_versions; unsafe int64 returns 502 INVALID_RESPONSE; mismatched GET rejected.
   {
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, {
+    registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings() }),
       transportFactory: makeFakeTransport({
         "/cloud-experts/experts/versions/get": (body) => ({
           version: { resource_version: body.resource_version, scope: 1, config: toRawExpert(makeParsedExpert()).config },
         }),
       }).transportFactory,
-    });
+    }));
     const evTool = mock.state.tools.get("cosmos_list_expert_versions");
     const v0Out = await evTool.execute("tc-a14-v0", { expertId: SYNTHETIC_IDS.expert, resourceVersion: 0 }, undefined, undefined, makeTuiCtx());
     assert.equal(v0Out.isError, undefined);
@@ -3292,7 +3298,7 @@ test("B-1 & B-2: total output budgets <= 32,000 chars and untrusted framing acro
     modified_at: versionWithInjection.createdAt,
     config: toRawExpert({ expertId: "v", config: versionWithInjection.config }).config,
   };
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/get": { expert: toRawExpert(hugeExpert) },
@@ -3320,7 +3326,7 @@ test("B-1 & B-2: total output budgets <= 32,000 chars and untrusted framing acro
         versions: manyVersions.map((v) => ({ ...rawVersionWithInjection, resource_version: v.resourceVersion })),
       },
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx();
 
   // cosmos_get_expert (includePrompt: false and true)
@@ -3469,7 +3475,7 @@ test("B-3: builtin-only createExpert sends capability_source: 2 + derived capabi
   const prompts = [];
   const createCalls = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/create": (body) => {
@@ -3477,7 +3483,7 @@ test("B-3: builtin-only createExpert sends capability_source: 2 + derived capabi
         return { expert: toRawExpert(makeParsedExpert()) };
       },
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -3789,7 +3795,7 @@ test("B-7: cosmos_manage_resident schema nullability parity with OMP host null-s
 
   const updateCalls = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/get": { resident: toRawResident(makeParsedResident()) },
@@ -3798,7 +3804,7 @@ test("B-7: cosmos_manage_resident schema nullability parity with OMP host null-s
         return { resident: toRawResident(makeParsedResident({ resourceVersion: 6 })) };
       },
     }).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_manage_resident");
   const rootProps = tool.parameters.properties;
   const overridesProps = getObjectSchema(rootProps.overrides).properties;
@@ -4085,10 +4091,10 @@ test("B-14: 121-char name rejected before approval in TUI create/edit Expert & R
 
 test("B-15: cosmos_delete_resource description distinguishes restorable soft-delete from permanent deletion", () => {
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
     transportFactory: makeFakeTransport({}).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_delete_resource");
   assert.ok(tool, "cosmos_delete_resource must be registered");
   assert.match(tool.description, /soft-delete/i);
@@ -4117,7 +4123,7 @@ test("C-1 & S3-14: oversized input IDs reject at 2048 chars; oversized server-re
   let listExpertsMode = "empty_huge_token";
 
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/list": () => {
@@ -4149,7 +4155,7 @@ test("C-1 & S3-14: oversized input IDs reject at 2048 chars; oversized server-re
         versions: [{ resource_version: 3, scope: 2, config: { name: "v3", expert_id: SYNTHETIC_IDS.expert } }],
       },
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx();
 
   listExpertsMode = "empty_huge_token";
@@ -4417,7 +4423,7 @@ test("C-3: identifiers survive intact without clipping across detailExpert, exec
 
   // 600-char residentId, expertId, and runAsUserId survive intact in cosmos_list_resident_versions.
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/versions/list": {
@@ -4447,7 +4453,7 @@ test("C-3: identifiers survive intact without clipping across detailExpert, exec
         },
       },
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx();
   const listRes = await mock.state.tools.get("cosmos_list_resident_versions").execute(
     "tc-c3-rv-list",
@@ -4603,13 +4609,13 @@ test("wave0 S2-3: base_image resident patch deep-merges vm_config/resources, pre
   });
   const toolPrompts = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/get": { resident: toRawResident(currentParsed) },
       "/cloud-residents/residents/update": { resident: toRawResident(currentParsed) },
     }).transportFactory,
-  });
+  }));
   const toolCtx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -4735,13 +4741,13 @@ test("wave0 A-8/A-12/A-13: mixed vm_config + stale daemon_vm_id agrees across wi
   // A-8 + A-13: Tool approval prompt matches wire payload and tool descriptions mention APPROVAL_PAYLOAD_CAP_NOTE.
   const toolPrompts = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/get": { resident: mixedRaw },
       "/cloud-residents/residents/update": { resident: mixedRaw },
     }).transportFactory,
-  });
+  }));
   assert.ok(
     mock.state.tools.get("cosmos_manage_expert").description.includes(APPROVAL_PAYLOAD_CAP_NOTE),
     "cosmos_manage_expert description must include APPROVAL_PAYLOAD_CAP_NOTE",
@@ -4906,7 +4912,7 @@ test("A-12: cosmos_list_residents marks per-row 404 sessionsUnavailable on list 
   const resOk = { resident_id: "res-ok-01", scope: 1, config: { name: "Alive Resident" } };
   const resGone = { resident_id: "res-gone-02", scope: 1, config: { name: "Deleted Resident" } };
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/list": () => ({ residents: [resOk, resGone] }),
@@ -4928,7 +4934,7 @@ test("A-12: cosmos_list_residents marks per-row 404 sessionsUnavailable on list 
         };
       },
     }).transportFactory,
-  });
+  }));
   const tool = mock.state.tools.get("cosmos_list_residents");
   assert.ok(tool);
   const ctx = makeTuiCtx();
@@ -4967,7 +4973,7 @@ test("A-12: cosmos_list_residents marks per-row 404 sessionsUnavailable on list 
 test("wave5 S3-10: cosmos_stop_resident succeeds when getExpert fails with 404 while cosmos_start_resident still requires bound Expert", async () => {
   const prompts = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/get": () => ({
@@ -4989,7 +4995,7 @@ test("wave5 S3-10: cosmos_stop_resident succeeds when getExpert fails with 404 w
         resident: toRawResident(makeParsedResident()),
       }),
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -5027,7 +5033,7 @@ test("wave5 S3-16: empty-after-trim overrides.reasoningEffort and tag values >50
   let httpCalls = 0;
   const prompts = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/create": () => {
@@ -5039,7 +5045,7 @@ test("wave5 S3-16: empty-after-trim overrides.reasoningEffort and tag values >50
         return { expert: toRawExpert(makeParsedExpert()) };
       },
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
   const residentTool = mock.state.tools.get("cosmos_manage_resident");
   const expertTool = mock.state.tools.get("cosmos_manage_expert");
@@ -5077,7 +5083,7 @@ test("wave5 S3-16: empty-after-trim overrides.reasoningEffort and tag values >50
 test("wave5 S3-17: cosmos_manage_expert with non-empty envVarDeletes includes irreversible-secret-deletion warning header", async () => {
   const prompts = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-experts/experts/get": () => ({
@@ -5087,7 +5093,7 @@ test("wave5 S3-17: cosmos_manage_expert with non-empty envVarDeletes includes ir
         expert: toRawExpert(makeParsedExpert({ resourceVersion: 8 })),
       }),
     }).transportFactory,
-  });
+  }));
   const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
   const res = await mock.state.tools.get("cosmos_manage_expert").execute(
     "w5-s3-17-exp-del",
@@ -5113,7 +5119,7 @@ test("wave5 S3-12: cosmos_list_residents({ includeSessions: true }) caps fan-out
   const residentCount = 25;
   let sessionCalls = 0;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, {
+  registerCosmosTools(mock.pi, makeToolsRuntime({
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
       "/cloud-residents/residents/list": () => ({
@@ -5128,7 +5134,7 @@ test("wave5 S3-12: cosmos_list_residents({ includeSessions: true }) caps fan-out
         return { sessions: [] };
       },
     }).transportFactory,
-  });
+  }));
 
   const res = await mock.state.tools.get("cosmos_list_residents").execute(
     "w5-s3-12-sessions",
@@ -5141,4 +5147,160 @@ test("wave5 S3-12: cosmos_list_residents({ includeSessions: true }) caps fan-out
   assert.equal(sessionCalls, 20);
   assert.equal(res.details.sessionsEnrichmentTruncated, true);
   assert.equal(res.details.sessionsEnrichmentOmittedCount, residentCount - 20);
+});
+
+test("wave7 S4-11: loadAllExperts caps pagination at MAX_EXPERT_PAGES (20) and returns truncated: true", async () => {
+  assert.equal(MAX_EXPERT_PAGES, 20);
+  let calls = 0;
+  const { transport } = makeFakeTransport({
+    "/cloud-experts/experts/list": () => {
+      calls += 1;
+      return {
+        experts: [toRawExpert(makeParsedExpert({ expertId: `exp-page-${calls}` }))],
+        next_page_token: `tok-${calls}`,
+      };
+    },
+  });
+  const res = await loadAllExperts(transport, undefined, undefined);
+  assert.equal(calls, MAX_EXPERT_PAGES);
+  assert.equal(res.experts.length, MAX_EXPERT_PAGES);
+  assert.equal(res.truncated, true);
+});
+
+test("wave7 A2-9: Expert edit, Resident create, and Resident edit share parseTagsInput (trim values, reject padded keys)", async () => {
+  const ownerRef = { current: undefined };
+  const epochRef = { current: 1 };
+  const expertPatches = [];
+  const residentCreates = [];
+  const residentUpdates = [];
+  const rawExpert = toRawExpert(makeParsedExpert({ config: { ...makeParsedExpert().config, tags: { env: "old" } } }));
+  const rawResident = toRawResident(makeParsedResident({ config: { ...makeParsedResident().config, tags: { env: "old" } } }));
+  const { transport } = makeFakeTransport({
+    "/cloud-experts/experts/list": { experts: [rawExpert] },
+    "/cloud-experts/experts/get": { expert: rawExpert },
+    "/cloud-experts/experts/update": (body) => { expertPatches.push(body); return { expert: rawExpert }; },
+    "/cloud-residents/residents/get": { resident: rawResident },
+    "/cloud-residents/residents/create": (body) => { residentCreates.push(body); return { resident: rawResident }; },
+    "/cloud-residents/residents/update": (body) => { residentUpdates.push(body); return { resident: rawResident }; },
+  });
+  const deps = {
+    pi: { sendMessage: () => {} },
+    loadSettings: () => makeSettings(),
+    getTransport: async () => transport,
+    attachSession: async () => {},
+    runtime: makeToolsRuntime({
+      registerQueuedPromptDrainer: () => {},
+      getLifecycleSignal: () => new AbortController().signal,
+      getOwnerContext: () => ownerRef.current,
+      getSessionEpoch: () => epochRef.current,
+    }),
+  };
+
+  // Expert edit: trims value and renders key=value summary; rejects padded key
+  {
+    const picks = ["tags", "__apply__"];
+    const tagDescriptions = [];
+    const ctx = makeTuiCtx({
+      ui: {
+        searchSelect: async (_title, opts) => {
+          const { items } = await opts.search("");
+          tagDescriptions.push(items.find((i) => i.value === "tags")?.description);
+          return picks.shift();
+        },
+        editor: async () => '{"env":" prod "}',
+        approve: async () => "once",
+        notify: () => {},
+      },
+    });
+    ownerRef.current = ctx;
+    await runEditExpert(makeParsedExpert({ config: { ...makeParsedExpert().config, tags: { env: "old" } } }), ctx, deps);
+    assert.deepEqual(expertPatches[0].config.tags, { env: "prod" });
+    assert.deepEqual(tagDescriptions, ["env=old", "env=prod"]);
+  }
+  {
+    const warnings = [];
+    const selects = ["Tags", "Cancel"];
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async () => selects.shift(),
+        editor: async () => '{" env ":"prod"}',
+        approve: async () => "once",
+        notify: (msg, level) => { if (level === "warning") warnings.push(String(msg)); },
+      },
+    });
+    ownerRef.current = ctx;
+    await runEditExpert(makeParsedExpert(), ctx, deps);
+    assert.equal(expertPatches.length, 1);
+    assert.ok(warnings.some((w) => /tag/i.test(w)), `expected Expert padded-key warning, got ${JSON.stringify(warnings)}`);
+  }
+
+  // Resident create: trims value; rejects padded key
+  const runResidentCreate = async (tagsRaw) => {
+    const notifies = [];
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (title, opts) => {
+          if (title.includes("Scope")) return "USER (private to your user)";
+          if (title.startsWith("Select Bound Expert")) return opts[1].label;
+          if (title.includes("Overrides")) return "Skip (inherit bound Expert defaults)";
+          return opts[0].label;
+        },
+        input: async (title) => {
+          if (title.startsWith("Resident name")) return "Tag Resident";
+          if (title.startsWith("Bound Expert ID")) return SYNTHETIC_IDS.expert;
+          if (title.startsWith("Tags")) return tagsRaw;
+          return "";
+        },
+        approve: async () => "once",
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    ownerRef.current = ctx;
+    await runCreateResidentFlow(ctx, deps);
+    return notifies;
+  };
+  const crOk = await runResidentCreate('{"env":" prod "}');
+  assert.equal(residentCreates.length, 1, `expected resident create, notifies=${JSON.stringify(crOk)}`);
+  assert.deepEqual(residentCreates[0].config.tags, { env: "prod" });
+  const crBad = await runResidentCreate('{" env ":"prod"}');
+  assert.equal(residentCreates.length, 1);
+  assert.ok(crBad.some((n) => n.level === "warning" && /tag/i.test(n.msg)), `expected Resident create padded-key warning, got ${JSON.stringify(crBad)}`);
+
+  // Resident edit: trims value and renders key=value summary; rejects padded key
+  {
+    const picks = ["tags", "__apply__"];
+    const tagDescriptions = [];
+    const ctx = makeTuiCtx({
+      ui: {
+        searchSelect: async (_title, opts) => {
+          const { items } = await opts.search("");
+          tagDescriptions.push(items.find((i) => i.value === "tags")?.description);
+          return picks.shift();
+        },
+        editor: async () => '{"env":" prod "}',
+        approve: async () => "once",
+        notify: () => {},
+      },
+    });
+    ownerRef.current = ctx;
+    await runEditResidentFlow(SYNTHETIC_IDS.resident, ctx, deps);
+    assert.deepEqual(residentUpdates[0].config.tags, { env: "prod" });
+    assert.deepEqual(tagDescriptions, ["env=old", "env=prod"]);
+  }
+  {
+    const warnings = [];
+    const selects = ["Tags", "Cancel"];
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async () => selects.shift(),
+        editor: async () => '{" env ":"prod"}',
+        approve: async () => "once",
+        notify: (msg, level) => { if (level === "warning") warnings.push(String(msg)); },
+      },
+    });
+    ownerRef.current = ctx;
+    await runEditResidentFlow(SYNTHETIC_IDS.resident, ctx, deps);
+    assert.equal(residentUpdates.length, 1);
+    assert.ok(warnings.some((w) => /tag/i.test(w)), `expected Resident edit padded-key warning, got ${JSON.stringify(warnings)}`);
+  }
 });

@@ -178,8 +178,8 @@ test("AttachedTurnLock 1-slot prompt queue accepts one prompt, drains only match
     getAttachedAgentId: () => "agent-a",
   });
 
-  const first = { text: "hello", agentId: "agent-a", queuedAtMs: 100 };
-  const second = { text: "world", agentId: "agent-a", queuedAtMs: 200 };
+  const first = { agentId: "agent-a", text: "hello" };
+  const second = { agentId: "agent-a", text: "world" };
 
   assert.equal(lock.queuePrompt(first), true);
   assert.equal(lock.queuePrompt(second), false);
@@ -189,16 +189,37 @@ test("AttachedTurnLock 1-slot prompt queue accepts one prompt, drains only match
 
   assert.equal(lock.takeQueuedPrompt("agent-b"), undefined);
   assert.deepEqual(lock.takeQueuedPrompt("agent-a"), {
-    text: "hello",
     agentId: "agent-a",
-    queuedAtMs: 100,
+    text: "hello",
   });
   assert.equal(lock.takeQueuedPrompt("agent-a"), undefined);
 
-  assert.equal(lock.queuePrompt({ text: "clear me", agentId: "agent-a", queuedAtMs: 300 }), true);
+  assert.equal(lock.queuePrompt({ agentId: "agent-a", text: "clear me" }), true);
   lock.clearQueuedPrompt();
   assert.equal(lock.takeQueuedPrompt("agent-a"), undefined);
-  assert.equal(lock.queuePrompt({ text: "fresh", agentId: "agent-b", queuedAtMs: 400 }), true);
+  assert.equal(lock.queuePrompt({ agentId: "agent-b", text: "fresh" }), true);
+});
+
+test("AttachedTurnLock prompt queue preserves images copy and clears atomically", () => {
+  const lock = new AttachedTurnLock({
+    getAttachedAgentId: () => "agent-a",
+  });
+
+  const images = [{ type: "image", data: "aGVsbG8=" }];
+  assert.equal(lock.queuePrompt({ agentId: "agent-a", text: "look", images }), true);
+  images.push({ type: "image", data: "ZXh0cmE=" });
+
+  const taken = lock.takeQueuedPrompt("agent-a");
+  assert.deepEqual(taken, {
+    agentId: "agent-a",
+    text: "look",
+    images: [{ type: "image", data: "aGVsbG8=" }],
+  });
+  assert.equal(lock.takeQueuedPrompt("agent-a"), undefined);
+
+  assert.equal(lock.queuePrompt({ agentId: "agent-a", text: "discard", images: [{ type: "image", data: "eA==" }] }), true);
+  lock.clearQueuedPrompt();
+  assert.equal(lock.takeQueuedPrompt("agent-a"), undefined);
 });
 
 test("AttachedTurnLock vacates slot and suppresses onReleased on lifecycle abort (with and without re-acquire)", () => {

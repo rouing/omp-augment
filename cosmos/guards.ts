@@ -95,11 +95,12 @@ export type CosmosToolCallBlockResult = { block: true; reason: string } | undefi
 
 export type CosmosGuardedTuiMutationResult<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string }
+  | { ok?: never; executed: false; cancelled: true; reason: string };
 
 export interface CosmosGuardedMutationCancel {
   readonly cancelled: true;
-  readonly reason: string;
+  readonly reason?: string;
 }
 
 function isPreparedCancelled(value: unknown): value is CosmosGuardedMutationCancel {
@@ -108,8 +109,7 @@ function isPreparedCancelled(value: unknown): value is CosmosGuardedMutationCanc
     value !== null &&
     "cancelled" in value &&
     value.cancelled === true &&
-    "reason" in value &&
-    typeof value.reason === "string"
+    (!("reason" in value) || value.reason === undefined || typeof value.reason === "string")
   );
 }
 
@@ -226,17 +226,17 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
     return { ok: false, reason: initialOwnerGate.reason };
   }
   if (opts.signal?.aborted) {
-    return { ok: false, reason: `Blocked ${opts.action}: cancelled before preparation (signal aborted).` };
+    return { executed: false, cancelled: true, reason: `Blocked ${opts.action}: cancelled before preparation (signal aborted).` };
   }
   const initialEpoch = opts.getSessionEpoch();
 
   const preparedResult = opts.prepare ? await opts.prepare() : (undefined as TPrepared);
   if (isPreparedCancelled(preparedResult)) {
-    return { ok: false, reason: preparedResult.reason };
+    return { executed: false, cancelled: true, reason: preparedResult.reason ?? "Cancelled." };
   }
   const prepared = preparedResult;
   if (opts.signal?.aborted) {
-    return { ok: false, reason: `Blocked ${opts.action}: cancelled before approval (signal aborted).` };
+    return { executed: false, cancelled: true, reason: `Blocked ${opts.action}: cancelled before approval (signal aborted).` };
   }
   const preApprovalOwnerGate = assertInteractiveTuiMainSession(opts.getOwnerContext(), opts.action);
   if (!preApprovalOwnerGate.ok) {
@@ -248,10 +248,7 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
 
   const prompt = opts.buildPrompt(prepared);
   const approval = await requestOneShotApproval(opts.ctx, prompt, opts.signal);
-  if (!approval.approved) {
-    return { ok: false, reason: approval.reason };
-  }
-
+  // Check owner and session epoch before abort/deny so session switches always notify and never look like aborts.
   const recheckGate = assertInteractiveTuiMainSession(opts.getOwnerContext(), opts.action);
   if (!recheckGate.ok) {
     return { ok: false, reason: recheckGate.reason };
@@ -260,7 +257,10 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
     return { ok: false, reason: `Blocked ${opts.action}: session changed during approval.` };
   }
   if (opts.signal?.aborted) {
-    return { ok: false, reason: `Blocked ${opts.action}: cancelled (signal aborted during approval).` };
+    return { executed: false, cancelled: true, reason: `Blocked ${opts.action}: cancelled (signal aborted during approval).` };
+  }
+  if (!approval.approved) {
+    return { ok: false, reason: approval.reason };
   }
 
   const value = await opts.execute(prepared);

@@ -34,6 +34,7 @@ import {
 import { pollAgentUntilSettled } from "../poller.ts";
 import { loadCosmosSettings, type CosmosSettings } from "../settings.ts";
 import { startCosmosSubagent } from "../subagent.ts";
+import type { AttachedTurnLease } from "../turn-lock.ts";
 import {
   ENRICHMENT_LIMITS,
   MAX_AGENT_NAME_CHARS,
@@ -266,40 +267,69 @@ function createFinishCreatedSession<TSchema, TObject extends TSchema>(
       attached = attachRes.saved;
       attachError = attachRes.error;
     }
-    return finishTurn({
-      transport: input.transport,
-      agentId: input.agentId,
-      initialStatus: input.initialStatus ?? "STARTING",
-      previousMessageIds: new Set<string>(),
-      shouldWait: input.shouldWait,
-      pollTimeoutSeconds: input.pollTimeoutSeconds,
-      settings: input.settings,
-      pollSignal: input.pollSignal,
-      onUpdate: input.onUpdate,
-      ctx: input.ctx ?? runtime.getOwnerContext?.(),
-      extraFields: {
-        agentName: displayAgentName,
-        attached,
-        ...(attachError ? { attachError } : {}),
-      },
-      onPollSettled: (pollResult) => {
-        if (!attached || input.pollSignal?.aborted || pollResult.aborted) return undefined;
-        const newestMessageId = pollResult.messages.at(-1)?.id;
-        const syncRes = trySaveAttachment(
-          pi,
-          {
-            version: 1,
-            action: "sync",
-            agentId: input.agentId,
-            lastStatus: pollResult.status,
-            ...(newestMessageId ? { lastMessageId: newestMessageId } : {}),
-            updatedAt: new Date().toISOString(),
-          },
-          runtime.onAttachment,
-        );
-        return syncRes.error && !attachError ? { attachError: syncRes.error } : undefined;
-      },
-    });
+    let turnLease: AttachedTurnLease | undefined;
+    if (input.attach && attached && input.shouldWait) {
+      turnLease = runtime.turnLock.tryAcquire(input.agentId, runtime.getLifecycleSignal()) ?? undefined;
+      if (!turnLease) {
+        return makeJsonResult({
+          agentId: displayAgentId,
+          agentName: displayAgentName,
+          status: input.initialStatus ?? "STARTING",
+          settled: false,
+          timedOut: false,
+          aborted: false,
+          unknownStateCutoff: false,
+          transcript: "",
+          truncatedCount: 0,
+          totalTruncated: false,
+          attached: true,
+          ...(attachError ? { attachError } : {}),
+          pollError: "Attached session turn lock is busy; skipped polling.",
+        });
+      }
+    }
+    const pollSignal = turnLease
+      ? (combineSignals(turnLease.signal, input.pollSignal) ?? turnLease.signal)
+      : input.pollSignal;
+    try {
+      return await finishTurn({
+        transport: input.transport,
+        agentId: input.agentId,
+        initialStatus: input.initialStatus ?? "STARTING",
+        previousMessageIds: new Set<string>(),
+        shouldWait: input.shouldWait,
+        pollTimeoutSeconds: input.pollTimeoutSeconds,
+        settings: input.settings,
+        pollSignal,
+        onUpdate: input.onUpdate,
+        ctx: input.ctx ?? runtime.getOwnerContext?.(),
+        extraFields: {
+          agentName: displayAgentName,
+          attached,
+          ...(attachError ? { attachError } : {}),
+        },
+        onPollSettled: (pollResult) => {
+          const isCurrent = turnLease ? turnLease.isCurrent() : true;
+          if (!attached || !isCurrent || pollSignal?.aborted || pollResult.aborted) return undefined;
+          const newestMessageId = pollResult.messages.at(-1)?.id;
+          const syncRes = trySaveAttachment(
+            pi,
+            {
+              version: 1,
+              action: "sync",
+              agentId: input.agentId,
+              lastStatus: pollResult.status,
+              ...(newestMessageId ? { lastMessageId: newestMessageId } : {}),
+              updatedAt: new Date().toISOString(),
+            },
+            runtime.onAttachment,
+          );
+          return syncRes.error && !attachError ? { attachError: syncRes.error } : undefined;
+        },
+      });
+    } finally {
+      turnLease?.release();
+    }
   };
 }
 
@@ -372,6 +402,13 @@ function createReadToolRegistrar<TSchema, TObject extends TSchema>(
   };
 }
 
+const ATTACHED_TURN_BUSY_MESSAGE =
+  "Cannot send message to attached Cosmos session while another turn is already in flight.";
+
+function isTargetingAttached(targetAgentId: string | undefined, runtime: CosmosToolsRuntime): targetAgentId is string {
+  return targetAgentId !== undefined && runtime.getAttachment?.()?.agentId === targetAgentId;
+}
+
 async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
   tool: CosmosMutatingToolSpec<TObject, TInput, TResult, TApplied>;
   rawParams: unknown;
@@ -383,15 +420,32 @@ async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
   getTransport: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
 }): Promise<CosmosToolResult> {
   const { tool, rawParams, signal, onUpdate, ctx, runtime, loadSettings, getTransport } = args;
-  const opSignal = combineSignals(signal, runtime.getLifecycleSignal?.()) ?? new AbortController().signal;
+  const lifecycleSignal = runtime.getLifecycleSignal();
+  const opSignal = combineSignals(signal, lifecycleSignal) ?? lifecycleSignal;
   const onProgress = onUpdate
     ? (message: string) => {
         const cleaned = neutralizeText(message);
         onUpdate({ content: [{ type: "text", text: cleaned }], details: { status: cleaned } });
       }
     : undefined;
+  let turnLease: AttachedTurnLease | undefined;
+  let execSignal: AbortSignal = opSignal;
+  const ensureAttachedTurnLock = (agentId: string) => {
+    if (!turnLease && isTargetingAttached(agentId, runtime)) {
+      const acquired = runtime.turnLock.tryAcquire(agentId, lifecycleSignal);
+      if (!acquired) return { ok: false as const, reason: ATTACHED_TURN_BUSY_MESSAGE };
+      turnLease = acquired;
+      execSignal = combineSignals(acquired.signal, signal) ?? acquired.signal;
+      return { ok: true as const, signal: execSignal };
+    }
+    if (turnLease && !turnLease.isCurrent()) {
+      return { ok: false as const, reason: "Attached session changed before dispatch." };
+    }
+    return { ok: true as const, signal: execSignal };
+  };
   let transport: CosmosTransport;
   let input: TInput;
+  let targetAgentId: string | undefined;
   let prepared: PreparedCosmosMutation<TResult, TApplied>;
   let builtPrompt: CosmosApprovalPrompt;
   try {
@@ -400,7 +454,19 @@ async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
     if (initialBlock) return makeErrorResult(initialBlock.reason);
     if (opSignal.aborted) return makeErrorResult(`${tool.name} cancelled (signal aborted).`);
     transport = await getTransport(ctx, settings);
-    input = await tool.parseInput({ params: asParamsRecord(rawParams), signal: opSignal, onUpdate, ctx, settings, transport });
+    input = await tool.parseInput({
+      params: asParamsRecord(rawParams),
+      signal: opSignal,
+      onUpdate,
+      ctx,
+      settings,
+      transport,
+      ensureAttachedTurnLock,
+    });
+    targetAgentId = tool.attachedTurnTarget?.(input);
+    if (isTargetingAttached(targetAgentId, runtime) && runtime.turnLock.isInFlight()) {
+      return makeErrorResult(ATTACHED_TURN_BUSY_MESSAGE);
+    }
     const outcome = await tool.spec.prepare({ input, transport, settings, signal: opSignal, onProgress });
     if (!outcome.ok) return makeErrorResult(outcome.reason);
     prepared = outcome.prepared;
@@ -421,12 +487,20 @@ async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
   if (opSignal.aborted) {
     return makeErrorResult(`${tool.name} cancelled (session changed or signal aborted during approval).`);
   }
-  const executed = await executePreparedMutation(prepared, tool.spec.actionLabel, freshSettings, opSignal);
-  if (!executed.ok) return executed.error;
   try {
-    return await tool.presentResult({ input, result: executed.result, ctx, settings: freshSettings, transport, signal: opSignal, onUpdate });
-  } catch (err) {
-    return makeErrorResult(formatFollowUpError(err, tool.spec.actionLabel));
+    if (targetAgentId) {
+      const gate = ensureAttachedTurnLock(targetAgentId);
+      if (!gate.ok) return makeErrorResult(gate.reason);
+    }
+    const executed = await executePreparedMutation(prepared, tool.spec.actionLabel, freshSettings, execSignal);
+    if (!executed.ok) return executed.error;
+    try {
+      return await tool.presentResult({ input, result: executed.result, ctx, settings: freshSettings, transport, signal: execSignal, onUpdate });
+    } catch (err) {
+      return makeErrorResult(formatFollowUpError(err, tool.spec.actionLabel));
+    }
+  } finally {
+    turnLease?.release();
   }
 }
 
@@ -976,18 +1050,23 @@ function registerSendMessageTool<TSchema, TObject extends TSchema>(
       { additionalProperties: false },
     ),
     spec: sendMessageMutationSpec,
-    parseInput: ({ params, settings }) => ({
-      agentId: validateRequiredId(params.agentId, "agentId"),
-      message: validateRequiredMessage(params.message),
-      wait: readOptionalBoolean(params, "wait"),
-      pollTimeoutSeconds: clampInteger(
-        params.pollTimeoutSeconds,
-        settings.pollTimeoutSeconds,
-        MIN_POLL_TIMEOUT_SECONDS,
-        MAX_POLL_TIMEOUT_SECONDS,
-        "pollTimeoutSeconds",
-      ),
-    }),
+    attachedTurnTarget: (input) => input.agentId,
+    parseInput: ({ params, settings, ensureAttachedTurnLock }) => {
+      const agentId = validateRequiredId(params.agentId, "agentId");
+      return {
+        agentId,
+        message: validateRequiredMessage(params.message),
+        wait: readOptionalBoolean(params, "wait"),
+        pollTimeoutSeconds: clampInteger(
+          params.pollTimeoutSeconds,
+          settings.pollTimeoutSeconds,
+          MIN_POLL_TIMEOUT_SECONDS,
+          MAX_POLL_TIMEOUT_SECONDS,
+          "pollTimeoutSeconds",
+        ),
+        beforeSend: () => ensureAttachedTurnLock(agentId),
+      };
+    },
     presentResult: ({ input, result, ctx, settings, transport, signal, onUpdate }) =>
       finishTurn({
         transport,

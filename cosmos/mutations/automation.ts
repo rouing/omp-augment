@@ -574,6 +574,16 @@ async function prepareProposeSkillVersion(
     );
   }
   const lockedResourceVersion = expectedResourceVersion ?? detail.skill.resourceVersion;
+  let latestVersion = detail.current;
+  if (!latestVersion) {
+    for (const v of detail.versions) {
+      if (!latestVersion || v.number > latestVersion.number) latestVersion = v;
+    }
+  }
+  const existingByPath = new Map((latestVersion?.files ?? []).map((file) => [file.path, file.content]));
+  const changedPaths = files
+    .filter((file) => existingByPath.get(file.path) !== file.content)
+    .map((file) => (existingByPath.has(file.path) ? `[edited] ${file.path}` : `[added] ${file.path}`));
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "propose_version", exact: true },
     { label: "Skill ID", value: detail.skill.skillId, exact: true },
@@ -582,6 +592,9 @@ async function prepareProposeSkillVersion(
       ? [{ label: "Expected Resource Version", value: String(lockedResourceVersion) }]
       : []),
     ...(changeNote !== undefined ? [{ label: "Change Note", value: changeNote, kind: "payload" as const }] : []),
+    ...(changedPaths.length > 0
+      ? [{ label: "Changed Files", value: "", kind: "json" as const, json: changedPaths }]
+      : []),
     ...buildSkillFileDisclosureFields(files),
   ];
   return preparedMutation({

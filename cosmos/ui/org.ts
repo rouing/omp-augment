@@ -1,188 +1,123 @@
 // Interactive UI flows for Cosmos Organization: Spaces, Projects, and Groups.
-// Acyclic leaf over client-core/format/guards/tools-shared/types/ui-core/ui/env-net.
+// Acyclic over client-core/format/mutations/tools-shared/types/ui-core.
 
 import {
-  CosmosApiError,
   asRawString,
-  isExplicitRejectionError,
   isPlainObject,
   redactSecretLeaves,
   sanitizeCosmosErrorMessage,
   type CosmosTransport,
 } from "../client-core.ts";
 import {
-  addGroupMembers,
-  addProjectAgent,
-  createGroup,
-  createProject,
-  createSpace,
-  deleteGroup,
-  deleteProject,
-  deleteSpace,
   getProject,
   listGroupMembers,
   listGroups,
   listProjects,
   listSpaces,
-  removeGroupMembers,
-  removeProjectAgent,
-  updateGroup,
-  updateSpace,
 } from "../client/org.ts";
 import {
   UNTRUSTED_GROUP_LABEL,
   UNTRUSTED_PROJECT_LABEL,
-  buildActionApprovalPrompt,
   cleanOneLine,
   formatUntrustedCardLines,
-  type ApprovalPromptField,
 } from "../format.ts";
-import { runGuardedTuiOnlyMutation } from "../guards.ts";
+import { deleteResourceMutationSpec } from "../mutations/destructive.ts";
+import { manageOrgMutationSpec, type ManageOrgResult } from "../mutations/org.ts";
+import { validateRequiredId, validateSingleLineInput } from "../tools-shared.ts";
 import {
-  resetSpaceFilterIfActive,
-  validateRequiredId,
-  validateSingleLineInput,
-} from "../tools-shared.ts";
-import {
-  COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
   MAX_GROUP_MEMBERS_BATCH,
   MAX_ORG_DESCRIPTION_CHARS,
   MAX_ORG_NAME_CHARS,
-  type AddGroupMembersResult,
-  type CosmosApprovalPrompt,
   type CosmosGroup,
   type CosmosGroupMember,
   type CosmosProject,
   type CosmosSpace,
-  type DeleteSpaceResult,
-  type RemoveGroupMembersResult,
 } from "../types.ts";
 import {
   MAX_LABEL_CHARS,
+  NO_FILTER_VALUE,
   pickFromList,
+  promptOptionalLineInput,
+  promptRequiredLineInput,
+  promptTextContent,
   runLinkInspection,
+  runUiMutation,
   showDetailCard,
   type CosmosCommandContextLike,
   type CosmosLinkInspectorDeps,
   type CosmosListItem,
+  type CosmosUiFlowDeps,
 } from "../ui-core.ts";
-import { promptTextContent, type CosmosUiFlowDeps } from "./env-net.ts";
 
-const NO_FILTER = Number.POSITIVE_INFINITY;
 const MAX_ORG_ID_CHARS = 2_048;
+const MAX_INSPECT_GROUP_MEMBERS = 20;
+const MANUAL_AGENT_SENTINEL = "__manual__";
 
-const DESTRUCTIVE_SPACE_HEADER = "DESTRUCTIVE — CANNOT BE UNDONE: permanently deletes this Cosmos space.";
-const DESTRUCTIVE_PROJECT_HEADER = "DESTRUCTIVE — CANNOT BE UNDONE: permanently deletes this Cosmos project.";
-const ACCESS_CHANGE_ADD_MEMBERS_HEADER =
-  "ACCESS CHANGE: adds principals to a Cosmos group, granting group-based access.";
-const ACCESS_CHANGE_REMOVE_MEMBERS_HEADER =
-  "ACCESS CHANGE: removes principals from a Cosmos group, revoking group-based access.";
-const DESTRUCTIVE_GROUP_HEADER =
-  "DESTRUCTIVE — CANNOT BE UNDONE — ACCESS CHANGE: permanently deletes this Cosmos group and revokes group-based access.";
+type SpaceMenuChoice =
+  | { readonly kind: "space"; readonly space: CosmosSpace }
+  | { readonly kind: "create" }
+  | { readonly kind: "clear_filter" };
 
-async function runOrgMutation<T>(opts: {
-  action: string;
-  deps: CosmosUiFlowDeps;
-  ctx: CosmosCommandContextLike;
-  opSignal: AbortSignal;
-  prompt: CosmosApprovalPrompt;
-  execute: () => Promise<T>;
-}): Promise<{ value: T } | undefined> {
-  try {
-    const outcome = await runGuardedTuiOnlyMutation<T>({
-      action: opts.action,
-      ctx: opts.ctx,
-      getOwnerContext: opts.deps.runtime.getOwnerContext,
-      getSessionEpoch: opts.deps.runtime.getSessionEpoch,
-      signal: opts.opSignal,
-      buildPrompt: () => opts.prompt,
-      execute: opts.execute,
-    });
-    if (!outcome.ok) {
-      if (!opts.opSignal.aborted) opts.ctx.ui?.notify?.(outcome.reason, "info");
-      return undefined;
-    }
-    return { value: outcome.value };
-  } catch (err) {
-    if (opts.opSignal.aborted) return undefined;
-    if (err instanceof CosmosApiError && err.status === 400 && err.message === COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG) {
-      opts.ctx.ui?.notify?.(COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG, "warning");
-      return undefined;
-    }
-    const details = sanitizeCosmosErrorMessage(err);
-    const msg = isExplicitRejectionError(err)
-      ? `${opts.action} was rejected (not applied). Details: ${details}`
-      : `${opts.action} outcome could not be confirmed (may have taken effect). Refresh before retrying. Details: ${details}`;
-    opts.ctx.ui?.notify?.(msg, "error");
-    return undefined;
-  }
+type ProjectMenuChoice =
+  | { readonly kind: "project"; readonly project: CosmosProject }
+  | { readonly kind: "create" };
+
+type GroupMenuChoice =
+  | { readonly kind: "group"; readonly group: CosmosGroup }
+  | { readonly kind: "create" };
+
+type OrgValidationResult<T> =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly value: T };
+
+interface PrincipalBatch {
+  readonly members: string[];
+  readonly serviceAccounts: string[];
 }
 
-async function promptLine(
-  ctx: CosmosCommandContextLike,
-  title: string,
-  fieldName: string,
-  maxLength: number,
-  opSignal: AbortSignal,
-  placeholder?: string,
-  optional = false,
-  displayName = false,
-): Promise<{ cancelled: true } | { cancelled: false; value: string | undefined }> {
-  if (typeof ctx.ui?.input !== "function") {
-    ctx.ui?.notify?.("This action requires interactive input support.", "warning");
-    return { cancelled: true };
-  }
-  const raw = await ctx.ui.input(title, placeholder, { signal: opSignal });
-  if (raw === undefined || opSignal.aborted) return { cancelled: true };
-  if (optional && raw.trim().length === 0) return { cancelled: false, value: undefined };
-  try {
-    return {
-      cancelled: false,
-      value: validateSingleLineInput(raw, fieldName, {
-        required: true,
-        maxLength,
-        ...(displayName ? { displayName: true } : {}),
-      }),
-    };
-  } catch (err) {
-    ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
-    return { cancelled: true };
-  }
-}
+type PrincipalBatchVerb = "add" | "remove";
+type ProjectAgentAction = "add_project_agent" | "remove_project_agent";
+type GroupMemberAction = "add_group_members" | "remove_group_members";
+type RemoveSelectionMode = "pick" | "manual";
 
-
-async function promptDescription(
+async function promptValidatedDescription(
   ctx: CosmosCommandContextLike,
   title: string,
   prefill: string,
   opSignal: AbortSignal,
-  blankKeepsPrefill: boolean,
-): Promise<{ cancelled: true } | { cancelled: false; value: string }> {
-  const raw = await promptTextContent(ctx, title, prefill, opSignal, {
-    inputPlaceholder: blankKeepsPrefill ? "Leave blank to keep current…" : "Optional description…",
-    blankKeepsPrefill,
-  });
+  opts: { readonly inputPlaceholder: string; readonly blankKeepsPrefill: boolean },
+): Promise<OrgValidationResult<string>> {
+  const raw = await promptTextContent(ctx, title, prefill, opSignal, opts);
   if (raw === undefined || opSignal.aborted) return { cancelled: true };
   if (raw.includes("\0")) {
     ctx.ui?.notify?.("Invalid description: must not contain NUL bytes.", "warning");
     return { cancelled: true };
   }
   if (raw.length > MAX_ORG_DESCRIPTION_CHARS) {
-    ctx.ui?.notify?.(`Invalid description: exceeds maximum length of ${MAX_ORG_DESCRIPTION_CHARS} characters.`, "warning");
+    ctx.ui?.notify?.(
+      `Invalid description: exceeds maximum length of ${MAX_ORG_DESCRIPTION_CHARS} characters.`,
+      "warning",
+    );
     return { cancelled: true };
   }
   return { cancelled: false, value: raw };
 }
 
-function parsePrincipalList(raw: string, fieldName: string): { ok: true; values: string[] } | { ok: false; error: string } {
+function parsePrincipalList(
+  raw: string,
+  fieldName: string,
+): { readonly ok: true; readonly values: string[] } | { readonly ok: false; readonly error: string } {
   const seen = new Set<string>();
   const values: string[] = [];
   for (const part of raw.split(/[,\r\n]+/)) {
     const trimmed = part.trim();
     if (trimmed.length === 0) continue;
     try {
-      const validated = validateSingleLineInput(trimmed, fieldName, { required: true, maxLength: MAX_ORG_ID_CHARS });
-      if (validated !== undefined && !seen.has(validated)) {
+      const validated = validateSingleLineInput(trimmed, fieldName, {
+        required: true,
+        maxLength: MAX_ORG_ID_CHARS,
+      });
+      if (!seen.has(validated)) {
         seen.add(validated);
         values.push(validated);
       }
@@ -195,17 +130,29 @@ function parsePrincipalList(raw: string, fieldName: string): { ok: true; values:
 
 async function promptGroupPrincipalBatch(
   ctx: CosmosCommandContextLike,
-  verb: "add" | "remove",
+  verb: PrincipalBatchVerb,
   opSignal: AbortSignal,
-): Promise<{ members: string[]; serviceAccounts: string[] } | undefined> {
-  const rawMembers = await promptTextContent(ctx, `Member user IDs to ${verb} (comma or newline separated; blank for none)`, "", opSignal, { inputPlaceholder: "user-id-1, user-id-2" });
+): Promise<PrincipalBatch | undefined> {
+  const rawMembers = await promptTextContent(
+    ctx,
+    `Member user IDs to ${verb} (comma or newline separated; blank for none)`,
+    "",
+    opSignal,
+    { inputPlaceholder: "user-id-1, user-id-2" },
+  );
   if (rawMembers === undefined || opSignal.aborted) return undefined;
   const membersRes = parsePrincipalList(rawMembers, "members");
   if (!membersRes.ok) {
     ctx.ui?.notify?.(membersRes.error, "warning");
     return undefined;
   }
-  const rawSa = await promptTextContent(ctx, `Service account names to ${verb} (comma or newline separated; optional)`, "", opSignal, { inputPlaceholder: "svc-name-1, svc-name-2" });
+  const rawSa = await promptTextContent(
+    ctx,
+    `Service account names to ${verb} (comma or newline separated; optional)`,
+    "",
+    opSignal,
+    { inputPlaceholder: "svc-name-1, svc-name-2" },
+  );
   if (rawSa === undefined || opSignal.aborted) return undefined;
   const saRes = parsePrincipalList(rawSa, "serviceAccounts");
   if (!saRes.ok) {
@@ -218,69 +165,68 @@ async function promptGroupPrincipalBatch(
     return undefined;
   }
   if (total > MAX_GROUP_MEMBERS_BATCH) {
-    ctx.ui?.notify?.(`Batch exceeds maximum size of ${MAX_GROUP_MEMBERS_BATCH} entries (${total} provided).`, "warning");
+    ctx.ui?.notify?.(
+      `Batch exceeds maximum size of ${MAX_GROUP_MEMBERS_BATCH} entries (${total} provided).`,
+      "warning",
+    );
     return undefined;
   }
   return { members: membersRes.values, serviceAccounts: saRes.values };
 }
 
-function createFields(label: string, name: string, description: string): ApprovalPromptField[] {
-  return [
-    { label, value: name, exact: true },
-    ...(description.length > 0 ? [{ label: "Description", value: description, kind: "payload" as const }] : []),
-  ];
+async function runOrgAction(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+  params: Record<string, unknown>,
+): Promise<ManageOrgResult | undefined> {
+  const outcome = await runUiMutation({
+    spec: manageOrgMutationSpec,
+    input: { params },
+    deps,
+    ctx,
+    transport,
+    opSignal,
+  });
+  return outcome.executed ? outcome.result : undefined;
 }
 
 // --- Spaces ---
 
-export async function browseSpaces(
+async function createSpaceFlow(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const settings = deps.loadSettings(ctx);
-  const transport = await deps.getTransport(ctx, settings);
-  const res = await listSpaces(transport, opSignal);
-  if (opSignal.aborted) return;
-  if (res.unavailable) {
-    ctx.ui?.notify?.("Cosmos Spaces are unavailable on this tenant.", "info");
-    return;
+  const name = await promptRequiredLineInput(ctx, "New space display name", {
+    fieldName: "displayName",
+    maxLength: MAX_ORG_NAME_CHARS,
+    signal: opSignal,
+    placeholder: "Display name…",
+    displayName: true,
+  });
+  if (name === undefined) return;
+  const res = await runOrgAction(deps, ctx, transport, opSignal, {
+    action: "create_space",
+    displayName: name,
+  });
+  if (res?.action === "create_space") {
+    ctx.ui?.notify?.(
+      `Created Cosmos space ${cleanOneLine(res.space.spaceId)} ("${cleanOneLine(res.space.displayName, "", 80)}").`,
+      "info",
+    );
   }
-  type Choice = { kind: "space"; space: CosmosSpace } | { kind: "create" } | { kind: "clear_filter" };
-  const items: Array<CosmosListItem<Choice>> = [
-    ...res.spaces.map((space): CosmosListItem<Choice> => ({
-      label: cleanOneLine(space.displayName || space.slug || space.spaceId, space.spaceId, MAX_LABEL_CHARS),
-      description: `slug:${cleanOneLine(space.slug, "none")} · id:${cleanOneLine(space.spaceId)} · pinned:${space.pinnedExpertIds.length}`,
-      searchText: `${space.displayName} ${space.slug} ${space.spaceId}`,
-      value: { kind: "space", space },
-    })),
-    { label: "+ Create space", description: "Create a new Cosmos Space", value: { kind: "create" } },
-    { label: "All spaces (clear filter)", description: "Show Experts, Sessions, and Residents across all Spaces", value: { kind: "clear_filter" } },
-  ];
-  const choice = await pickFromList(ctx, "Cosmos Spaces", items, { noun: "spaces", signal: opSignal });
-  if (!choice || opSignal.aborted) return;
+}
 
-  if (choice.kind === "clear_filter") {
-    deps.runtime.setSelectedSpaceId?.("all");
-    ctx.ui?.notify?.("Active Cosmos Space filter set to all spaces.", "info");
-    return;
-  }
-
-  if (choice.kind === "create") {
-    const nameRes = await promptLine(ctx, "New space display name", "displayName", MAX_ORG_NAME_CHARS, opSignal, "Display name…", false, true);
-    if (nameRes.cancelled || !nameRes.value) return;
-    const displayName = nameRes.value;
-    const out = await runOrgMutation<CosmosSpace>({
-      action: "create Cosmos space",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Create Cosmos space", [{ label: "Display Name", value: displayName, exact: true }]),
-      execute: () => createSpace(transport, { displayName, signal: opSignal }),
-    });
-    if (out) ctx.ui?.notify?.(`Created Cosmos space ${cleanOneLine(out.value.spaceId)} ("${cleanOneLine(out.value.displayName, "", 80)}").`, "info");
-    return;
-  }
-
-  const { space } = choice;
+async function handleSpaceAction(
+  space: CosmosSpace,
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
   const action = await showDetailCard(ctx, {
     title: cleanOneLine(space.displayName || space.slug || space.spaceId, space.spaceId, MAX_LABEL_CHARS),
     lines: [
@@ -309,58 +255,115 @@ export async function browseSpaces(
   }
 
   if (action === "rename") {
-    const nameRes = await promptLine(ctx, `Rename space (current: ${cleanOneLine(space.displayName, "(unnamed)", 40)})`, "displayName", MAX_ORG_NAME_CHARS, opSignal, space.displayName, false, true);
-    if (nameRes.cancelled || !nameRes.value) return;
-    const nextName = nameRes.value;
+    const nextName = await promptRequiredLineInput(
+      ctx,
+      `Rename space (current: ${cleanOneLine(space.displayName, "(unnamed)", 40)})`,
+      {
+        fieldName: "displayName",
+        maxLength: MAX_ORG_NAME_CHARS,
+        signal: opSignal,
+        placeholder: space.displayName,
+        displayName: true,
+      },
+    );
+    if (nextName === undefined) return;
     if (nextName === space.displayName) {
       ctx.ui?.notify?.("No changes specified.", "info");
       return;
     }
-    const out = await runOrgMutation<CosmosSpace>({
-      action: "rename Cosmos space",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Rename Cosmos space", [
-        { label: "Space ID", value: space.spaceId, exact: true },
-        { label: "Current Display Name", value: space.displayName, exact: true },
-        { label: "New Display Name", value: nextName, exact: true },
-      ]),
-      execute: () => updateSpace(transport, { spaceId: space.spaceId, displayName: nextName, signal: opSignal }),
+    const res = await runOrgAction(deps, ctx, transport, opSignal, {
+      action: "update_space",
+      spaceId: space.spaceId,
+      displayName: nextName,
     });
-    if (out) ctx.ui?.notify?.(`Renamed Cosmos space ${cleanOneLine(out.value.spaceId)} to "${cleanOneLine(out.value.displayName, "", 80)}".`, "info");
+    if (res?.action === "update_space") {
+      ctx.ui?.notify?.(
+        `Renamed Cosmos space ${cleanOneLine(res.space.spaceId)} to "${cleanOneLine(res.space.displayName, "", 80)}".`,
+        "info",
+      );
+    }
     return;
   }
 
   if (action === "delete") {
-    const out = await runOrgMutation<DeleteSpaceResult>({
-      action: "delete Cosmos space",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Delete Cosmos space", [
-        { label: "Space ID", value: space.spaceId, exact: true },
-        { label: "Display Name", value: space.displayName, exact: true },
-        { label: "Slug", value: space.slug, exact: true },
-        { label: "Pinned Experts", value: String(space.pinnedExpertIds.length) },
-      ], { header: DESTRUCTIVE_SPACE_HEADER }),
-      execute: () => deleteSpace(transport, space.spaceId, opSignal),
-    });
-    if (!out) return;
-    switch (out.value.outcome) {
-      case "deleted":
-        ctx.ui?.notify?.(`Deleted Cosmos space ${cleanOneLine(space.spaceId)}.`, "info");
-        break;
-      case "absent":
-        ctx.ui?.notify?.(`Space ${cleanOneLine(space.spaceId)} was already absent.`, "info");
-        break;
-      case "unknown":
-        ctx.ui?.notify?.(
-          `Delete request sent for Cosmos space ${cleanOneLine(space.spaceId)}, but server returned an unconfirmed outcome.`,
-          "warning",
-        );
-        break;
-    }
-    if (resetSpaceFilterIfActive(deps.runtime, settings, space.spaceId)) {
-      ctx.ui?.notify?.("Active Cosmos Space filter reset to all spaces.", "info");
-    }
+    await deleteSpaceAction(space, deps, ctx, transport, opSignal);
   }
+}
+
+async function deleteSpaceAction(
+  space: CosmosSpace,
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const outcome = await runUiMutation({
+    spec: deleteResourceMutationSpec,
+    input: {
+      params: { resourceType: "space", id: space.spaceId },
+      spaceFilterState: deps.runtime,
+    },
+    deps,
+    ctx,
+    transport,
+    opSignal,
+  });
+  if (!outcome.executed) return;
+  const payload = outcome.result.payload;
+  if (payload.outcome === "deleted") {
+    ctx.ui?.notify?.(`Deleted Cosmos space ${cleanOneLine(space.spaceId)}.`, "info");
+  } else if (payload.outcome === "absent") {
+    ctx.ui?.notify?.(`Space ${cleanOneLine(space.spaceId)} was already absent.`, "info");
+  } else {
+    ctx.ui?.notify?.(
+      `Delete request sent for Cosmos space ${cleanOneLine(space.spaceId)}, but server returned an unconfirmed outcome.`,
+      "warning",
+    );
+  }
+  if (payload.spaceFilterReset === true) {
+    ctx.ui?.notify?.("Active Cosmos Space filter reset to all spaces.", "info");
+  }
+}
+
+export async function browseSpaces(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const settings = deps.loadSettings(ctx);
+  const transport = await deps.getTransport(ctx, settings);
+  const res = await listSpaces(transport, opSignal);
+  if (opSignal.aborted) return;
+  if (res.unavailable) {
+    ctx.ui?.notify?.("Cosmos Spaces are unavailable on this tenant.", "info");
+    return;
+  }
+  const items: Array<CosmosListItem<SpaceMenuChoice>> = [
+    ...res.spaces.map((space): CosmosListItem<SpaceMenuChoice> => ({
+      label: cleanOneLine(space.displayName || space.slug || space.spaceId, space.spaceId, MAX_LABEL_CHARS),
+      description: `slug:${cleanOneLine(space.slug, "none")} · id:${cleanOneLine(space.spaceId)} · pinned:${space.pinnedExpertIds.length}`,
+      searchText: `${space.displayName} ${space.slug} ${space.spaceId}`,
+      value: { kind: "space", space },
+    })),
+    { label: "+ Create space", description: "Create a new Cosmos Space", value: { kind: "create" } },
+    {
+      label: "All spaces (clear filter)",
+      description: "Show Experts, Sessions, and Residents across all Spaces",
+      value: { kind: "clear_filter" },
+    },
+  ];
+  const choice = await pickFromList(ctx, "Cosmos Spaces", items, { noun: "spaces", signal: opSignal });
+  if (!choice || opSignal.aborted) return;
+  if (choice.kind === "clear_filter") {
+    deps.runtime.setSelectedSpaceId?.("all");
+    ctx.ui?.notify?.("Active Cosmos Space filter set to all spaces.", "info");
+    return;
+  }
+  if (choice.kind === "create") {
+    await createSpaceFlow(deps, ctx, transport, opSignal);
+    return;
+  }
+  await handleSpaceAction(choice.space, deps, ctx, transport, opSignal);
 }
 
 // --- Projects ---
@@ -371,47 +374,79 @@ function formatProjectAgents(agents: readonly { readonly agentId: string }[]): s
   return ids.length <= 20 ? ids.join(", ") : `${ids.slice(0, 20).join(", ")} … (+${ids.length - 20} more)`;
 }
 
-export async function browseProjects(
+async function createProjectFlow(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const transport = await deps.getTransport(ctx, deps.loadSettings(ctx));
-  const res = await listProjects(transport, opSignal);
-  if (opSignal.aborted) return;
-
-  type Choice = { kind: "project"; project: CosmosProject } | { kind: "create" };
-  const items: Array<CosmosListItem<Choice>> = [
-    ...res.projects.map((project): CosmosListItem<Choice> => ({
-      label: cleanOneLine(project.name || project.projectId, project.projectId, MAX_LABEL_CHARS),
-      description: `id:${cleanOneLine(project.projectId)} · agents:${project.agents.length}`,
-      searchText: `${project.name} ${project.projectId} ${project.description}`,
-      value: { kind: "project", project },
-    })),
-    { label: "+ Create project", description: "Create a new Cosmos Project", value: { kind: "create" } },
-  ];
-  const choice = await pickFromList(ctx, "Cosmos Projects", items, { noun: "projects", signal: opSignal });
-  if (!choice || opSignal.aborted) return;
-
-  if (choice.kind === "create") {
-    const nameRes = await promptLine(ctx, "New project name", "name", MAX_ORG_NAME_CHARS, opSignal, "Project name…", false, true);
-    if (nameRes.cancelled || !nameRes.value) return;
-    const name = nameRes.value;
-    const descRes = await promptDescription(ctx, "Project description (optional)", "", opSignal, false);
-    if (descRes.cancelled) return;
-    const out = await runOrgMutation<CosmosProject>({
-      action: "create Cosmos project",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Create Cosmos project", createFields("Project Name", name, descRes.value)),
-      execute: () => createProject(transport, { name, description: descRes.value, signal: opSignal }),
-    });
-    if (out) ctx.ui?.notify?.(`Created Cosmos project ${cleanOneLine(out.value.projectId)} ("${cleanOneLine(out.value.name, "", 80)}").`, "info");
-    return;
+  const name = await promptRequiredLineInput(ctx, "New project name", {
+    fieldName: "name",
+    maxLength: MAX_ORG_NAME_CHARS,
+    signal: opSignal,
+    placeholder: "Project name…",
+    displayName: true,
+  });
+  if (name === undefined) return;
+  const descRes = await promptValidatedDescription(ctx, "Project description (optional)", "", opSignal, {
+    inputPlaceholder: "Optional description…",
+    blankKeepsPrefill: false,
+  });
+  if (descRes.cancelled) return;
+  const res = await runOrgAction(deps, ctx, transport, opSignal, {
+    action: "create_project",
+    name,
+    ...(descRes.value.length > 0 ? { description: descRes.value } : {}),
+  });
+  if (res?.action === "create_project") {
+    ctx.ui?.notify?.(
+      `Created Cosmos project ${cleanOneLine(res.project.projectId)} ("${cleanOneLine(res.project.name, "", 80)}").`,
+      "info",
+    );
   }
+}
 
-  const project = await getProject(transport, choice.project.projectId, opSignal);
-  if (opSignal.aborted) return;
+async function promptProjectAgentId(
+  project: CosmosProject,
+  action: ProjectAgentAction,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<string | undefined> {
+  if (action === "remove_project_agent" && project.agents.length > 0) {
+    const picked = await pickFromList(
+      ctx,
+      "Select agent to remove",
+      [
+        ...project.agents.map((agent) => ({
+          label: cleanOneLine(agent.agentId, "(unknown)", MAX_LABEL_CHARS),
+          description: agent.addedAt ? `addedAt:${cleanOneLine(agent.addedAt)}` : undefined,
+          value: agent.agentId,
+        })),
+        { label: "Enter agent ID manually", value: MANUAL_AGENT_SENTINEL },
+      ],
+      { noun: "agents", signal: opSignal },
+    );
+    if (!picked || opSignal.aborted) return undefined;
+    if (picked !== MANUAL_AGENT_SENTINEL) return picked;
+  }
+  const title = action === "add_project_agent"
+    ? "Agent ID to add to project"
+    : "Agent ID to remove from project";
+  return promptRequiredLineInput(ctx, title, {
+    fieldName: "agentId",
+    maxLength: MAX_ORG_ID_CHARS,
+    signal: opSignal,
+    placeholder: "agentId…",
+  });
+}
 
+async function handleProjectAction(
+  project: CosmosProject,
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
   const action = await showDetailCard(ctx, {
     title: cleanOneLine(project.name || project.projectId, project.projectId, MAX_LABEL_CHARS),
     lines: [
@@ -423,64 +458,76 @@ export async function browseProjects(
       `Updated At: ${cleanOneLine(project.updatedAt, "(unknown)")}`,
       `Agents (${project.agents.length}): ${formatProjectAgents(project.agents)}`,
     ],
-    extraActions: [{ label: "Add agent", value: "add_agent" }, { label: "Remove agent", value: "remove_agent" }, { label: "Delete project", value: "delete" }],
+    extraActions: [
+      { label: "Add agent", value: "add_agent" },
+      { label: "Remove agent", value: "remove_agent" },
+      { label: "Delete project", value: "delete" },
+    ],
     signal: opSignal,
   });
   if (opSignal.aborted || action === "back") return;
 
   if (action === "add_agent" || action === "remove_agent") {
-    const isAdd = action === "add_agent";
-    let agentId: string | undefined;
-    if (!isAdd && project.agents.length > 0) {
-      const picked = await pickFromList(ctx, "Select agent to remove", [
-        ...project.agents.map((agent) => ({
-          label: cleanOneLine(agent.agentId, "(unknown)", MAX_LABEL_CHARS),
-          description: agent.addedAt ? `addedAt:${cleanOneLine(agent.addedAt)}` : undefined,
-          value: agent.agentId,
-        })),
-        { label: "Enter agent ID manually", value: "__manual__" },
-      ], { noun: "agents", signal: opSignal });
-      if (!picked || opSignal.aborted) return;
-      if (picked === "__manual__") {
-        const resId = await promptLine(ctx, "Agent ID to remove from project", "agentId", MAX_ORG_ID_CHARS, opSignal, "agentId…");
-        agentId = resId.cancelled ? undefined : resId.value;
-      } else {
-        agentId = picked;
-      }
-    } else {
-      const resId = await promptLine(ctx, isAdd ? "Agent ID to add to project" : "Agent ID to remove from project", "agentId", MAX_ORG_ID_CHARS, opSignal, "agentId…");
-      agentId = resId.cancelled ? undefined : resId.value;
-    }
+    const orgAction: ProjectAgentAction = action === "add_agent"
+      ? "add_project_agent"
+      : "remove_project_agent";
+    const agentId = await promptProjectAgentId(project, orgAction, ctx, opSignal);
     if (!agentId || opSignal.aborted) return;
-    const label = isAdd ? "Add agent to Cosmos project" : "Remove agent from Cosmos project";
-    const mutateFn = isAdd ? addProjectAgent : removeProjectAgent;
-    const out = await runOrgMutation<CosmosProject>({
-      action: label.toLowerCase(),
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt(label, [
-        { label: "Project ID", value: project.projectId, exact: true },
-        { label: "Project Name", value: project.name, exact: true },
-        { label: "Agent ID", value: agentId, exact: true },
-      ]),
-      execute: () => mutateFn(transport, { projectId: project.projectId, agentId, signal: opSignal }),
+    const res = await runOrgAction(deps, ctx, transport, opSignal, {
+      action: orgAction,
+      projectId: project.projectId,
+      agentId,
     });
-    if (out) ctx.ui?.notify?.(`${isAdd ? "Added" : "Removed"} agent ${cleanOneLine(agentId)} ${isAdd ? "to" : "from"} Cosmos project ${cleanOneLine(project.projectId)}.`, "info");
+    if (res) {
+      const verb = orgAction === "add_project_agent" ? "Added" : "Removed";
+      const prep = orgAction === "add_project_agent" ? "to" : "from";
+      ctx.ui?.notify?.(
+        `${verb} agent ${cleanOneLine(agentId)} ${prep} Cosmos project ${cleanOneLine(project.projectId)}.`,
+        "info",
+      );
+    }
     return;
   }
 
   if (action === "delete") {
-    const out = await runOrgMutation<void>({
-      action: "delete Cosmos project",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Delete Cosmos project", [
-        { label: "Project ID", value: project.projectId, exact: true },
-        { label: "Project Name", value: project.name, exact: true },
-        { label: "Agent Count", value: String(project.agents.length) },
-      ], { header: DESTRUCTIVE_PROJECT_HEADER }),
-      execute: () => deleteProject(transport, project.projectId, opSignal),
+    await runUiMutation({
+      spec: deleteResourceMutationSpec,
+      input: { params: { resourceType: "project", id: project.projectId } },
+      deps,
+      ctx,
+      transport,
+      opSignal,
+      notifyMessage: () => `Deleted Cosmos project ${cleanOneLine(project.projectId)}.`,
     });
-    if (out) ctx.ui?.notify?.(`Deleted Cosmos project ${cleanOneLine(project.projectId)}.`, "info");
   }
+}
+
+export async function browseProjects(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const transport = await deps.getTransport(ctx, deps.loadSettings(ctx));
+  const res = await listProjects(transport, opSignal);
+  if (opSignal.aborted) return;
+  const items: Array<CosmosListItem<ProjectMenuChoice>> = [
+    ...res.projects.map((project): CosmosListItem<ProjectMenuChoice> => ({
+      label: cleanOneLine(project.name || project.projectId, project.projectId, MAX_LABEL_CHARS),
+      description: `id:${cleanOneLine(project.projectId)} · agents:${project.agents.length}`,
+      searchText: `${project.name} ${project.projectId} ${project.description}`,
+      value: { kind: "project", project },
+    })),
+    { label: "+ Create project", description: "Create a new Cosmos Project", value: { kind: "create" } },
+  ];
+  const choice = await pickFromList(ctx, "Cosmos Projects", items, { noun: "projects", signal: opSignal });
+  if (!choice || opSignal.aborted) return;
+  if (choice.kind === "create") {
+    await createProjectFlow(deps, ctx, transport, opSignal);
+    return;
+  }
+  const project = await getProject(transport, choice.project.projectId, opSignal);
+  if (opSignal.aborted) return;
+  await handleProjectAction(project, deps, ctx, transport, opSignal);
 }
 
 // --- Groups ---
@@ -507,7 +554,10 @@ async function loadGroupMembers(
   const membersRes = await listGroupMembers(transport, groupId, opSignal);
   if (opSignal.aborted) return undefined;
   if (membersRes.truncated) {
-    ctx.ui?.notify?.("Warning: group member list is incomplete/truncated; some members may not be shown.", "warning");
+    ctx.ui?.notify?.(
+      "Warning: group member list is incomplete/truncated; some members may not be shown.",
+      "warning",
+    );
   }
   if (membersRes.members.length === 0) {
     ctx.ui?.notify?.(`No members found in group ${cleanOneLine(groupId)}.`, "info");
@@ -516,51 +566,182 @@ async function loadGroupMembers(
   return membersRes.members;
 }
 
-export async function browseGroups(
+async function createGroupFlow(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const transport = await deps.getTransport(ctx, deps.loadSettings(ctx));
-  const res = await listGroups(transport, opSignal);
-  if (opSignal.aborted) return;
-  if (res.truncated) {
-    ctx.ui?.notify?.("Warning: group list is incomplete/truncated; some groups may not be shown.", "warning");
+  const name = await promptRequiredLineInput(ctx, "New group name", {
+    fieldName: "name",
+    maxLength: MAX_ORG_NAME_CHARS,
+    signal: opSignal,
+    placeholder: "Group name…",
+    displayName: true,
+  });
+  if (name === undefined) return;
+  const descRes = await promptValidatedDescription(ctx, "Group description (optional)", "", opSignal, {
+    inputPlaceholder: "Optional description…",
+    blankKeepsPrefill: false,
+  });
+  if (descRes.cancelled) return;
+  const res = await runOrgAction(deps, ctx, transport, opSignal, {
+    action: "create_group",
+    name,
+    ...(descRes.value.length > 0 ? { description: descRes.value } : {}),
+  });
+  if (res?.action === "create_group") {
+    ctx.ui?.notify?.(
+      `Created Cosmos group ${cleanOneLine(res.group.groupId)} ("${cleanOneLine(res.group.name, "", 80)}").`,
+      "info",
+    );
   }
+}
 
-  type Choice = { kind: "group"; group: CosmosGroup } | { kind: "create" };
-  const items: Array<CosmosListItem<Choice>> = [
-    ...res.groups.map((group): CosmosListItem<Choice> => {
-      const desc = cleanOneLine(group.description, "", 80);
-      return {
-        label: cleanOneLine(group.name || group.groupId, group.groupId, MAX_LABEL_CHARS),
-        description: desc.length > 0 ? `id:${cleanOneLine(group.groupId)} · ${desc}` : `id:${cleanOneLine(group.groupId)}`,
-        searchText: `${group.name} ${group.groupId} ${group.description}`,
-        value: { kind: "group", group },
-      };
-    }),
-    { label: "+ Create group", description: "Create a new Cosmos Group", value: { kind: "create" } },
-  ];
-  const choice = await pickFromList(ctx, "Cosmos Groups", items, { noun: "groups", signal: opSignal });
-  if (!choice || opSignal.aborted) return;
+async function inspectGroupMembersFlow(
+  group: CosmosGroup,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
+  if (!members || opSignal.aborted) return;
+  const member = await pickFromList(
+    ctx,
+    `Members of ${cleanOneLine(group.name || group.groupId, group.groupId, 40)}`,
+    members.map(formatGroupMemberItem),
+    { noun: "members", signal: opSignal },
+  );
+  if (!member || opSignal.aborted) return;
+  await showDetailCard(ctx, {
+    title: cleanOneLine(member.userId, "Group Member", MAX_LABEL_CHARS),
+    lines: [
+      `User ID: ${cleanOneLine(member.userId)}`,
+      `Principal Kind: ${cleanOneLine(member.principalKind)}`,
+      `Email: ${cleanOneLine(member.email, "(none)")}`,
+      `Service Name: ${cleanOneLine(member.serviceName, "(none)")}`,
+      `Name: ${cleanOneLine(`${member.givenName} ${member.familyName}`.trim(), "(none)")}`,
+      `Added By: ${cleanOneLine(member.addedByName || member.addedBy, "(unknown)")}`,
+      `Added At: ${cleanOneLine(member.addedAt, "(unknown)")}`,
+    ],
+    signal: opSignal,
+  });
+}
 
-  if (choice.kind === "create") {
-    const nameRes = await promptLine(ctx, "New group name", "name", MAX_ORG_NAME_CHARS, opSignal, "Group name…", false, true);
-    if (nameRes.cancelled || !nameRes.value) return;
-    const name = nameRes.value;
-    const descRes = await promptDescription(ctx, "Group description (optional)", "", opSignal, false);
-    if (descRes.cancelled) return;
-    const out = await runOrgMutation<CosmosGroup>({
-      action: "create Cosmos group",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Create Cosmos group", createFields("Group Name", name, descRes.value)),
-      execute: () => createGroup(transport, { name, description: descRes.value, signal: opSignal }),
-    });
-    if (out) ctx.ui?.notify?.(`Created Cosmos group ${cleanOneLine(out.value.groupId)} ("${cleanOneLine(out.value.name, "", 80)}").`, "info");
+async function collectGroupMemberBatch(
+  group: CosmosGroup,
+  orgAction: GroupMemberAction,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<PrincipalBatch | undefined> {
+  if (orgAction === "add_group_members") {
+    return promptGroupPrincipalBatch(ctx, "add", opSignal);
+  }
+  const mode = await pickFromList<RemoveSelectionMode>(
+    ctx,
+    "How would you like to select principals to remove?",
+    [
+      { label: "Pick from loaded members", value: "pick" },
+      { label: "Enter member IDs / service accounts", value: "manual" },
+    ],
+    { noun: "options", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
+  );
+  if (!mode || opSignal.aborted) return undefined;
+  if (mode === "manual") return promptGroupPrincipalBatch(ctx, "remove", opSignal);
+  const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
+  if (!members || opSignal.aborted) return undefined;
+  const picked = await pickFromList(ctx, "Select member to remove", members.map(formatGroupMemberItem), {
+    noun: "members",
+    signal: opSignal,
+  });
+  if (!picked || opSignal.aborted) return undefined;
+  return { members: [picked.userId], serviceAccounts: [] };
+}
+
+async function mutateGroupMembersFlow(
+  group: CosmosGroup,
+  orgAction: GroupMemberAction,
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const batch = await collectGroupMemberBatch(group, orgAction, ctx, transport, opSignal);
+  if (!batch || opSignal.aborted) return;
+  const res = await runOrgAction(deps, ctx, transport, opSignal, {
+    action: orgAction,
+    groupId: group.groupId,
+    ...(batch.members.length > 0 ? { members: batch.members } : {}),
+    ...(batch.serviceAccounts.length > 0 ? { serviceAccounts: batch.serviceAccounts } : {}),
+  });
+  if (!res) return;
+  if (res.action === "add_group_members") {
+    ctx.ui?.notify?.(
+      `Updated group ${cleanOneLine(group.groupId)}: added ${res.result.addedUserIds.length}, already member ${res.result.alreadyMemberUserIds.length}.`,
+      "info",
+    );
     return;
   }
+  if (res.action === "remove_group_members") {
+    ctx.ui?.notify?.(
+      `Updated group ${cleanOneLine(group.groupId)}: removed ${res.result.removedUserIds.length}, not member ${res.result.notMemberUserIds.length}.`,
+      "info",
+    );
+  }
+}
 
-  const { group } = choice;
+async function editGroupFlow(
+  group: CosmosGroup,
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const nameRes = await promptOptionalLineInput(
+    ctx,
+    `New group name (blank keeps "${cleanOneLine(group.name, "(unnamed)", 40)}")`,
+    {
+      fieldName: "name",
+      maxLength: MAX_ORG_NAME_CHARS,
+      signal: opSignal,
+      placeholder: group.name,
+      displayName: true,
+    },
+  );
+  if (nameRes.cancelled) return;
+  const descRes = await promptValidatedDescription(ctx, "Group description", group.description, opSignal, {
+    inputPlaceholder: "Leave blank to keep current…",
+    blankKeepsPrefill: true,
+  });
+  if (descRes.cancelled) return;
+  const nextName = nameRes.value !== undefined && nameRes.value !== group.name ? nameRes.value : undefined;
+  const nextDescription = descRes.value !== group.description ? descRes.value : undefined;
+  if (nextName === undefined && nextDescription === undefined) {
+    ctx.ui?.notify?.("No changes specified.", "info");
+    return;
+  }
+  const res = await runOrgAction(deps, ctx, transport, opSignal, {
+    action: "update_group",
+    groupId: group.groupId,
+    ...(nextName !== undefined ? { name: nextName } : {}),
+    ...(nextDescription !== undefined ? { description: nextDescription } : {}),
+  });
+  if (res?.action === "update_group") {
+    ctx.ui?.notify?.(
+      `Updated Cosmos group ${cleanOneLine(res.group.groupId)} ("${cleanOneLine(res.group.name, "", 80)}").`,
+      "info",
+    );
+  }
+}
+
+async function handleGroupAction(
+  group: CosmosGroup,
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  transport: CosmosTransport,
+  opSignal: AbortSignal,
+): Promise<void> {
   const action = await showDetailCard(ctx, {
     title: cleanOneLine(group.name || group.groupId, group.groupId, MAX_LABEL_CHARS),
     lines: [
@@ -575,154 +756,86 @@ export async function browseGroups(
       { label: "Inspect members", value: "inspect_members" },
       { label: "Add members / service accounts", value: "add_members" },
       { label: "Remove members / service accounts", value: "remove_members" },
-      { label: "Edit group", value: "edit" }, { label: "Delete group", value: "delete" },
+      { label: "Edit group", value: "edit" },
+      { label: "Delete group", value: "delete" },
     ],
     signal: opSignal,
   });
   if (opSignal.aborted || action === "back") return;
-
   if (action === "inspect_members") {
-    const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
-    if (!members || opSignal.aborted) return;
-    const member = await pickFromList(ctx, `Members of ${cleanOneLine(group.name || group.groupId, group.groupId, 40)}`, members.map(formatGroupMemberItem), {
-      noun: "members",
-      signal: opSignal,
-    });
-    if (!member || opSignal.aborted) return;
-    await showDetailCard(ctx, {
-      title: cleanOneLine(member.userId, "Group Member", MAX_LABEL_CHARS),
-      lines: [
-        `User ID: ${cleanOneLine(member.userId)}`,
-        `Principal Kind: ${cleanOneLine(member.principalKind)}`,
-        `Email: ${cleanOneLine(member.email, "(none)")}`,
-        `Service Name: ${cleanOneLine(member.serviceName, "(none)")}`,
-        `Name: ${cleanOneLine(`${member.givenName} ${member.familyName}`.trim(), "(none)")}`,
-        `Added By: ${cleanOneLine(member.addedByName || member.addedBy, "(unknown)")}`,
-        `Added At: ${cleanOneLine(member.addedAt, "(unknown)")}`,
-      ],
-      signal: opSignal,
-    });
+    await inspectGroupMembersFlow(group, ctx, transport, opSignal);
     return;
   }
-
   if (action === "add_members" || action === "remove_members") {
-    const isAdd = action === "add_members";
-    let batch: { members: string[]; serviceAccounts: string[] } | undefined;
-    if (!isAdd) {
-      const mode = await pickFromList(ctx, "How would you like to select principals to remove?", [
-        { label: "Pick from loaded members", value: "pick" as const },
-        { label: "Enter member IDs / service accounts", value: "manual" as const },
-      ], { noun: "options", signal: opSignal, filterThreshold: NO_FILTER });
-      if (!mode || opSignal.aborted) return;
-      if (mode === "pick") {
-        const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
-        if (!members || opSignal.aborted) return;
-        const picked = await pickFromList(ctx, "Select member to remove", members.map(formatGroupMemberItem), {
-          noun: "members",
-          signal: opSignal,
-        });
-        if (!picked || opSignal.aborted) return;
-        batch = { members: [picked.userId], serviceAccounts: [] };
-      } else {
-        batch = await promptGroupPrincipalBatch(ctx, "remove", opSignal);
-      }
-    } else {
-      batch = await promptGroupPrincipalBatch(ctx, "add", opSignal);
-    }
-    if (!batch || opSignal.aborted) return;
-    const { members, serviceAccounts } = batch;
-    const prompt = buildActionApprovalPrompt(
-      isAdd ? "Add principals to Cosmos group" : "Remove principals from Cosmos group",
-      [
-        { label: "Group ID", value: group.groupId, exact: true },
-        { label: "Group Name", value: group.name, exact: true },
-        { label: "Members", value: "", kind: "json", json: members },
-        { label: "Service Accounts", value: "", kind: "json", json: serviceAccounts },
-      ],
-      { header: isAdd ? ACCESS_CHANGE_ADD_MEMBERS_HEADER : ACCESS_CHANGE_REMOVE_MEMBERS_HEADER },
+    await mutateGroupMembersFlow(
+      group,
+      action === "add_members" ? "add_group_members" : "remove_group_members",
+      deps,
+      ctx,
+      transport,
+      opSignal,
     );
-    const params = {
-      groupId: group.groupId,
-      ...(members.length > 0 ? { members } : {}),
-      ...(serviceAccounts.length > 0 ? { serviceAccounts } : {}),
-      signal: opSignal,
-    };
-    if (isAdd) {
-      const out = await runOrgMutation<AddGroupMembersResult>({
-        action: "add Cosmos group members",
-        deps, ctx, opSignal, prompt,
-        execute: () => addGroupMembers(transport, params),
-      });
-      if (out) ctx.ui?.notify?.(`Updated group ${cleanOneLine(group.groupId)}: added ${out.value.addedUserIds.length}, already member ${out.value.alreadyMemberUserIds.length}.`, "info");
-      return;
-    }
-    const out = await runOrgMutation<RemoveGroupMembersResult>({
-      action: "remove Cosmos group members",
-      deps, ctx, opSignal, prompt,
-      execute: () => removeGroupMembers(transport, params),
-    });
-    if (out) ctx.ui?.notify?.(`Updated group ${cleanOneLine(group.groupId)}: removed ${out.value.removedUserIds.length}, not member ${out.value.notMemberUserIds.length}.`, "info");
     return;
   }
-
   if (action === "edit") {
-    const nameRes = await promptLine(ctx, `New group name (blank keeps "${cleanOneLine(group.name, "(unnamed)", 40)}")`, "name", MAX_ORG_NAME_CHARS, opSignal, group.name, true, true);
-    if (nameRes.cancelled) return;
-    const descRes = await promptDescription(ctx, "Group description", group.description, opSignal, true);
-    if (descRes.cancelled) return;
-    const nextName = nameRes.value !== undefined && nameRes.value !== group.name ? nameRes.value : undefined;
-    const nextDescription = descRes.value !== group.description ? descRes.value : undefined;
-    if (nextName === undefined && nextDescription === undefined) {
-      ctx.ui?.notify?.("No changes specified.", "info");
-      return;
-    }
-    const fields: ApprovalPromptField[] = [
-      { label: "Group ID", value: group.groupId, exact: true },
-      ...(nextName !== undefined ? [{ label: "Current Name", value: group.name, exact: true }, { label: "New Name", value: nextName, exact: true }] : []),
-      ...(nextDescription !== undefined
-        ? [
-            { label: "Current Description", value: group.description, kind: "payload" as const, existingValue: true },
-            { label: "New Description", value: nextDescription, kind: "payload" as const },
-          ]
-        : []),
-    ];
-    const out = await runOrgMutation<CosmosGroup>({
-      action: "edit Cosmos group",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Edit Cosmos group", fields),
-      execute: () => updateGroup(transport, {
-        groupId: group.groupId,
-        ...(nextName !== undefined ? { name: nextName } : {}),
-        ...(nextDescription !== undefined ? { description: nextDescription } : {}),
-        signal: opSignal,
-      }),
-    });
-    if (out) ctx.ui?.notify?.(`Updated Cosmos group ${cleanOneLine(out.value.groupId)} ("${cleanOneLine(out.value.name, "", 80)}").`, "info");
+    await editGroupFlow(group, deps, ctx, transport, opSignal);
     return;
   }
-
   if (action === "delete") {
-    const out = await runOrgMutation<void>({
-      action: "delete Cosmos group",
-      deps, ctx, opSignal,
-      prompt: buildActionApprovalPrompt("Delete Cosmos group", [
-        { label: "Group ID", value: group.groupId, exact: true },
-        { label: "Group Name", value: group.name, exact: true },
-        ...(group.description.length > 0 ? [{ label: "Description", value: group.description, kind: "payload" as const, existingValue: true }] : []),
-      ], { header: DESTRUCTIVE_GROUP_HEADER }),
-      execute: () => deleteGroup(transport, group.groupId, opSignal),
+    await runUiMutation({
+      spec: deleteResourceMutationSpec,
+      input: { params: { resourceType: "group", id: group.groupId } },
+      deps,
+      ctx,
+      transport,
+      opSignal,
+      notifyMessage: () => `Deleted Cosmos group ${cleanOneLine(group.groupId)}.`,
     });
-    if (out) ctx.ui?.notify?.(`Deleted Cosmos group ${cleanOneLine(group.groupId)}.`, "info");
   }
 }
 
-const MAX_INSPECT_GROUP_MEMBERS = 20;
+export async function browseGroups(
+  deps: CosmosUiFlowDeps,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<void> {
+  const transport = await deps.getTransport(ctx, deps.loadSettings(ctx));
+  const res = await listGroups(transport, opSignal);
+  if (opSignal.aborted) return;
+  if (res.truncated) {
+    ctx.ui?.notify?.(
+      "Warning: group list is incomplete/truncated; some groups may not be shown.",
+      "warning",
+    );
+  }
+  const items: Array<CosmosListItem<GroupMenuChoice>> = [
+    ...res.groups.map((group): CosmosListItem<GroupMenuChoice> => {
+      const desc = cleanOneLine(group.description, "", 80);
+      return {
+        label: cleanOneLine(group.name || group.groupId, group.groupId, MAX_LABEL_CHARS),
+        description: desc.length > 0 ? `id:${cleanOneLine(group.groupId)} · ${desc}` : `id:${cleanOneLine(group.groupId)}`,
+        searchText: `${group.name} ${group.groupId} ${group.description}`,
+        value: { kind: "group", group },
+      };
+    }),
+    { label: "+ Create group", description: "Create a new Cosmos Group", value: { kind: "create" } },
+  ];
+  const choice = await pickFromList(ctx, "Cosmos Groups", items, { noun: "groups", signal: opSignal });
+  if (!choice || opSignal.aborted) return;
+  if (choice.kind === "create") {
+    await createGroupFlow(deps, ctx, transport, opSignal);
+    return;
+  }
+  await handleGroupAction(choice.group, deps, ctx, transport, opSignal);
+}
+
+// --- Link Inspectors ---
 
 // Strictly read-only: displays Cosmos project metadata and bounded sanitized agent list.
 export function inspectCosmosProject(
-  projectId: string,
-  ctx: CosmosCommandContextLike,
   deps: CosmosLinkInspectorDeps,
+  ctx: CosmosCommandContextLike,
+  projectId: string,
   opSignal: AbortSignal,
 ): Promise<void> {
   return runLinkInspection(ctx, deps, opSignal, "a Cosmos project", async (transport) => {
@@ -752,11 +865,39 @@ export function inspectCosmosProject(
   });
 }
 
+function appendInspectedGroupMembers(
+  rawLines: string[],
+  rawMembersRes: unknown,
+): void {
+  const redactedMembers = redactSecretLeaves(rawMembersRes);
+  const membersRes = isPlainObject(redactedMembers) ? redactedMembers : {};
+  const members = Array.isArray(membersRes.members) ? membersRes.members.filter(isPlainObject) : [];
+  const countLabel = membersRes.truncated === true
+    ? `at least ${members.length}; list truncated`
+    : String(members.length);
+  rawLines.push("", `Members (${countLabel}):`);
+  if (members.length === 0) {
+    rawLines.push("  (none)");
+    return;
+  }
+  for (const member of members.slice(0, MAX_INSPECT_GROUP_MEMBERS)) {
+    const userId = asRawString(member.userId) ?? "";
+    const alias = asRawString(member.serviceName) || asRawString(member.email);
+    const aliasPart = alias && alias !== userId ? ` · ${cleanOneLine(alias, "", 60)}` : "";
+    rawLines.push(
+      `  - ${cleanOneLine(userId, "(unknown)", 80)} [${cleanOneLine(asRawString(member.principalKind) ?? "", "unspecified", 24)}]${aliasPart}`,
+    );
+  }
+  if (members.length > MAX_INSPECT_GROUP_MEMBERS) {
+    rawLines.push(`  … (+${members.length - MAX_INSPECT_GROUP_MEMBERS} more)`);
+  }
+}
+
 // Strictly read-only: displays Cosmos group metadata and bounded sanitized member summary.
 export function inspectCosmosGroup(
-  groupId: string,
-  ctx: CosmosCommandContextLike,
   deps: CosmosLinkInspectorDeps,
+  ctx: CosmosCommandContextLike,
+  groupId: string,
   opSignal: AbortSignal,
 ): Promise<void> {
   return runLinkInspection(ctx, deps, opSignal, "a Cosmos group", async (transport) => {
@@ -765,18 +906,18 @@ export function inspectCosmosGroup(
     if (opSignal.aborted) return undefined;
     const rawGroup = res.groups.find((entry) => entry.groupId === validId);
     if (!rawGroup) {
-      if (res.truncated) {
-        ctx.ui?.notify?.("Cosmos group could not be found (group list was incomplete).", "warning");
-      } else {
-        ctx.ui?.notify?.("Cosmos group not found.", "info");
-      }
+      ctx.ui?.notify?.(
+        res.truncated
+          ? "Cosmos group could not be found (group list was incomplete)."
+          : "Cosmos group not found.",
+        res.truncated ? "warning" : "info",
+      );
       return undefined;
     }
     const redactedGroup = redactSecretLeaves(rawGroup);
     const group = isPlainObject(redactedGroup) ? redactedGroup : {};
     const groupIdValue = asRawString(group.groupId) ?? validId;
     const groupName = asRawString(group.name) ?? "";
-
     const rawLines = [
       `ID: ${cleanOneLine(groupIdValue)}`,
       `Name: ${cleanOneLine(groupName, "(unnamed)")}`,
@@ -785,37 +926,14 @@ export function inspectCosmosGroup(
       `Created At: ${cleanOneLine(asRawString(group.createdAt) ?? "", "(unknown)")}`,
       `Updated At: ${cleanOneLine(asRawString(group.updatedAt) ?? "", "(unknown)")}`,
     ];
-
     try {
       const rawMembersRes = await listGroupMembers(transport, validId, opSignal);
       if (opSignal.aborted) return undefined;
-      const redactedMembers = redactSecretLeaves(rawMembersRes);
-      const membersRes = isPlainObject(redactedMembers) ? redactedMembers : {};
-      const members = Array.isArray(membersRes.members) ? membersRes.members.filter(isPlainObject) : [];
-      const countLabel = membersRes.truncated === true
-        ? `at least ${members.length}; list truncated`
-        : String(members.length);
-      rawLines.push("", `Members (${countLabel}):`);
-      if (members.length === 0) {
-        rawLines.push("  (none)");
-      } else {
-        for (const member of members.slice(0, MAX_INSPECT_GROUP_MEMBERS)) {
-          const userId = asRawString(member.userId) ?? "";
-          const alias = asRawString(member.serviceName) || asRawString(member.email);
-          const aliasPart = alias && alias !== userId ? ` · ${cleanOneLine(alias, "", 60)}` : "";
-          rawLines.push(
-            `  - ${cleanOneLine(userId, "(unknown)", 80)} [${cleanOneLine(asRawString(member.principalKind) ?? "", "unspecified", 24)}]${aliasPart}`,
-          );
-        }
-        if (members.length > MAX_INSPECT_GROUP_MEMBERS) {
-          rawLines.push(`  … (+${members.length - MAX_INSPECT_GROUP_MEMBERS} more)`);
-        }
-      }
+      appendInspectedGroupMembers(rawLines, rawMembersRes);
     } catch (memberErr) {
       if (opSignal.aborted) return undefined;
       rawLines.push("", `Members: unavailable (${sanitizeCosmosErrorMessage(memberErr)})`);
     }
-
     return {
       title: `Group: ${cleanOneLine(groupName || groupIdValue, groupIdValue, 50)}`,
       lines: formatUntrustedCardLines(UNTRUSTED_GROUP_LABEL, rawLines),
