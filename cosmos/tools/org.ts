@@ -1,34 +1,25 @@
 // Acyclic Cosmos tool registrations: organization spaces, projects, and groups.
 // Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
 
-import { CosmosApiError, REDACTED_VALUE, isExplicitRejectionError, type CosmosTransport } from "../client-core.ts";
 import {
-  addGroupMembers,
-  addProjectAgent,
-  createGroup,
-  createProject,
-  createSpace,
   getProject,
   listGroupMembers,
   listGroups,
   listProjects,
-  listSpaces,
-  removeGroupMembers,
-  removeProjectAgent,
-  updateGroup,
-  updateSpace,
 } from "../client/org.ts";
 import {
   APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_GROUP_LABEL,
   UNTRUSTED_PROJECT_LABEL,
   UNTRUSTED_SPACE_LABEL,
-  buildActionApprovalPrompt,
-  type ApprovalPromptField,
 } from "../format.ts";
 import {
+  manageOrgMutationSpec,
+  validateOptionalOrgId,
+  type ManageOrgResult,
+} from "../mutations/org.ts";
+import {
   MAX_METADATA_FIELD_CHARS,
-  MAX_RESOURCE_ID_CHARS,
   SINGLE_LINE_SCHEMA_PATTERN,
   assertAllowedKeys,
   budgetedIdLists,
@@ -38,21 +29,20 @@ import {
   cleanId,
   cleanMetadata,
   clipNeutralized,
-  formatErrorMessage,
-  makeErrorResult,
   makeJsonResult,
   renderWithinBudget,
-  validateSingleLineInput,
+  singleLineIdSchema,
+  type BudgetedReadPayload,
+  type CosmosReadToolHandlerArgs,
+  type CosmosToolResult,
   type CosmosToolsApiLike,
 } from "../tools-shared.ts";
 import {
-  COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
   MAX_GROUP_MEMBERS_BATCH,
   MAX_ORG_DESCRIPTION_CHARS,
   MAX_ORG_NAME_CHARS,
   type CosmosGroup,
   type CosmosGroupMember,
-  type CosmosListSpacesResult,
   type CosmosProject,
   type CosmosSpace,
 } from "../types.ts";
@@ -60,136 +50,26 @@ import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const LIST_PROJECTS_KEYS = new Set(["projectId"]);
 const LIST_GROUPS_KEYS = new Set(["groupId"]);
-const CREATE_SPACE_KEYS = new Set(["action", "displayName"]);
-const UPDATE_SPACE_KEYS = new Set(["action", "spaceId", "displayName"]);
-const CREATE_PROJECT_KEYS = new Set(["action", "name", "description"]);
-const PROJECT_AGENT_KEYS = new Set(["action", "projectId", "agentId"]);
-const CREATE_GROUP_KEYS = new Set(["action", "name", "description"]);
-const UPDATE_GROUP_KEYS = new Set(["action", "groupId", "name", "description"]);
-const GROUP_MEMBERS_KEYS = new Set(["action", "groupId", "members", "serviceAccounts"]);
-
-const GROUP_ACCESS_CHANGE_HEADER =
-  "ACCESS CHANGE: modifies Cosmos group membership and access permissions.";
-
-function formatOrgMutationError(action: string, note: string, err: unknown): string {
-  if (err instanceof CosmosApiError && err.message === COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG) {
-    return `Cosmos ${action} was rejected (not applied). ${COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG}`;
-  }
-  if (err instanceof CosmosApiError && err.notDispatched === true) {
-    return `Cosmos ${action} failed before the mutation was sent (not applied). Refresh state before retrying. Details: ${formatErrorMessage(err)}`;
-  }
-  if (isExplicitRejectionError(err)) {
-    return `Cosmos ${action} was rejected (not applied). Refresh state before retrying. Details: ${formatErrorMessage(err)}`;
-  }
-  return `Cosmos ${action} did not return a confirmed response (${note}). Refresh state before retrying. Details: ${formatErrorMessage(err)}`;
-}
-
-function rejectRedacted(value: string, fieldName: string): string {
-  if (value === REDACTED_VALUE) {
-    throw new Error(`Invalid ${fieldName}: refusing to use redacted placeholder.`);
-  }
-  return value;
-}
-
-function validateOrgId(raw: unknown, fieldName: string): string {
-  return rejectRedacted(
-    validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_RESOURCE_ID_CHARS }) as string,
-    fieldName,
-  );
-}
-
-function validateOptionalOrgId(raw: unknown, fieldName: string): string | undefined {
-  if (raw === undefined) return undefined;
-  return validateOrgId(raw, fieldName);
-}
-
-function validateOrgName(raw: unknown, fieldName: string): string {
-  return rejectRedacted(
-    validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_ORG_NAME_CHARS, displayName: true }) as string,
-    fieldName,
-  );
-}
-
-function validateOptionalOrgDescription(raw: unknown): string | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string") {
-    throw new Error("Invalid description: expected a string.");
-  }
-  if (raw.includes("\0")) {
-    throw new Error("Invalid description: must not contain NUL bytes.");
-  }
-  if (raw.length > MAX_ORG_DESCRIPTION_CHARS) {
-    throw new Error(`Invalid description: exceeds maximum length of ${MAX_ORG_DESCRIPTION_CHARS} characters.`);
-  }
-  return rejectRedacted(raw, "description");
-}
-
-function validatePrincipalList(raw: unknown, fieldName: string): string[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) {
-    throw new Error(`Invalid ${fieldName}: expected an array of strings.`);
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const value = validateOrgId(raw[i], `${fieldName}[${i}]`);
-    if (!seen.has(value)) {
-      seen.add(value);
-      out.push(value);
-    }
-  }
-  return out;
-}
-
-function validateGroupMemberInput(params: Record<string, unknown>, action: string): {
-  groupId: string;
-  members: string[];
-  serviceAccounts: string[];
-} {
-  const groupId = validateOrgId(params.groupId, "groupId");
-  if (params.members !== undefined && !Array.isArray(params.members)) {
-    throw new Error("Invalid members: expected an array of strings.");
-  }
-  if (params.serviceAccounts !== undefined && !Array.isArray(params.serviceAccounts)) {
-    throw new Error("Invalid serviceAccounts: expected an array of strings.");
-  }
-  const rawTotal =
-    (Array.isArray(params.members) ? params.members.length : 0) +
-    (Array.isArray(params.serviceAccounts) ? params.serviceAccounts.length : 0);
-  if (rawTotal === 0) {
-    throw new Error(`Invalid ${action}: provide at least one member or serviceAccount.`);
-  }
-  if (rawTotal > MAX_GROUP_MEMBERS_BATCH) {
-    throw new Error(
-      `Invalid ${action}: exceeds maximum batch size of ${MAX_GROUP_MEMBERS_BATCH} entries.`,
-    );
-  }
-  const members = validatePrincipalList(params.members, "members");
-  const serviceAccounts = validatePrincipalList(params.serviceAccounts, "serviceAccounts");
-  return { groupId, members, serviceAccounts };
-}
 
 function buildSpaceItemPayload(space: CosmosSpace) {
   return budgetedItemPayload(
-    {
-      untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
-    },
+    { untrustedContentLabel: UNTRUSTED_SPACE_LABEL },
     "space",
     {
-      spaceId: cleanId(space.spaceId) ?? "",
+      spaceId: cleanId(space.spaceId),
       displayName: cleanMetadata(space.displayName, 120) ?? "",
     },
     (budget) => {
       const pinned = capArrayByBudget(
-        space.pinnedExpertIds.map((id) => cleanId(id) ?? ""),
+        space.pinnedExpertIds.map((id) => cleanId(id)),
         Math.max(2, Math.floor(budget / 2)),
       );
       return {
-        spaceId: cleanId(space.spaceId) ?? "",
+        spaceId: cleanId(space.spaceId),
         displayName: cleanMetadata(space.displayName, MAX_ORG_NAME_CHARS) ?? "",
         normalizedName: cleanMetadata(space.normalizedName, MAX_ORG_NAME_CHARS) ?? "",
-        slug: cleanId(space.slug) ?? "",
-        createdBy: cleanId(space.createdBy) ?? "",
+        slug: cleanId(space.slug),
+        createdBy: cleanId(space.createdBy),
         createdAt: cleanMetadata(space.createdAt) ?? "",
         updatedAt: cleanMetadata(space.updatedAt) ?? "",
         pinnedExpertIds: pinned.items,
@@ -202,10 +82,10 @@ function buildSpaceItemPayload(space: CosmosSpace) {
 function summarizeProject(project: CosmosProject, remainingChars: number) {
   const maxDescChars = Math.min(200, Math.max(0, Math.floor(remainingChars / 4)));
   return renderWithinBudget(MAX_ORG_NAME_CHARS + maxDescChars + 200, remainingChars, (budget) => ({
-    projectId: cleanId(project.projectId) ?? "",
+    projectId: cleanId(project.projectId),
     name: cleanMetadata(project.name, Math.min(MAX_ORG_NAME_CHARS, Math.max(1, budget))) ?? "",
     description: clipNeutralized(project.description, Math.min(maxDescChars, Math.max(0, budget))),
-    createdBy: cleanId(project.createdBy) ?? "",
+    createdBy: cleanId(project.createdBy),
     createdAt: cleanMetadata(project.createdAt) ?? "",
     updatedAt: cleanMetadata(project.updatedAt) ?? "",
     agentCount: project.agents.length,
@@ -216,10 +96,10 @@ function buildProjectDetailPayload(project: CosmosProject) {
   return budgetedListPayload(
     {
       untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
-      projectId: cleanId(project.projectId) ?? "",
+      projectId: cleanId(project.projectId),
       name: cleanMetadata(project.name, MAX_ORG_NAME_CHARS) ?? "",
       description: clipNeutralized(project.description, MAX_ORG_DESCRIPTION_CHARS),
-      createdBy: cleanId(project.createdBy) ?? "",
+      createdBy: cleanId(project.createdBy),
       createdAt: cleanMetadata(project.createdAt) ?? "",
       updatedAt: cleanMetadata(project.updatedAt) ?? "",
       agentCount: project.agents.length,
@@ -227,7 +107,7 @@ function buildProjectDetailPayload(project: CosmosProject) {
     "agents",
     project.agents,
     (agent) => ({
-      agentId: cleanId(agent.agentId) ?? "",
+      agentId: cleanId(agent.agentId),
       addedAt: cleanMetadata(agent.addedAt) ?? "",
     }),
   );
@@ -236,10 +116,10 @@ function buildProjectDetailPayload(project: CosmosProject) {
 function summarizeGroup(group: CosmosGroup, remainingChars: number) {
   const maxDescChars = Math.min(200, Math.max(0, Math.floor(remainingChars / 4)));
   return renderWithinBudget(MAX_ORG_NAME_CHARS + maxDescChars + 200, remainingChars, (budget) => ({
-    groupId: cleanId(group.groupId) ?? "",
+    groupId: cleanId(group.groupId),
     name: cleanMetadata(group.name, Math.min(MAX_ORG_NAME_CHARS, Math.max(1, budget))) ?? "",
     description: clipNeutralized(group.description, Math.min(maxDescChars, Math.max(0, budget))),
-    createdBy: cleanId(group.createdBy) ?? "",
+    createdBy: cleanId(group.createdBy),
     createdAt: cleanMetadata(group.createdAt) ?? "",
     updatedAt: cleanMetadata(group.updatedAt) ?? "",
   }));
@@ -247,21 +127,19 @@ function summarizeGroup(group: CosmosGroup, remainingChars: number) {
 
 function buildGroupItemPayload(group: CosmosGroup) {
   return budgetedItemPayload(
-    {
-      untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
-    },
+    { untrustedContentLabel: UNTRUSTED_GROUP_LABEL },
     "group",
     {
-      groupId: cleanId(group.groupId) ?? "",
+      groupId: cleanId(group.groupId),
       name: cleanMetadata(group.name, 120) ?? "",
     },
     (budget) => {
       const descCap = Math.min(MAX_ORG_DESCRIPTION_CHARS, Math.max(0, Math.floor(budget / 2)));
       return {
-        groupId: cleanId(group.groupId) ?? "",
+        groupId: cleanId(group.groupId),
         name: cleanMetadata(group.name, MAX_ORG_NAME_CHARS) ?? "",
         description: clipNeutralized(group.description, descCap),
-        createdBy: cleanId(group.createdBy) ?? "",
+        createdBy: cleanId(group.createdBy),
         createdAt: cleanMetadata(group.createdAt) ?? "",
         updatedAt: cleanMetadata(group.updatedAt) ?? "",
       };
@@ -273,31 +151,167 @@ function summarizeGroupMember(member: CosmosGroupMember, remainingChars: number)
   return renderWithinBudget(MAX_METADATA_FIELD_CHARS * 6 + 200, remainingChars, (budget) => {
     const cap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(1, budget));
     return {
-      userId: cleanId(member.userId) ?? "",
+      userId: cleanId(member.userId),
       principalKind: member.principalKind,
       email: cleanMetadata(member.email, cap) ?? "",
       givenName: cleanMetadata(member.givenName, cap) ?? "",
       familyName: cleanMetadata(member.familyName, cap) ?? "",
       serviceName: cleanMetadata(member.serviceName, cap) ?? "",
       addedAt: cleanMetadata(member.addedAt) ?? "",
-      addedBy: cleanId(member.addedBy) ?? "",
+      addedBy: cleanId(member.addedBy),
       addedByName: cleanMetadata(member.addedByName, cap) ?? "",
     };
   });
 }
 
-async function bestEffortListGroups(
-  transport: CosmosTransport,
-  signal: AbortSignal | undefined,
-): Promise<{ groups: CosmosGroup[]; truncated?: boolean } | undefined> {
-  try {
-    return await listGroups(transport, signal);
-  } catch {
-    if (signal?.aborted) {
-      throw new Error("Operation aborted while loading current groups.");
-    }
-    return undefined;
+async function handleListProjects({
+  params,
+  signal,
+  transport,
+}: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
+  assertAllowedKeys(params, LIST_PROJECTS_KEYS, "cosmos_list_projects");
+  const projectId = validateOptionalOrgId(params.projectId, "projectId");
+  if (projectId !== undefined) {
+    return buildProjectDetailPayload(await getProject(transport, projectId, signal));
   }
+  const res = await listProjects(transport, signal);
+  return budgetedListPayload(
+    { untrustedContentLabel: UNTRUSTED_PROJECT_LABEL, totalCount: res.projects.length, truncated: false },
+    "projects",
+    res.projects,
+    summarizeProject,
+  );
+}
+
+async function handleListGroups({
+  params,
+  signal,
+  transport,
+}: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
+  assertAllowedKeys(params, LIST_GROUPS_KEYS, "cosmos_list_groups");
+  const groupId = validateOptionalOrgId(params.groupId, "groupId");
+  if (groupId !== undefined) {
+    const res = await listGroupMembers(transport, groupId, signal);
+    return budgetedListPayload(
+      {
+        untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
+        groupId: cleanId(groupId),
+        truncated: res.truncated === true,
+      },
+      "members",
+      res.members,
+      summarizeGroupMember,
+    );
+  }
+  const res = await listGroups(transport, signal);
+  return budgetedListPayload(
+    {
+      untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
+      ...(res.truncated === true ? {} : { totalCount: res.groups.length }),
+      truncated: res.truncated === true,
+    },
+    "groups",
+    res.groups,
+    summarizeGroup,
+  );
+}
+
+function presentManageOrgResult(result: ManageOrgResult): CosmosToolResult {
+  switch (result.action) {
+    case "create_space":
+    case "update_space":
+      return makeJsonResult(buildSpaceItemPayload(result.space));
+    case "create_project":
+    case "add_project_agent":
+    case "remove_project_agent":
+      return makeJsonResult(buildProjectDetailPayload(result.project));
+    case "create_group":
+    case "update_group":
+      return makeJsonResult(buildGroupItemPayload(result.group));
+    case "add_group_members":
+      return makeJsonResult(
+        budgetedIdLists(
+          {
+            untrusted: true as const,
+            untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
+            action: "add_group_members",
+            groupId: cleanId(result.groupId),
+          },
+          {
+            addedUserIds: result.result.addedUserIds,
+            alreadyMemberUserIds: result.result.alreadyMemberUserIds,
+          },
+        ),
+      );
+    case "remove_group_members":
+      return makeJsonResult(
+        budgetedIdLists(
+          {
+            untrusted: true as const,
+            untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
+            action: "remove_group_members",
+            groupId: cleanId(result.groupId),
+          },
+          {
+            removedUserIds: result.result.removedUserIds,
+            notMemberUserIds: result.result.notMemberUserIds,
+          },
+        ),
+      );
+  }
+}
+
+function buildManageOrgParameters<TSchema, TObject extends TSchema>(
+  Type: CosmosToolsApiLike<TSchema, TObject>["typebox"]["Type"],
+): TObject {
+  const id = (description: string) => singleLineIdSchema(Type, description);
+  const nameSchema = (description: string) =>
+    Type.String({
+      description,
+      minLength: 1,
+      maxLength: MAX_ORG_NAME_CHARS,
+      pattern: SINGLE_LINE_SCHEMA_PATTERN,
+    });
+  return Type.Object(
+    {
+      action: Type.Union([
+        Type.Literal("create_space"),
+        Type.Literal("update_space"),
+        Type.Literal("create_project"),
+        Type.Literal("add_project_agent"),
+        Type.Literal("remove_project_agent"),
+        Type.Literal("create_group"),
+        Type.Literal("update_group"),
+        Type.Literal("add_group_members"),
+        Type.Literal("remove_group_members"),
+      ]),
+      spaceId: Type.Optional(id("Space ID (update_space).")),
+      displayName: Type.Optional(nameSchema("Space display name (create_space, update_space).")),
+      projectId: Type.Optional(id("Project ID (add_project_agent, remove_project_agent).")),
+      agentId: Type.Optional(id("Agent ID (add_project_agent, remove_project_agent).")),
+      groupId: Type.Optional(id("Group ID (update_group, add_group_members, remove_group_members).")),
+      name: Type.Optional(nameSchema("Project or group name.")),
+      description: Type.Optional(
+        Type.String({
+          description: `Project or group description (max ${MAX_ORG_DESCRIPTION_CHARS} chars).`,
+          maxLength: MAX_ORG_DESCRIPTION_CHARS,
+        }),
+      ),
+      members: Type.Optional(
+        Type.Array(id("User/member ID."), {
+          description: `Member user IDs (combined with serviceAccounts: 1..${MAX_GROUP_MEMBERS_BATCH}).`,
+          maxItems: MAX_GROUP_MEMBERS_BATCH,
+        }),
+      ),
+      serviceAccounts: Type.Optional(
+        Type.Array(id("Service account selector."), {
+          description: `Service account selectors (combined with members: 1..${MAX_GROUP_MEMBERS_BATCH}).`,
+          maxItems: MAX_GROUP_MEMBERS_BATCH,
+        }),
+      ),
+    },
+    { additionalProperties: false },
+  );
 }
 
 export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchema = TSchema>(
@@ -305,441 +319,37 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
   deps: CosmosOpsToolsDeps<TSchema, TObject>,
 ): void {
   const { Type } = pi.typebox;
-  const { registerReadTool, registerMutatingTool } = deps;
+  const id = (description: string) => singleLineIdSchema(Type, description);
 
-  const singleLineIdSchema = (description: string) =>
-    Type.String({
-      description,
-      minLength: 1,
-      maxLength: MAX_RESOURCE_ID_CHARS,
-      pattern: SINGLE_LINE_SCHEMA_PATTERN,
-    });
-
-  const singleLineNameSchema = (description: string) =>
-    Type.String({
-      description,
-      minLength: 1,
-      maxLength: MAX_ORG_NAME_CHARS,
-      pattern: SINGLE_LINE_SCHEMA_PATTERN,
-    });
-
-  registerReadTool(
-    "cosmos_list_projects",
-    "Cosmos: List Projects",
-    "List Augment Cosmos projects or get a single project (including its agents) when projectId is supplied.",
-    Type.Object(
-      {
-        projectId: Type.Optional(singleLineIdSchema("Optional project ID to fetch details and agents for.")),
-      },
+  deps.registerReadTool({
+    name: "cosmos_list_projects",
+    label: "Cosmos: List Projects",
+    description: "List Augment Cosmos projects or get a single project (including its agents) when projectId is supplied.",
+    parameters: Type.Object(
+      { projectId: Type.Optional(id("Optional project ID to fetch details and agents for.")) },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, transport) => {
-      assertAllowedKeys(params, LIST_PROJECTS_KEYS, "cosmos_list_projects");
-      const projectId = validateOptionalOrgId(params.projectId, "projectId");
-      if (projectId !== undefined) {
-        const project = await getProject(transport, projectId, signal);
-        return buildProjectDetailPayload(project);
-      }
-      const res = await listProjects(transport, signal);
-      return budgetedListPayload(
-        {
-          untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
-          totalCount: res.projects.length,
-          truncated: false,
-        },
-        "projects",
-        res.projects,
-        (project, remaining) => summarizeProject(project, remaining),
-      );
-    },
-  );
+    handler: handleListProjects,
+  });
 
-  registerReadTool(
-    "cosmos_list_groups",
-    "Cosmos: List Groups",
-    "List Augment Cosmos groups or list members of a single group when groupId is supplied.",
-    Type.Object(
-      {
-        groupId: Type.Optional(singleLineIdSchema("Optional group ID to list members for.")),
-      },
+  deps.registerReadTool({
+    name: "cosmos_list_groups",
+    label: "Cosmos: List Groups",
+    description: "List Augment Cosmos groups or list members of a single group when groupId is supplied.",
+    parameters: Type.Object(
+      { groupId: Type.Optional(id("Optional group ID to list members for.")) },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, _settings, transport) => {
-      assertAllowedKeys(params, LIST_GROUPS_KEYS, "cosmos_list_groups");
-      const groupId = validateOptionalOrgId(params.groupId, "groupId");
-      if (groupId !== undefined) {
-        const res = await listGroupMembers(transport, groupId, signal);
-        return budgetedListPayload(
-          {
-            untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
-            groupId: cleanId(groupId) ?? "",
-            truncated: res.truncated === true,
-          },
-          "members",
-          res.members,
-          (member, remaining) => summarizeGroupMember(member, remaining),
-        );
-      }
-      const res = await listGroups(transport, signal);
-      return budgetedListPayload(
-        {
-          untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
-          ...(res.truncated === true ? {} : { totalCount: res.groups.length }),
-          truncated: res.truncated === true,
-        },
-        "groups",
-        res.groups,
-        (group, remaining) => summarizeGroup(group, remaining),
-      );
-    },
-  );
+    handler: handleListGroups,
+  });
 
-  registerMutatingTool(
-    "cosmos_manage_org",
-    "Cosmos: Manage Organization",
-    `Create or update Cosmos spaces, projects, project agents, groups, and group memberships (requires interactive TUI one-shot approval). ${APPROVAL_PAYLOAD_CAP_NOTE}`,
-    Type.Object(
-      {
-        action: Type.Union([
-          Type.Literal("create_space"),
-          Type.Literal("update_space"),
-          Type.Literal("create_project"),
-          Type.Literal("add_project_agent"),
-          Type.Literal("remove_project_agent"),
-          Type.Literal("create_group"),
-          Type.Literal("update_group"),
-          Type.Literal("add_group_members"),
-          Type.Literal("remove_group_members"),
-        ]),
-        spaceId: Type.Optional(singleLineIdSchema("Space ID (update_space).")),
-        displayName: Type.Optional(singleLineNameSchema("Space display name (create_space, update_space).")),
-        projectId: Type.Optional(singleLineIdSchema("Project ID (add_project_agent, remove_project_agent).")),
-        agentId: Type.Optional(singleLineIdSchema("Agent ID (add_project_agent, remove_project_agent).")),
-        groupId: Type.Optional(singleLineIdSchema("Group ID (update_group, add_group_members, remove_group_members).")),
-        name: Type.Optional(singleLineNameSchema("Project or group name.")),
-        description: Type.Optional(
-          Type.String({
-            description: `Project or group description (max ${MAX_ORG_DESCRIPTION_CHARS} chars).`,
-            maxLength: MAX_ORG_DESCRIPTION_CHARS,
-          }),
-        ),
-        members: Type.Optional(
-          Type.Array(singleLineIdSchema("User/member ID."), {
-            description: `Member user IDs (combined with serviceAccounts: 1..${MAX_GROUP_MEMBERS_BATCH}).`,
-            maxItems: MAX_GROUP_MEMBERS_BATCH,
-          }),
-        ),
-        serviceAccounts: Type.Optional(
-          Type.Array(singleLineIdSchema("Service account selector."), {
-            description: `Service account selectors (combined with members: 1..${MAX_GROUP_MEMBERS_BATCH}).`,
-            maxItems: MAX_GROUP_MEMBERS_BATCH,
-          }),
-        ),
-      },
-      { additionalProperties: false },
-    ),
-    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
-      const action = typeof params.action === "string" ? params.action : "";
-      switch (action) {
-        case "create_space": {
-          assertAllowedKeys(params, CREATE_SPACE_KEYS, "create_space");
-          const displayName = validateOrgName(params.displayName, "displayName");
-          return {
-            prompt: buildActionApprovalPrompt("Create Cosmos Space", [
-              { label: "Action", value: "create_space", exact: true },
-              { label: "Display Name", value: displayName, exact: true },
-            ]),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const space = await createSpace(transport, { displayName, signal: pollSignal });
-                return makeJsonResult(buildSpaceItemPayload(space));
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError("create_space", "the space may already have been created", err),
-                );
-              }
-            },
-          };
-        }
-
-        case "update_space": {
-          assertAllowedKeys(params, UPDATE_SPACE_KEYS, "update_space");
-          const spaceId = validateOrgId(params.spaceId, "spaceId");
-          const displayName = validateOrgName(params.displayName, "displayName");
-          let listRes: CosmosListSpacesResult | undefined;
-          try {
-            listRes = await listSpaces(transport, signal);
-          } catch (err) {
-            if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-              throw err;
-            }
-            // Best-effort preflight when listSpaces itself fails.
-          }
-          let currentDisplayName: string | undefined;
-          if (listRes && !listRes.unavailable) {
-            const current = listRes.spaces.find((s) => s.spaceId === spaceId);
-            if (!current) {
-              throw new Error(`Space not found: ${spaceId}`);
-            }
-            if (current.displayName === displayName) {
-              throw new Error(
-                "No changes requested: displayName already matches the current space display name.",
-              );
-            }
-            currentDisplayName = current.displayName;
-          }
-          const fields: ApprovalPromptField[] = [
-            { label: "Action", value: "update_space", exact: true },
-            { label: "Space ID", value: spaceId, exact: true },
-            ...(currentDisplayName !== undefined
-              ? [{ label: "Current Display Name", value: currentDisplayName, exact: true }]
-              : [{ label: "Current Display Name", value: "(unavailable)" }]),
-            { label: "New Display Name", value: displayName, exact: true },
-          ];
-          return {
-            prompt: buildActionApprovalPrompt("Update Cosmos Space", fields),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const space = await updateSpace(transport, { spaceId, displayName, signal: pollSignal });
-                return makeJsonResult(buildSpaceItemPayload(space));
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError("update_space", "the space may already have been updated", err),
-                );
-              }
-            },
-          };
-        }
-
-        case "create_project": {
-          assertAllowedKeys(params, CREATE_PROJECT_KEYS, "create_project");
-          const name = validateOrgName(params.name, "name");
-          const description = validateOptionalOrgDescription(params.description);
-          return {
-            prompt: buildActionApprovalPrompt("Create Cosmos Project", [
-              { label: "Action", value: "create_project", exact: true },
-              { label: "Name", value: name, exact: true },
-              { label: "Description", value: description ?? "", kind: "payload" },
-            ]),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const project = await createProject(transport, {
-                  name,
-                  ...(description !== undefined ? { description } : {}),
-                  signal: pollSignal,
-                });
-                return makeJsonResult(buildProjectDetailPayload(project));
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError("create_project", "the project may already have been created", err),
-                );
-              }
-            },
-          };
-        }
-
-        case "add_project_agent":
-        case "remove_project_agent": {
-          assertAllowedKeys(params, PROJECT_AGENT_KEYS, action);
-          const mutate = action === "add_project_agent" ? addProjectAgent : removeProjectAgent;
-          const projectId = validateOrgId(params.projectId, "projectId");
-          const agentId = validateOrgId(params.agentId, "agentId");
-          const project = await getProject(transport, projectId, signal);
-          const fields: ApprovalPromptField[] = [
-            { label: "Action", value: action, exact: true },
-            { label: "Project ID", value: projectId, exact: true },
-            ...(project !== undefined ? [{ label: "Project Name", value: project.name, exact: true }] : []),
-            { label: "Agent ID", value: agentId, exact: true },
-          ];
-          return {
-            prompt: buildActionApprovalPrompt(
-              action === "add_project_agent"
-                ? "Add Agent to Cosmos Project"
-                : "Remove Agent from Cosmos Project",
-              fields,
-            ),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const updated = await mutate(transport, { projectId, agentId, signal: pollSignal });
-                return makeJsonResult(buildProjectDetailPayload(updated));
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError(action, "project agent membership may already have been updated", err),
-                );
-              }
-            },
-          };
-        }
-
-        case "create_group": {
-          assertAllowedKeys(params, CREATE_GROUP_KEYS, "create_group");
-          const name = validateOrgName(params.name, "name");
-          const description = validateOptionalOrgDescription(params.description);
-          return {
-            prompt: buildActionApprovalPrompt("Create Cosmos Group", [
-              { label: "Action", value: "create_group", exact: true },
-              { label: "Name", value: name, exact: true },
-              { label: "Description", value: description ?? "", kind: "payload" },
-            ]),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const group = await createGroup(transport, {
-                  name,
-                  ...(description !== undefined ? { description } : {}),
-                  signal: pollSignal,
-                });
-                return makeJsonResult(buildGroupItemPayload(group));
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError("create_group", "the group may already have been created", err),
-                );
-              }
-            },
-          };
-        }
-
-        case "update_group": {
-          assertAllowedKeys(params, UPDATE_GROUP_KEYS, "update_group");
-          const groupId = validateOrgId(params.groupId, "groupId");
-          const name = params.name !== undefined ? validateOrgName(params.name, "name") : undefined;
-          const description = validateOptionalOrgDescription(params.description);
-          if (name === undefined && description === undefined) {
-            throw new Error("Invalid update_group: provide at least one of name or description.");
-          }
-          const listRes = await bestEffortListGroups(transport, signal);
-          const current = listRes?.groups.find((g) => g.groupId === groupId);
-          if (listRes && !current && !listRes.truncated) {
-            throw new Error(`Group not found: ${groupId}`);
-          }
-          if (current) {
-            const nameUnchanged = name === undefined || name === current.name;
-            const descUnchanged = description === undefined || description === current.description;
-            if (nameUnchanged && descUnchanged) {
-              throw new Error("No changes requested: provided fields already match the current group.");
-            }
-          }
-          const fields: ApprovalPromptField[] = [
-            { label: "Action", value: "update_group", exact: true },
-            { label: "Group ID", value: groupId, exact: true },
-          ];
-          if (name !== undefined) {
-            if (current !== undefined) {
-              fields.push({ label: "Current Name", value: current.name, exact: true });
-            } else {
-              fields.push({ label: "Current Name", value: "(unavailable)" });
-            }
-            fields.push({ label: "New Name", value: name, exact: true });
-          }
-          if (description !== undefined) {
-            if (current !== undefined) {
-              fields.push({ label: "Current Description", value: current.description, kind: "payload", existingValue: true });
-            } else {
-              fields.push({ label: "Current Description", value: "(unavailable)" });
-            }
-            fields.push({ label: "New Description", value: description, kind: "payload" });
-          }
-          return {
-            prompt: buildActionApprovalPrompt("Update Cosmos Group", fields),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const updated = await updateGroup(transport, {
-                  groupId,
-                  ...(name !== undefined ? { name } : {}),
-                  ...(description !== undefined ? { description } : {}),
-                  signal: pollSignal,
-                });
-                return makeJsonResult(buildGroupItemPayload(updated));
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError("update_group", "the group may already have been updated", err),
-                );
-              }
-            },
-          };
-        }
-
-        case "add_group_members":
-        case "remove_group_members": {
-          assertAllowedKeys(params, GROUP_MEMBERS_KEYS, action);
-          const isAdd = action === "add_group_members";
-          const { groupId, members, serviceAccounts } = validateGroupMemberInput(params, action);
-          const listRes = await listGroups(transport, signal);
-          const group = listRes.groups.find((g) => g.groupId === groupId);
-          if (!group) {
-            if (!listRes.truncated) {
-              throw new Error(`Group not found: ${groupId}`);
-            }
-            throw new Error(
-              `Cannot verify group ${groupId}: group list was truncated, so membership changes cannot be approved safely.`,
-            );
-          }
-          const fields: ApprovalPromptField[] = [
-            { label: "Action", value: action, exact: true },
-            { label: "Group ID", value: groupId, exact: true },
-            { label: "Group Name", value: group.name, exact: true },
-            { label: "Members", value: "", kind: "json", json: members },
-            { label: "Service Accounts", value: "", kind: "json", json: serviceAccounts },
-          ];
-          return {
-            prompt: buildActionApprovalPrompt(
-              isAdd ? "Add Members to Cosmos Group" : "Remove Members from Cosmos Group",
-              fields,
-              { header: GROUP_ACCESS_CHANGE_HEADER },
-            ),
-            commit: async (_freshSettings, pollSignal) => {
-              try {
-                const mutationParams = {
-                  groupId,
-                  ...(members.length > 0 ? { members } : {}),
-                  ...(serviceAccounts.length > 0 ? { serviceAccounts } : {}),
-                  signal: pollSignal,
-                };
-                if (isAdd) {
-                  const res = await addGroupMembers(transport, mutationParams);
-                  return makeJsonResult(
-                    budgetedIdLists(
-                      {
-                        untrusted: true as const,
-                        untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
-                        action: "add_group_members",
-                        groupId: cleanId(groupId) ?? "",
-                      },
-                      {
-                        addedUserIds: res.addedUserIds,
-                        alreadyMemberUserIds: res.alreadyMemberUserIds,
-                      },
-                    ),
-                  );
-                }
-                const res = await removeGroupMembers(transport, mutationParams);
-                return makeJsonResult(
-                  budgetedIdLists(
-                    {
-                      untrusted: true as const,
-                      untrustedContentLabel: UNTRUSTED_GROUP_LABEL,
-                      action: "remove_group_members",
-                      groupId: cleanId(groupId) ?? "",
-                    },
-                    {
-                      removedUserIds: res.removedUserIds,
-                      notMemberUserIds: res.notMemberUserIds,
-                    },
-                  ),
-                );
-              } catch (err) {
-                return makeErrorResult(
-                  formatOrgMutationError(action, "group membership may already have been updated", err),
-                );
-              }
-            },
-          };
-        }
-
-        default:
-          throw new Error(
-            'Invalid action: expected "create_space", "update_space", "create_project", "add_project_agent", "remove_project_agent", "create_group", "update_group", "add_group_members", or "remove_group_members".',
-          );
-      }
-    },
-  );
+  deps.registerMutatingTool({
+    name: "cosmos_manage_org",
+    label: "Cosmos: Manage Organization",
+    description: `Create or update Cosmos spaces, projects, project agents, groups, and group memberships (requires interactive TUI one-shot approval). ${APPROVAL_PAYLOAD_CAP_NOTE}`,
+    parameters: buildManageOrgParameters(Type),
+    spec: manageOrgMutationSpec,
+    parseInput: ({ params }) => ({ params }),
+    presentResult: ({ result }) => presentManageOrgResult(result),
+  });
 }

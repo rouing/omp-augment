@@ -18,7 +18,7 @@ import {
   type CosmosContentBlock,
   type CosmosExpert,
   type CosmosExpertVmConfigPatch,
-  type CosmosKbSnapshot,
+  type CosmosKbPreview,
   type CosmosMessage,
   type CosmosResident,
   type CosmosResidentEnvironmentOverride,
@@ -1577,40 +1577,62 @@ export function formatUntrustedVfsComments(
 }
 
 export function formatUntrustedKbPreview(
-  snapshot: CosmosKbSnapshot,
-  maxChars = MAX_VFS_LLM_READ_CHARS,
-): string {
+  snapshot: CosmosKbPreview,
+  opts?: { readonly maxChars?: number; readonly maxItems?: number },
+): { readonly text: string; readonly truncated: boolean; readonly omittedCount: number } {
+  const maxChars = opts?.maxChars ?? MAX_VFS_LLM_READ_CHARS;
+  const itemCap = opts?.maxItems === undefined
+    ? snapshot.files.length
+    : Math.min(snapshot.files.length, Math.max(0, Math.floor(opts.maxItems)));
   const overhead = UNTRUSTED_KB_PREVIEW_HEADER.length + UNTRUSTED_KB_PREVIEW_FOOTER.length + 2;
   const maxBodyBudget = Math.max(0, maxChars - overhead);
-  const summary = `Version: ${neutralizeUntrustedMarkers(cleanOneLine(snapshot.version, "unknown", 120))} | Files: ${snapshot.nonDeletedCount} | Bytes: ${snapshot.totalBytes}`;
+  let fieldClipped = false;
+  const fullVersion = cleanOneLine(snapshot.version, "unknown");
+  const safeVersion = fullVersion.length > 120
+    ? ((fieldClipped = true), neutralizeUntrustedMarkers(`${sliceSafeUtf16(fullVersion, 119)}…`))
+    : neutralizeUntrustedMarkers(fullVersion);
+  const summary = `Version: ${safeVersion} | Files: ${snapshot.nonDeletedCount} | Bytes: ${snapshot.totalBytes}`;
   const chunks: string[] = [summary];
   let remaining = Math.max(0, maxBodyBudget - summary.length);
-  let omittedCount = 0;
+  let renderedCount = 0;
+  let stoppedBySize = false;
 
-  for (let i = 0; i < snapshot.files.length; i++) {
+  for (let i = 0; i < itemCap; i++) {
     const file = snapshot.files[i];
     if (!file) continue;
-    const safePath = neutralizeUntrustedMarkers(cleanOneLine(file.path, "(unnamed)", 240));
+    const fullPath = cleanOneLine(file.path, "(unnamed)");
+    const pathClipped = fullPath.length > 240;
+    const safePath = pathClipped
+      ? neutralizeUntrustedMarkers(`${sliceSafeUtf16(fullPath, 239)}…`)
+      : neutralizeUntrustedMarkers(fullPath);
     const status = file.deleted ? "deleted" : "active";
     const line = `- ${safePath} (${status}, ${file.sizeBytes} B)`;
-    const sepLen = 1;
-    if (sepLen + line.length <= remaining) {
+    if (1 + line.length <= remaining) {
+      if (pathClipped) fieldClipped = true;
       chunks.push(line);
-      remaining -= sepLen + line.length;
+      remaining -= 1 + line.length;
+      renderedCount += 1;
       continue;
     }
-    omittedCount = snapshot.files.length - i;
+    stoppedBySize = true;
     break;
   }
 
+  const omittedCount = Math.max(0, snapshot.files.length - renderedCount);
   if (omittedCount > 0) {
-    const notice = `[${omittedCount} file(s) omitted to fit size cap]`;
+    const notice = stoppedBySize
+      ? `[${omittedCount} file(s) omitted to fit size cap]`
+      : `[${omittedCount} file(s) omitted to fit preview cap]`;
     if (1 + notice.length <= remaining) {
       chunks.push(notice);
     }
   }
-  const body = clipTextToBudget(chunks.join("\n"), maxBodyBudget).text;
-  return assembleUntrustedFrame(UNTRUSTED_KB_PREVIEW_HEADER, body, UNTRUSTED_KB_PREVIEW_FOOTER);
+  const clipped = clipTextToBudget(chunks.join("\n"), maxBodyBudget);
+  return {
+    text: assembleUntrustedFrame(UNTRUSTED_KB_PREVIEW_HEADER, clipped.text, UNTRUSTED_KB_PREVIEW_FOOTER),
+    truncated: omittedCount > 0 || clipped.truncated || fieldClipped,
+    omittedCount,
+  };
 }
 
 function extractAttachmentData(entry: unknown): CosmosAttachmentEntry | null {

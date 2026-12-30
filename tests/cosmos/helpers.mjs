@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,6 +57,70 @@ export function withTempDir(prefix, fn) {
 export function writeJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
+}
+
+const DISALLOWED_JSON_LEAF_CTRL_RE = /(?![\n\t])[\p{Cc}\p{Cf}]/u;
+const DISALLOWED_JSON_KEY_CTRL_RE = /[\p{Cc}\p{Cf}]/u;
+const FORBIDDEN_UNTRUSTED_MARKERS = [
+  "[END UNTRUSTED REMOTE DATA",
+  "[UNTRUSTED REMOTE DATA]",
+];
+
+export function collectJsonStrings(value) {
+  const leaves = [];
+  const keys = [];
+  const walk = (node, currentPath) => {
+    if (typeof node === "string") {
+      leaves.push([currentPath, node]);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walk(item, `${currentPath}[*]`);
+      }
+      return;
+    }
+    if (node !== null && typeof node === "object") {
+      for (const [key, child] of Object.entries(node)) {
+        keys.push(key);
+        walk(child, currentPath ? `${currentPath}.${key}` : key);
+      }
+    }
+  };
+  walk(value, "");
+  return { leaves, keys };
+}
+
+export function assertCleanJson(value, label) {
+  const { leaves, keys } = collectJsonStrings(value);
+  for (const key of keys) {
+    assert.equal(
+      DISALLOWED_JSON_KEY_CTRL_RE.test(key),
+      false,
+      `${label} key ${JSON.stringify(key)} leaked control/format character`,
+    );
+    for (const marker of FORBIDDEN_UNTRUSTED_MARKERS) {
+      assert.equal(
+        key.includes(marker),
+        false,
+        `${label} key ${JSON.stringify(key)} leaked raw marker ${JSON.stringify(marker)}`,
+      );
+    }
+  }
+  for (const [leafPath, text] of leaves) {
+    assert.equal(
+      DISALLOWED_JSON_LEAF_CTRL_RE.test(text),
+      false,
+      `${label} leaf ${leafPath || "<root>"} leaked disallowed control/format character: ${JSON.stringify(text.slice(0, 120))}`,
+    );
+    for (const marker of FORBIDDEN_UNTRUSTED_MARKERS) {
+      assert.equal(
+        text.includes(marker),
+        false,
+        `${label} leaf ${leafPath || "<root>"} leaked raw marker ${JSON.stringify(marker)}`,
+      );
+    }
+  }
 }
 
 export function makeJsonResponse(body, status = 200) {

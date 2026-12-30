@@ -31,8 +31,9 @@ import {
   VFS_REACTION_OP,
   VFS_TRANSFER_TIMEOUT_MS,
   VFS_UPLOAD_CHUNK_BYTES,
-  type CosmosKbFileEntry,
   type CosmosKbManifest,
+  type CosmosKbPreview,
+  type CosmosKbPreviewEntry,
   type CosmosKbSnapshot,
   type CosmosVfsAppendCommentParams,
   type CosmosVfsChange,
@@ -72,18 +73,32 @@ function isReactionOp(value: unknown): value is CosmosVfsReactionOp {
   return typeof value === "number" && Number.isSafeInteger(value) && VALID_REACTION_OPS.has(value);
 }
 
-function decodeBase64Strict(raw: string, label: string, endpoint: string): Uint8Array {
+function measureBase64Strict(raw: string, label: string, endpoint: string): number {
   if (typeof raw !== "string") {
     throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
   }
-  if (raw.length === 0) return new Uint8Array(0);
-  if (/\s/.test(raw) || raw.length % 4 !== 0) {
+  if (raw.length === 0) return 0;
+  if (raw.length % 4 !== 0) {
     throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
   }
+  const pad = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
+  const body = pad > 0 ? raw.slice(0, -pad) : raw;
+  if (/[^A-Za-z0-9+/]/.test(body)) {
+    throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
+  }
+  if (pad > 0) {
+    const tail = raw.slice(-4);
+    if (Buffer.from(tail, "base64").toString("base64") !== tail) {
+      throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
+    }
+  }
+  return (raw.length / 4) * 3 - pad;
+}
+
+function decodeBase64Strict(raw: string, label: string, endpoint: string): Uint8Array {
+  const byteLength = measureBase64Strict(raw, label, endpoint);
+  if (byteLength === 0) return new Uint8Array(0);
   const buf = Buffer.from(raw, "base64");
-  if (buf.toString("base64") !== raw) {
-    throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
-  }
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
@@ -864,9 +879,13 @@ interface KbSyncAccumulator {
   readonly seen: Set<string>;
   readonly liveFilesLower: Set<string>;
   readonly liveDirsLower: Set<string>;
-  readonly files: CosmosKbFileEntry[];
   nonDeletedCount: number;
   totalBytes: number;
+}
+
+interface ParsedKbSyncEntry {
+  readonly entry: CosmosKbPreviewEntry;
+  readonly rawContent?: string;
 }
 
 function parseKbSyncEntry(
@@ -874,7 +893,7 @@ function parseKbSyncEntry(
   index: number,
   endpoint: string,
   acc: KbSyncAccumulator,
-): void {
+): ParsedKbSyncEntry {
   const entryLabel = `files[${index}]`;
   if (!isRecord(entry) || typeof entry.path !== "string") {
     throw makeInvalidResponseError(`Malformed KB sync entry ${entryLabel} in ${endpoint}.`, 502, endpoint);
@@ -902,10 +921,9 @@ function parseKbSyncEntry(
       if (typeof entry.content !== "string") {
         throw makeInvalidResponseError(`Malformed KB sync content for ${entryLabel} in ${endpoint}.`, 502, endpoint);
       }
-      decodeBase64Strict(entry.content, entryLabel, endpoint);
+      measureBase64Strict(entry.content, entryLabel, endpoint);
     }
-    acc.files.push({ path: validPath, deleted: true, content: new Uint8Array(0), sizeBytes: 0 });
-    return;
+    return { entry: { path: validPath, deleted: true, sizeBytes: 0 } };
   }
   assertSafeKbSyncRelativePath(validPath, entryLabel, endpoint, "response");
   const lowerPath = validPath.toLowerCase();
@@ -941,22 +959,23 @@ function parseKbSyncEntry(
   if (typeof entry.content !== "string") {
     throw makeInvalidResponseError(`Malformed KB sync content for ${entryLabel} in ${endpoint}.`, 502, endpoint);
   }
-  const decoded = decodeBase64Strict(entry.content, entryLabel, endpoint);
+  const sizeBytes = measureBase64Strict(entry.content, entryLabel, endpoint);
   acc.nonDeletedCount += 1;
   if (acc.nonDeletedCount > MAX_KB_SYNC_FILES) {
     throw makeInvalidResponseError(`KB sync exceeded MAX_KB_SYNC_FILES (${MAX_KB_SYNC_FILES}).`, 502, endpoint);
   }
-  if (decoded.byteLength > MAX_KB_SYNC_TOTAL_BYTES - acc.totalBytes) {
+  if (sizeBytes > MAX_KB_SYNC_TOTAL_BYTES - acc.totalBytes) {
     throw makeInvalidResponseError(`KB sync exceeded MAX_KB_SYNC_TOTAL_BYTES (${MAX_KB_SYNC_TOTAL_BYTES}).`, 502, endpoint);
   }
-  acc.totalBytes += decoded.byteLength;
-  acc.files.push({ path: validPath, deleted: false, content: decoded, sizeBytes: decoded.byteLength });
+  acc.totalBytes += sizeBytes;
+  return { entry: { path: validPath, deleted: false, sizeBytes }, rawContent: entry.content };
 }
 
-export async function fetchKbSyncSnapshot(
+async function fetchKbSyncEntries<TEntry extends CosmosKbPreviewEntry>(
   transport: CosmosTransport,
-  opts?: { signal?: AbortSignal },
-): Promise<CosmosKbSnapshot> {
+  opts: { signal?: AbortSignal } | undefined,
+  buildEntry: (parsed: CosmosKbPreviewEntry, rawContent: string | undefined) => TEntry,
+): Promise<{ version: string; files: TEntry[]; nonDeletedCount: number; totalBytes: number }> {
   const endpoint = "/cloud-agents/kb/sync";
   const raw = await transport.postJson(
     endpoint,
@@ -978,17 +997,38 @@ export async function fetchKbSyncSnapshot(
     seen: new Set<string>(),
     liveFilesLower: new Set<string>(),
     liveDirsLower: new Set<string>(),
-    files: [],
     nonDeletedCount: 0,
     totalBytes: 0,
   };
-  for (const [index, entry] of raw.files.entries()) {
-    parseKbSyncEntry(entry, index, endpoint, acc);
+  const files: TEntry[] = [];
+  for (const [index, rawEntry] of raw.files.entries()) {
+    const { entry, rawContent } = parseKbSyncEntry(rawEntry, index, endpoint, acc);
+    files.push(buildEntry(entry, rawContent));
   }
   return {
     version: raw.version,
-    files: acc.files,
+    files,
     nonDeletedCount: acc.nonDeletedCount,
     totalBytes: acc.totalBytes,
   };
+}
+
+export async function fetchKbSyncPreview(
+  transport: CosmosTransport,
+  opts?: { signal?: AbortSignal },
+): Promise<CosmosKbPreview> {
+  return fetchKbSyncEntries(transport, opts, (entry) => entry);
+}
+
+export async function fetchKbSyncSnapshot(
+  transport: CosmosTransport,
+  opts?: { signal?: AbortSignal },
+): Promise<CosmosKbSnapshot> {
+  return fetchKbSyncEntries(transport, opts, (entry, rawContent) => {
+    if (entry.deleted || rawContent === undefined || rawContent.length === 0) {
+      return { ...entry, content: new Uint8Array(0) };
+    }
+    const buf = Buffer.from(rawContent, "base64");
+    return { ...entry, content: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+  });
 }

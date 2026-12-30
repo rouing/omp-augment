@@ -6,15 +6,25 @@ import type {
   ToolDefinition,
 } from "@oh-my-pi/pi-coding-agent";
 import {
+  canonicalizeSecurityKey,
   CosmosApiError,
+  ENV_VAR_NAME_RE,
   hasDisallowedDisplayNameChars,
+  isPlainObject,
   MAX_AGENT_NAME_CHARS,
+  MAX_ENV_VAR_NAME_CHARS,
+  PROTOTYPE_KEYS,
+  REDACTED_VALUE,
+  REDACTION_MARKER_RE,
   sanitizeErrorSnippet,
+  sanitizeForDisplay,
   scrubSecretStrings,
   SINGLE_LINE_DISALLOWED_RE,
   stripControlChars,
+  validateTagRecord,
   type CosmosTransport,
 } from "./client-core.ts";
+import type { CosmosMutationSpec } from "./mutations/types.ts";
 import { listExperts } from "./client/experts.ts";
 import { listResidents } from "./client/residents.ts";
 import {
@@ -55,6 +65,8 @@ export { MAX_AGENT_NAME_CHARS };
 export const MAX_TAGS = 20;
 export const MAX_TAG_CHARS = 64;
 export const MAX_METADATA_FIELD_CHARS = 500;
+
+export const ENRICHMENT_LIMITS = { maxItems: 20, concurrency: 4 } as const;
 export const MIN_POLL_TIMEOUT_SECONDS = 15;
 export const MAX_POLL_TIMEOUT_SECONDS = 1800;
 export const MAX_LIST_LIMIT = 100;
@@ -64,6 +76,106 @@ export const MAX_OUTPUT_URL_CHARS = 4_096;
 export const OVERSIZED_URL_MARKER = "[URL_OMITTED: exceeds output limit]";
 export const VFS_PATH_ALTERED_NOTE =
   "One or more paths were sanitized for display (pathAltered: true); use fileId when addressing those files.";
+
+export const REDACTED_VALUE_LOWER = REDACTED_VALUE.toLowerCase();
+
+const FORBIDDEN_ENV_SECRET_KEYS: Readonly<Record<string, true>> = {
+  envvarupserts: true,
+  environmentvariables: true,
+  envvars: true,
+};
+
+const ENV_SECRET_POLICY_MESSAGE =
+  "Environment variable values cannot be supplied via LLM tools; configure them in the interactive TUI (/cosmos experts or /cosmos envs).";
+
+declare const BUDGETED_READ_PAYLOAD_BRAND: unique symbol;
+
+export type BudgetedReadPayload<T extends Record<string, unknown> = Record<string, unknown>> = T & {
+  readonly untrusted: true;
+  readonly [BUDGETED_READ_PAYLOAD_BRAND]: true;
+};
+
+export interface CosmosReadToolHandlerArgs {
+  readonly params: Record<string, unknown>;
+  readonly signal: AbortSignal | undefined;
+  readonly ctx: CosmosExtensionContextLike;
+  readonly settings: CosmosSettings;
+  readonly transport: CosmosTransport;
+}
+
+export interface CosmosReadToolSpec<TObject = unknown> {
+  readonly name: string;
+  readonly label: string;
+  readonly description: string;
+  readonly parameters: TObject;
+  readonly handler: (args: CosmosReadToolHandlerArgs) => Promise<BudgetedReadPayload>;
+}
+
+export type CosmosReadToolRegistrar<TObject = unknown> = (spec: CosmosReadToolSpec<TObject>) => void;
+
+export interface CosmosMutatingToolPrepareArgs {
+  readonly params: Record<string, unknown>;
+  readonly signal: AbortSignal;
+  readonly onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined;
+  readonly ctx: CosmosExtensionContextLike;
+  readonly settings: CosmosSettings;
+  readonly transport: CosmosTransport;
+}
+
+export interface CosmosMutatingToolPresentArgs<TInput, TResult> {
+  readonly input: TInput;
+  readonly result: TResult;
+  readonly ctx: CosmosExtensionContextLike;
+  readonly settings: CosmosSettings;
+  readonly transport: CosmosTransport;
+  readonly signal: AbortSignal;
+  readonly onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined;
+}
+
+export interface CosmosMutatingToolSpec<TObject, TInput, TResult, TApplied = TResult> {
+  readonly name: string;
+  readonly label: string;
+  readonly description: string;
+  readonly parameters: TObject;
+  readonly spec: CosmosMutationSpec<TInput, TResult, TApplied>;
+  readonly parseInput: (args: CosmosMutatingToolPrepareArgs) => TInput | Promise<TInput>;
+  readonly presentResult: (
+    args: CosmosMutatingToolPresentArgs<TInput, TResult>,
+  ) => CosmosToolResult | Promise<CosmosToolResult>;
+}
+
+export type CosmosMutatingToolRegistrar<TObject = unknown> = <TInput, TResult, TApplied = TResult>(
+  tool: CosmosMutatingToolSpec<TObject, TInput, TResult, TApplied>,
+) => void;
+
+export function singleLineIdSchema<TSchema, TObject extends TSchema>(
+  Type: CosmosTypeBoxBuilderLike<TSchema, TObject>,
+  description: string,
+): TSchema {
+  return Type.String({
+    minLength: 1,
+    maxLength: MAX_RESOURCE_ID_CHARS,
+    pattern: SINGLE_LINE_SCHEMA_PATTERN,
+    description,
+  });
+}
+
+export function tagMapSchema<TSchema, TObject extends TSchema>(
+  Type: CosmosTypeBoxBuilderLike<TSchema, TObject>,
+  description: string,
+): TObject {
+  return Type.Object(
+    {},
+    {
+      additionalProperties: Type.String({
+        maxLength: MAX_METADATA_FIELD_CHARS,
+        pattern: "^[^\\r\\n\\t\\x00-\\x1f\\x7f\\u2028\\u2029]*$",
+        description: "Single-line tag value.",
+      }),
+      description,
+    },
+  );
+}
 
 type HostTypeBoxBuilder = ExtensionAPI["typebox"]["Type"];
 type HostToolExecute = ToolDefinition["execute"];
@@ -174,6 +286,16 @@ export interface SingleLineValidationOptions {
 export function validateSingleLineInput(
   raw: unknown,
   fieldName: string,
+  opts: SingleLineValidationOptions & { required: true },
+): string;
+export function validateSingleLineInput(
+  raw: unknown,
+  fieldName: string,
+  opts?: SingleLineValidationOptions,
+): string | undefined;
+export function validateSingleLineInput(
+  raw: unknown,
+  fieldName: string,
   opts: SingleLineValidationOptions = {},
 ): string | undefined {
   if (raw === undefined) {
@@ -202,11 +324,11 @@ export function validateSingleLineInput(
 }
 
 export function validateRequiredId(raw: unknown, fieldName: string): string {
-  return validateSingleLineInput(raw, fieldName, { required: true }) as string;
+  return validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_RESOURCE_ID_CHARS });
 }
 
 export function validateOptionalId(raw: unknown, fieldName: string): string | undefined {
-  return validateSingleLineInput(raw, fieldName);
+  return validateSingleLineInput(raw, fieldName, { maxLength: MAX_RESOURCE_ID_CHARS });
 }
 
 export function validateAgentName(raw: unknown): string | undefined {
@@ -234,8 +356,104 @@ export function validateTags(raw: unknown): string[] | undefined {
     throw new Error(`Invalid tags: exceeds maximum of ${MAX_TAGS} tags.`);
   }
   return raw.map((item, idx) =>
-    validateSingleLineInput(item, `tags[${idx}]`, { required: true, maxLength: MAX_TAG_CHARS }) as string,
+    validateSingleLineInput(item, `tags[${idx}]`, { required: true, maxLength: MAX_TAG_CHARS }),
   );
+}
+
+export function assertNoRedactionOrSecretPlaceholders(
+  value: unknown,
+  fieldName: string,
+  opts?: { readonly forbidEnvSecrets?: boolean },
+  seen = new WeakSet<object>(),
+): void {
+  if (typeof value === "string") {
+    const sanitized = sanitizeForDisplay(value);
+    if (sanitized.toLowerCase().includes(REDACTED_VALUE_LOWER) || REDACTION_MARKER_RE.test(sanitized)) {
+      throw new Error(`Disallowed redaction placeholder at ${fieldName}.`);
+    }
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  if (seen.has(value)) {
+    throw new Error(`Invalid ${fieldName}: circular reference is not allowed.`);
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoRedactionOrSecretPlaceholders(value[i], `${fieldName}[${i}]`, opts, seen);
+    }
+    return;
+  }
+  if (!isPlainObject(value)) {
+    throw new Error(`Invalid ${fieldName}: nested values must be plain objects.`);
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (PROTOTYPE_KEYS.has(key)) {
+      throw new Error(`Invalid ${fieldName}: forbidden key "${key}".`);
+    }
+    const sanitizedKey = sanitizeForDisplay(key);
+    if (sanitizedKey.toLowerCase().includes(REDACTED_VALUE_LOWER) || REDACTION_MARKER_RE.test(sanitizedKey)) {
+      throw new Error(`Disallowed redaction placeholder in key "${cleanOneLine(key, key, 80)}" at ${fieldName}.`);
+    }
+    if (opts?.forbidEnvSecrets && Object.hasOwn(FORBIDDEN_ENV_SECRET_KEYS, canonicalizeSecurityKey(key))) {
+      throw new Error(ENV_SECRET_POLICY_MESSAGE);
+    }
+    assertNoRedactionOrSecretPlaceholders(entry, `${fieldName}.${key}`, opts, seen);
+  }
+}
+
+export function parseTagMap(raw: unknown, fieldName = "tags"): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new Error(`Invalid ${fieldName}: expected a plain object mapping string keys to string values.`);
+  }
+  const keys = Object.keys(raw);
+  if (keys.length > MAX_TAGS) {
+    throw new Error(`Invalid ${fieldName}: exceeds maximum of ${MAX_TAGS} entries.`);
+  }
+  for (const key of keys) {
+    if (PROTOTYPE_KEYS.has(key)) {
+      throw new Error(`Invalid ${fieldName}: forbidden key "${key}".`);
+    }
+  }
+  const tags = validateTagRecord(raw, fieldName, "tool");
+  for (const [key, value] of Object.entries(tags)) {
+    if (key.length > MAX_METADATA_FIELD_CHARS) {
+      throw new Error(`Invalid ${fieldName}: tag key exceeds maximum length of ${MAX_METADATA_FIELD_CHARS} characters.`);
+    }
+    if (value.length > MAX_METADATA_FIELD_CHARS) {
+      throw new Error(`Invalid ${fieldName}: tag value exceeds maximum length of ${MAX_METADATA_FIELD_CHARS} characters.`);
+    }
+  }
+  return tags;
+}
+
+export function parseEnvVarDeletes(raw: unknown, fieldName = "envVarDeletes"): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new Error(`Invalid ${fieldName}: expected an array of environment variable names.`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry: unknown = raw[i];
+    if (
+      typeof entry !== "string" ||
+      entry === REDACTED_VALUE ||
+      entry.length === 0 ||
+      entry.length > MAX_ENV_VAR_NAME_CHARS ||
+      !ENV_VAR_NAME_RE.test(entry)
+    ) {
+      throw new Error(
+        `Invalid ${fieldName}[${i}]: expected env var name matching /^[A-Za-z_][A-Za-z0-9_]*$/ (1..${MAX_ENV_VAR_NAME_CHARS} chars).`,
+      );
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      out.push(entry);
+    }
+  }
+  return out;
 }
 
 export function validateRoutingTarget(raw: unknown): CosmosRoutingTarget | undefined {
@@ -293,6 +511,38 @@ export function clampInteger(raw: unknown, fallback: number, min: number, max: n
     throw new Error(`Invalid ${fieldName}: expected a finite number.`);
   }
   return Math.min(max, Math.max(min, Math.floor(raw)));
+}
+
+export function parseOptionalLimit(
+  raw: unknown,
+  fieldName: string,
+  max: number,
+): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > max) {
+    throw new Error(`Invalid ${fieldName}: expected an integer between 1 and ${max}.`);
+  }
+  return raw;
+}
+
+export async function runBoundedConcurrency<T, R>(
+  items: readonly T[],
+  opts: { readonly maxItems: number; readonly concurrency: number },
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<{ readonly results: R[]; readonly truncated: boolean; readonly omittedCount: number }> {
+  const maxItems = Math.max(0, Math.floor(opts.maxItems));
+  const concurrency = Math.max(1, Math.floor(opts.concurrency));
+  const count = Math.min(items.length, maxItems);
+  const omittedCount = items.length - count;
+  const results = new Array<R>(count);
+  const iter = items.slice(0, count).entries();
+  const worker = async (): Promise<void> => {
+    for (const [index, item] of iter) {
+      results[index] = await fn(item, index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, count) }, () => worker()));
+  return { results, truncated: omittedCount > 0, omittedCount };
 }
 
 export function makeJsonResult(payload: unknown): CosmosToolResult {
@@ -355,6 +605,16 @@ export function renderWithinBudget<T>(
 const OVERSIZED_ENVELOPE_ERROR =
   "Cosmos response cannot fit the output limit because an identifier or pagination token is too large.";
 
+function normalizeEnvelopePageToken(envelope: Record<string, unknown>): Record<string, unknown> {
+  const rawPageCursor: unknown = Object.getOwnPropertyDescriptor(envelope, "nextPageToken")?.value;
+  if (typeof rawPageCursor !== "string") return envelope;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(envelope)) {
+    if (k !== "nextPageToken") out[k] = v;
+  }
+  return { ...out, ...cleanNextPageTokenField(rawPageCursor) };
+}
+
 export function budgetedListPayload<
   TEnvelope extends Record<string, unknown>,
   TKey extends string,
@@ -366,8 +626,13 @@ export function budgetedListPayload<
   items: readonly TItem[],
   render: (item: TItem, remainingChars: number) => TOut,
   maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
-): TEnvelope & Record<TKey, TOut[]> & { untrusted: true; truncated?: true; omittedCount?: number } {
-  const framedEnvelope = { ...envelope, untrusted: true as const };
+): BudgetedReadPayload<
+  Omit<TEnvelope, "nextPageToken"> &
+    { nextPageToken?: string; nextPageTokenOmitted?: true } &
+    Record<TKey, TOut[]> &
+    { truncated?: true; omittedCount?: number }
+> {
+  const framedEnvelope = { ...normalizeEnvelopePageToken(envelope), untrusted: true as const };
   const probe = {
     ...framedEnvelope,
     [key]: [],
@@ -383,7 +648,12 @@ export function budgetedListPayload<
     ...framedEnvelope,
     [key]: collected.items,
     ...(collected.omittedCount > 0 ? { truncated: true as const, omittedCount: collected.omittedCount } : {}),
-  } as TEnvelope & Record<TKey, TOut[]> & { untrusted: true; truncated?: true; omittedCount?: number };
+  } as BudgetedReadPayload<
+    Omit<TEnvelope, "nextPageToken"> &
+      { nextPageToken?: string; nextPageTokenOmitted?: true } &
+      Record<TKey, TOut[]> &
+      { truncated?: true; omittedCount?: number }
+  >;
 }
 
 export function budgetedItemPayload<
@@ -397,7 +667,7 @@ export function budgetedItemPayload<
   stub: TStub,
   render: (remainingChars: number) => TOut,
   maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
-): TEnvelope & Record<TKey, TOut | TStub> & { untrusted: true; truncated?: true } {
+): BudgetedReadPayload<TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true }> {
   const framedEnvelope = { ...envelope, untrusted: true as const };
   const envelopeOverhead = JSON.stringify({ ...framedEnvelope, [key]: null }).length - 4;
   const itemBudget = maxTotalChars - envelopeOverhead;
@@ -405,12 +675,12 @@ export function budgetedItemPayload<
     const rendered = render(itemBudget);
     const candidate = { ...framedEnvelope, [key]: rendered };
     if (JSON.stringify(candidate).length <= maxTotalChars) {
-      return candidate as TEnvelope & Record<TKey, TOut | TStub> & { untrusted: true; truncated?: true };
+      return candidate as BudgetedReadPayload<TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true }>;
     }
   }
   const stubPayload = { ...framedEnvelope, [key]: stub, truncated: true as const };
   if (JSON.stringify(stubPayload).length <= maxTotalChars) {
-    return stubPayload as TEnvelope & Record<TKey, TOut | TStub> & { untrusted: true; truncated?: true };
+    return stubPayload as BudgetedReadPayload<TEnvelope & Record<TKey, TOut | TStub> & { truncated?: true }>;
   }
   throw new Error(OVERSIZED_ENVELOPE_ERROR);
 }
@@ -418,7 +688,7 @@ export function budgetedItemPayload<
 export function budgetedFramedPayload<TOut extends Record<string, unknown>>(
   render: (budget: number) => TOut,
   maxTotalChars = MAX_TRANSCRIPT_TOTAL_CHARS,
-): TOut & { untrusted: true } {
+): BudgetedReadPayload<TOut> {
   const out = renderWithinBudget(maxTotalChars, maxTotalChars, (budget) => ({
     ...render(budget),
     untrusted: true as const,
@@ -426,15 +696,15 @@ export function budgetedFramedPayload<TOut extends Record<string, unknown>>(
   if (JSON.stringify(out).length > maxTotalChars) {
     throw new Error(OVERSIZED_ENVELOPE_ERROR);
   }
-  return out;
+  return out as BudgetedReadPayload<TOut>;
 }
 
 export function cleanNextPageTokenField(
-  token: string | undefined,
+  pageCursor: string | undefined,
 ): { nextPageToken: string } | { nextPageTokenOmitted: true } | Record<string, never> {
-  if (!token) return {};
-  const cleaned = cleanId(token) ?? "";
-  if (cleaned !== token) return { nextPageTokenOmitted: true };
+  if (!pageCursor) return {};
+  const cleaned = cleanId(pageCursor);
+  if (cleaned !== pageCursor) return { nextPageTokenOmitted: true };
   return { nextPageToken: cleaned };
 }
 
@@ -455,6 +725,8 @@ export function cleanVfsPathField(rawPath: string): { path: string; pathAltered?
   return cleaned !== rawPath ? { path: cleaned, pathAltered: true } : { path: cleaned };
 }
 
+export function cleanId(value: string): string;
+export function cleanId(value: string | undefined): string | undefined;
 export function cleanId(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   return neutralizeText(cleanOneLine(value, ""));
@@ -1218,6 +1490,22 @@ export function trySaveAttachment(
   } catch (err) {
     return { saved, error: sanitizeErrorSnippet(formatErrorMessage(err)) || "Unknown persistence error." };
   }
+}
+
+export function syncAttachmentWithFallback(
+  pi: { appendEntry?: (customType: string, data?: unknown) => void },
+  entry: CosmosAttachmentEntry,
+  onAttachment?: (entry: CosmosAttachmentEntry) => void,
+): { saved: boolean; error?: string } {
+  const res = trySaveAttachment(pi, entry, onAttachment);
+  if (res.error && !res.saved && onAttachment) {
+    try {
+      onAttachment(entry);
+    } catch {
+      // Keep the original persistence error returned by trySaveAttachment.
+    }
+  }
+  return res;
 }
 
 // Requires defaultTransportFactory from facades (tools.ts / ui.ts) so this leaf never imports client.ts at runtime.

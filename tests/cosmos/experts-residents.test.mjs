@@ -1328,7 +1328,8 @@ test("tools: cosmos_manage_expert happy paths, untruncated approval prompts, and
   const longSlug = `slug-${"s".repeat(520)}`;
   const longMcpId = `mcp-${"m".repeat(520)}`;
   const longRepo = `repo-${"r".repeat(520)}`;
-  const longTagVal = `tag-${"t".repeat(520)}`;
+  // Tag values are capped at MAX_METADATA_FIELD_CHARS (500).
+  const longTagVal = `tag-${"t".repeat(496)}`;
   const longExpertId = `expert-${"e".repeat(520)}`;
   // Env var names are capped at MAX_ENV_VAR_NAME_CHARS (128).
   const longEnvDelete = `OLD_TOKEN_${"V".repeat(118)}`;
@@ -1400,7 +1401,8 @@ test("tools: cosmos_manage_expert happy paths, untruncated approval prompts, and
   for (const [idx, payload] of forbiddenPayloads.entries()) {
     const res = await tool.execute(`tc-sec-${idx}`, payload, undefined, undefined, ctx);
     assert.equal(res.isError, true);
-    assert.match(res.content[0].text, /cannot be supplied via LLM tools/i);
+    const expected = idx >= 8 ? /Disallowed redaction placeholder/i : /cannot be supplied via LLM tools/i;
+    assert.match(res.content[0].text, expected);
     assert.equal(res.content[0].text.includes(secretCanary), false);
   }
   assert.equal(prompts.length, 0);
@@ -1462,8 +1464,10 @@ test("tools: cosmos_manage_expert happy paths, untruncated approval prompts, and
     `Env Var Deletes: ${JSON.stringify([longEnvDelete])}`,
     `Existing Env Vars (3): ["API_KEY","DB_PASS",${JSON.stringify(longEnvDelete)}]`,
   ];
-  assert.equal(prompts[1].compact, ["Patch Cosmos Expert", ...expectedPatchFields].join("\n"));
-  assert.equal(prompts[1].full, ["Action: Patch Cosmos Expert", ...expectedPatchFields].join("\n"));
+  const envDeleteWarning =
+    "WARNING: Irreversible deletion of 1 environment variable(s) (deleted secret values cannot be recovered).";
+  assert.equal(prompts[1].compact, ["Patch Cosmos Expert", envDeleteWarning, ...expectedPatchFields].join("\n"));
+  assert.equal(prompts[1].full, ["Action: Patch Cosmos Expert", envDeleteWarning, ...expectedPatchFields].join("\n"));
 
   // Restore happy path uses listExperts({ includeDeleted: true }) and makes 0 getExpert calls.
   const getsBeforeRestore = expertGetCalls;
@@ -1691,13 +1695,25 @@ test("tools/destructive: expert delete, resident soft/hard delete prompts, faile
     ctx,
   );
   assert.equal(badHard.isError, true);
-  assert.match(badHard.content[0].text, /hardDelete.*resident/i);
+  assert.match(badHard.content[0].text, /Unexpected parameter\(s\) for resourceType "expert": hardDelete/i);
   assert.equal(prompts.length, 0);
 
-  // Expert delete preflights getExpert and uses real spaceId (never spoofed param).
+  // Reject spoofed spaceId on expert delete.
+  const badSpace = await tool.execute(
+    "tc-del-exp-space",
+    { resourceType: "expert", id: SYNTHETIC_IDS.expert, spaceId: "spoofed-space-id" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(badSpace.isError, true);
+  assert.match(badSpace.content[0].text, /Unexpected parameter\(s\) for resourceType "expert": spaceId/i);
+  assert.equal(prompts.length, 0);
+
+  // Expert delete preflights getExpert and uses real spaceId.
   const expOk = await tool.execute(
     "tc-del-exp",
-    { resourceType: "expert", id: SYNTHETIC_IDS.expert, spaceId: "spoofed-space-id" },
+    { resourceType: "expert", id: SYNTHETIC_IDS.expert },
     undefined,
     undefined,
     ctx,
@@ -2775,19 +2791,19 @@ test("tools: A-7 hardened LLM argument boundary (normalized keys, [REDACTED] key
 
   // Normalized key bypasses and [REDACTED] property names rejected in BOTH manage tools before approval/HTTP.
   const bypasses = [
-    [expertTool, { action: "create", scope: "USER", name: "X", env_var_upserts: [{ name: "A", value: canary }] }],
-    [expertTool, { action: "create", scope: "USER", name: "X", "ENV-VARS": { A: canary } }],
-    [expertTool, { action: "create", scope: "USER", name: "X", tags: { "environment_variables ": canary } }],
-    [expertTool, { action: "create", scope: "USER", name: "X", tags: { [`k_${REDACTED_VALUE}`]: "v" } }],
-    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, env_var_upserts: [{ name: "A", value: canary }] }],
-    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, "ENV-VARS": { A: canary } }],
-    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, tags: { "environment_variables ": canary } }],
-    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, tags: { [`k_${REDACTED_VALUE}`]: "v" } }],
+    [expertTool, { action: "create", scope: "USER", name: "X", env_var_upserts: [{ name: "A", value: canary }] }, /cannot be supplied via LLM tools/i],
+    [expertTool, { action: "create", scope: "USER", name: "X", "ENV-VARS": { A: canary } }, /cannot be supplied via LLM tools/i],
+    [expertTool, { action: "create", scope: "USER", name: "X", tags: { "environment_variables ": canary } }, /Invalid tags: tag keys must be non-empty single-line text without leading\/trailing whitespace/i],
+    [expertTool, { action: "create", scope: "USER", name: "X", tags: { [`k_${REDACTED_VALUE}`]: "v" } }, /Disallowed redaction placeholder/i],
+    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, env_var_upserts: [{ name: "A", value: canary }] }, /cannot be supplied via LLM tools/i],
+    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, "ENV-VARS": { A: canary } }, /cannot be supplied via LLM tools/i],
+    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, tags: { "environment_variables ": canary } }, /Invalid tags: tag keys must be non-empty single-line text without leading\/trailing whitespace/i],
+    [residentTool, { action: "create", scope: "USER", name: "X", expertId: SYNTHETIC_IDS.expert, tags: { [`k_${REDACTED_VALUE}`]: "v" } }, /Disallowed redaction placeholder/i],
   ];
-  for (const [idx, [tool, args]] of bypasses.entries()) {
+  for (const [idx, [tool, args, expectedRe]] of bypasses.entries()) {
     const res = await tool.execute(`tc-a7-sec-${idx}`, args, undefined, undefined, ctx);
     assert.equal(res.isError, true);
-    assert.match(res.content[0].text, /cannot be supplied via LLM tools/i);
+    assert.match(res.content[0].text, expectedRe);
     assert.equal(res.content[0].text.includes(canary), false);
   }
 
@@ -2819,7 +2835,7 @@ test("tools: A-7 hardened LLM argument boundary (normalized keys, [REDACTED] key
   assert.equal(approvals, 0);
   assert.equal(httpCalls, 0);
 
-  // __proto__ tag key is handled safely via Object.fromEntries (does not pollute Object.prototype or drop silently).
+  // __proto__ tag key is explicitly rejected without polluting Object.prototype.
   const protoTags = Object.fromEntries([["__proto__", "safe-val"]]);
   const protoRes = await expertTool.execute(
     "tc-a7-proto",
@@ -2828,7 +2844,8 @@ test("tools: A-7 hardened LLM argument boundary (normalized keys, [REDACTED] key
     undefined,
     ctx,
   );
-  assert.equal(protoRes.isError, undefined);
+  assert.equal(protoRes.isError, true);
+  assert.match(protoRes.content[0].text, /forbidden key "__proto__"/i);
   assert.equal(({}).polluted, undefined);
 
   // Verify envVarDeletes schema exposes pattern & maxLength (JSON Schema).
@@ -4094,22 +4111,30 @@ function assertOversizedError(result, oversizedValue, label) {
   assert.equal(msg.includes(oversizedValue), false, `${label} must not echo the oversized value`);
 }
 
-test("C-1: oversized nextPageToken and IDs return short fixed isError without echoing the value", async () => {
+test("C-1 & S3-14: oversized input IDs reject at 2048 chars; oversized server-returned IDs/tokens return fixed OVERSIZED_ENVELOPE_ERROR without echoing", async () => {
   const hugeToken = "t".repeat(32_000);
   const hugeId = "i".repeat(32_000);
-  let listExpertsEmpty = true;
+  let listExpertsMode = "empty_huge_token";
 
   const mock = makeMockPi();
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings() }),
     transportFactory: makeFakeTransport({
-      "/cloud-experts/experts/list": () => ({
-        experts: listExpertsEmpty ? [] : [toRawExpert(makeParsedExpert())],
-        next_page_token: hugeToken,
-      }),
+      "/cloud-experts/experts/list": () => {
+        if (listExpertsMode === "huge_server_id") {
+          return { experts: [toRawExpert(makeParsedExpert({ expertId: hugeId }))] };
+        }
+        return {
+          experts: listExpertsMode === "empty_huge_token" ? [] : [toRawExpert(makeParsedExpert())],
+          next_page_token: hugeToken,
+        };
+      },
       "/cloud-events/events/list": {
         events: [{ event_id: "ev-1", source: "s", event_type: "t", created_at: "2026-12-01T00:00:00Z" }],
         next_page_token: hugeToken,
+      },
+      "/cloud-experts/experts/get": {
+        expert: toRawExpert(makeParsedExpert({ expertId: hugeId })),
       },
       "/cloud-experts/experts/versions/get": {
         version: { resource_version: 3, scope: 2, config: { name: "v3" } },
@@ -4127,19 +4152,31 @@ test("C-1: oversized nextPageToken and IDs return short fixed isError without ec
   });
   const ctx = makeTuiCtx();
 
-  listExpertsEmpty = true;
+  listExpertsMode = "empty_huge_token";
   assertOversizedError(
     await mock.state.tools.get("cosmos_list_experts").execute("tc-c1-exp-empty", {}, undefined, undefined, ctx),
     hugeToken,
     "empty cosmos_list_experts",
   );
 
-  listExpertsEmpty = false;
+  listExpertsMode = "nonempty_huge_token";
   assertOversizedError(
     await mock.state.tools.get("cosmos_list_experts").execute("tc-c1-exp-nonempty", {}, undefined, undefined, ctx),
     hugeToken,
     "non-empty cosmos_list_experts",
   );
+
+  listExpertsMode = "huge_server_id";
+  const serverHugeIdRes = await mock.state.tools.get("cosmos_list_experts").execute(
+    "tc-c1-exp-server-id",
+    {},
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(serverHugeIdRes.isError, undefined);
+  assert.equal(serverHugeIdRes.details.truncated, true);
+  assert.equal(JSON.stringify(serverHugeIdRes.details).includes(hugeId), false);
 
   assertOversizedError(
     await mock.state.tools.get("cosmos_list_events").execute("tc-c1-events", {}, undefined, undefined, ctx),
@@ -4147,53 +4184,18 @@ test("C-1: oversized nextPageToken and IDs return short fixed isError without ec
     "cosmos_list_events",
   );
 
-  assertOversizedError(
-    await mock.state.tools.get("cosmos_list_expert_versions").execute(
-      "tc-c1-ev-single",
-      { expertId: hugeId, resourceVersion: 3 },
-      undefined,
-      undefined,
-      ctx,
-    ),
-    hugeId,
-    "single cosmos_list_expert_versions",
-  );
-
-  assertOversizedError(
-    await mock.state.tools.get("cosmos_list_expert_versions").execute(
-      "tc-c1-ev-list",
-      { expertId: hugeId },
-      undefined,
-      undefined,
-      ctx,
-    ),
-    hugeId,
-    "list cosmos_list_expert_versions",
-  );
-
-  assertOversizedError(
-    await mock.state.tools.get("cosmos_list_resident_versions").execute(
-      "tc-c1-rv-single",
-      { residentId: hugeId, resourceVersion: 3 },
-      undefined,
-      undefined,
-      ctx,
-    ),
-    hugeId,
-    "single cosmos_list_resident_versions",
-  );
-
-  assertOversizedError(
-    await mock.state.tools.get("cosmos_list_resident_versions").execute(
-      "tc-c1-rv-list",
-      { residentId: hugeId },
-      undefined,
-      undefined,
-      ctx,
-    ),
-    hugeId,
-    "list cosmos_list_resident_versions",
-  );
+  // Oversized *input* IDs (>2048 chars) are rejected upfront without echoing.
+  for (const [toolName, args, label] of [
+    ["cosmos_list_expert_versions", { expertId: hugeId, resourceVersion: 3 }, "single cosmos_list_expert_versions"],
+    ["cosmos_list_expert_versions", { expertId: hugeId }, "list cosmos_list_expert_versions"],
+    ["cosmos_list_resident_versions", { residentId: hugeId, resourceVersion: 3 }, "single cosmos_list_resident_versions"],
+    ["cosmos_list_resident_versions", { residentId: hugeId }, "list cosmos_list_resident_versions"],
+  ]) {
+    const res = await mock.state.tools.get(toolName).execute(`tc-s3-14-${label}`, args, undefined, undefined, ctx);
+    assert.equal(res.isError, true, `${label} must return isError: true`);
+    assert.match(res.content[0].text, /exceeds maximum length of 2048/, `${label} must enforce 2048-char limit`);
+    assert.equal(res.content[0].text.includes(hugeId), false, `${label} must not echo oversized input ID`);
+  }
 });
 
 test("C-2 & C-4: budgetedListPayload sweep (400..4000 step 7) preserves required row invariants and unchopped metadata", () => {
@@ -4956,4 +4958,187 @@ test("A-12: cosmos_list_residents marks per-row 404 sessionsUnavailable on list 
   );
   assert.equal(singleResult.isError, true);
   assert.match(singleResult.content[0].text, /resident not found/i);
+});
+
+// ---------------------------------------------------------------------------
+// Wave 5 Regression Tests (S3-10, S3-12, S3-16, S3-17)
+// ---------------------------------------------------------------------------
+
+test("wave5 S3-10: cosmos_stop_resident succeeds when getExpert fails with 404 while cosmos_start_resident still requires bound Expert", async () => {
+  const prompts = [];
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
+    transportFactory: makeFakeTransport({
+      "/cloud-residents/residents/get": () => ({
+        resident: toRawResident(makeParsedResident()),
+      }),
+      "/cloud-experts/experts/get": () => {
+        throw new CosmosApiError({
+          status: 404,
+          code: "NOT_FOUND",
+          message: "expert deleted",
+          retryable: false,
+          endpoint: "/cloud-experts/experts/get",
+        });
+      },
+      "/cloud-residents/residents/stop": () => ({
+        resident: toRawResident(makeParsedResident({ currentAgentId: undefined })),
+      }),
+      "/cloud-residents/residents/start": () => ({
+        resident: toRawResident(makeParsedResident()),
+      }),
+    }).transportFactory,
+  });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (prompt) => {
+        prompts.push(prompt);
+        return "once";
+      },
+    },
+  });
+
+  const stopRes = await mock.state.tools.get("cosmos_stop_resident").execute(
+    "w5-stop-404",
+    { residentId: SYNTHETIC_IDS.resident },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(stopRes.isError, undefined);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].full, /Bound Expert:.*unavailable/i);
+
+  prompts.length = 0;
+  const startRes = await mock.state.tools.get("cosmos_start_resident").execute(
+    "w5-start-404",
+    { residentId: SYNTHETIC_IDS.resident },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(startRes.isError, true);
+  assert.match(startRes.content[0].text, /expert deleted/i);
+  assert.equal(prompts.length, 0);
+});
+
+test("wave5 S3-16: empty-after-trim overrides.reasoningEffort and tag values >500 chars are rejected before approval/HTTP", async () => {
+  let httpCalls = 0;
+  const prompts = [];
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings({ enableResidentLifecycleTools: true }) }),
+    transportFactory: makeFakeTransport({
+      "/cloud-residents/residents/create": () => {
+        httpCalls++;
+        return { resident: toRawResident(makeParsedResident()) };
+      },
+      "/cloud-experts/experts/create": () => {
+        httpCalls++;
+        return { expert: toRawExpert(makeParsedExpert()) };
+      },
+    }).transportFactory,
+  });
+  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
+  const residentTool = mock.state.tools.get("cosmos_manage_resident");
+  const expertTool = mock.state.tools.get("cosmos_manage_expert");
+
+  const emptyEffortRes = await residentTool.execute(
+    "w5-s3-16-effort",
+    {
+      action: "create",
+      scope: "USER",
+      name: "Res",
+      expertId: SYNTHETIC_IDS.expert,
+      overrides: { reasoningEffort: "   " },
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(emptyEffortRes.isError, true);
+  assert.match(emptyEffortRes.content[0].text, /overrides\.reasoningEffort.*must not be empty/i);
+
+  const longTagValRes = await expertTool.execute(
+    "w5-s3-16-tag-val",
+    { action: "create", scope: "USER", name: "Exp", tags: { note: "x".repeat(501) } },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(longTagValRes.isError, true);
+  assert.match(longTagValRes.content[0].text, /tag value exceeds maximum length of 500 characters/i);
+
+  assert.equal(prompts.length, 0);
+  assert.equal(httpCalls, 0);
+});
+
+test("wave5 S3-17: cosmos_manage_expert with non-empty envVarDeletes includes irreversible-secret-deletion warning header", async () => {
+  const prompts = [];
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: makeFakeTransport({
+      "/cloud-experts/experts/get": () => ({
+        expert: toRawExpert(makeParsedExpert()),
+      }),
+      "/cloud-experts/experts/update": () => ({
+        expert: toRawExpert(makeParsedExpert({ resourceVersion: 8 })),
+      }),
+    }).transportFactory,
+  });
+  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
+  const res = await mock.state.tools.get("cosmos_manage_expert").execute(
+    "w5-s3-17-exp-del",
+    {
+      action: "patch",
+      expertId: SYNTHETIC_IDS.expert,
+      expectedResourceVersion: 7,
+      envVarDeletes: ["API_KEY"],
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(res.isError, undefined);
+  assert.equal(prompts.length, 1);
+  const expectedWarning =
+    "WARNING: Irreversible deletion of 1 environment variable(s) (deleted secret values cannot be recovered).";
+  assert.ok(prompts[0].full.includes(expectedWarning));
+  assert.ok(prompts[0].compact.includes(expectedWarning));
+});
+
+test("wave5 S3-12: cosmos_list_residents({ includeSessions: true }) caps fan-out and discloses truncation", async () => {
+  const residentCount = 25;
+  let sessionCalls = 0;
+  const mock = makeMockPi();
+  registerCosmosTools(mock.pi, {
+    loadSettings: () => ({ settings: makeSettings() }),
+    transportFactory: makeFakeTransport({
+      "/cloud-residents/residents/list": () => ({
+        residents: Array.from({ length: residentCount }, (_, i) => ({
+          resident_id: `res-${String(i).padStart(2, "0")}`,
+          scope: 1,
+          config: { name: `Resident ${i}` },
+        })),
+      }),
+      "/cloud-residents/residents/sessions/list": () => {
+        sessionCalls++;
+        return { sessions: [] };
+      },
+    }).transportFactory,
+  });
+
+  const res = await mock.state.tools.get("cosmos_list_residents").execute(
+    "w5-s3-12-sessions",
+    { includeSessions: true },
+    undefined,
+    undefined,
+    makeTuiCtx(),
+  );
+  assert.equal(res.isError, undefined);
+  assert.equal(sessionCalls, 20);
+  assert.equal(res.details.sessionsEnrichmentTruncated, true);
+  assert.equal(res.details.sessionsEnrichmentOmittedCount, residentCount - 20);
 });

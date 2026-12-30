@@ -195,9 +195,24 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
     ["tools.ts", new Set(["client.ts"])],
     ["ui.ts", new Set(["client.ts"])],
   ]);
+  const allowedMutationLocalModules = new Set([
+    "client-core.ts",
+    "format.ts",
+    "kb-sync.ts",
+    "uploads.ts",
+    "settings.ts",
+    "tools-shared.ts",
+    "types.ts",
+  ]);
+  const isAllowedMutationLocalDep = (dep) =>
+    allowedMutationLocalModules.has(dep) ||
+    dep.startsWith("client/") ||
+    dep.startsWith("types/") ||
+    dep.startsWith("mutations/");
 
   const fileSet = new Set(files);
   const graph = new Map();
+  let mutationFileCount = 0;
 
   for (const relFile of files) {
     const src = fs.readFileSync(path.join(COSMOS_DIR, relFile), "utf8");
@@ -229,7 +244,20 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
         assert.fail(`${relFile} must not runtime-import facade ${dep}`);
       }
     }
+
+    // Decision #2: mutations/* may only runtime-import allowlisted leaf/shared/client/type/mutation modules.
+    if (relFile.startsWith("mutations/")) {
+      mutationFileCount += 1;
+      for (const dep of localDeps) {
+        assert.ok(
+          isAllowedMutationLocalDep(dep),
+          `${relFile} must not runtime-import ${dep} (mutations/* allowlist: client-core.ts, format.ts, kb-sync.ts, uploads.ts, settings.ts, tools-shared.ts, types.ts, client/*, types/*, mutations/*)`,
+        );
+      }
+    }
   }
+
+  assert.ok(mutationFileCount > 0, "Expected at least one cosmos/mutations/*.ts file");
 
   const cycle = findRuntimeCycles(graph);
   if (cycle) {

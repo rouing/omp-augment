@@ -30,6 +30,7 @@ import {
 } from "../../cosmos/format.ts";
 import { createCosmosExtensionRuntime } from "../../cosmos/index.ts";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
+import { DESTRUCTIVE_ALLOWED_PARAMS } from "../../cosmos/mutations/destructive.ts";
 import { COSMOS_DESTRUCTIVE_RESOURCE_TYPES } from "../../cosmos/tools/destructive.ts";
 import {
   COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
@@ -150,13 +151,14 @@ function makeWireGroupMember(overrides = {}) {
   };
 }
 
-function makeRegisterMock(transport, settingsOverrides = {}) {
+function makeRegisterMock(transport, settingsOverrides = {}, runtimeOverrides = {}) {
   const mock = makeMockPi();
   const sendCalls = [];
   mock.pi.sendMessage = (msg, opts) => { sendCalls.push({ msg, opts }); };
   registerCosmosTools(mock.pi, {
     loadSettings: () => ({ settings: makeSettings(settingsOverrides) }),
     transportFactory: async () => transport,
+    ...runtimeOverrides,
   });
   return { ...mock, sendCalls };
 }
@@ -792,7 +794,7 @@ test("cosmos_manage_org: all 9 actions, fail-closed preflights, ACCESS CHANGE un
     ctx,
   );
   assert.equal(rPpn.isError, true);
-  assert.match(toolText(rPpn), /rejected \(not applied\)/i);
+  assert.match(toolText(rPpn), /was rejected by Cosmos \(not applied\)/i);
   assert.ok(toolText(rPpn).includes(COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG));
 
   // Layer 3 gates: RPC blocked, subagent blocked, denied approval dispatches 0 mutations.
@@ -963,8 +965,8 @@ test("COSMOS_DESTRUCTIVE_RESOURCE_TYPES: all 14 resource types pass preflight, p
   });
 
   const cases = {
-    vfs_file: { params: { resourceType: "vfs_file", id: "doc.md", filesystemId: "user", vfsPath: "doc.md", baseSeq: 1 }, expectedId: "doc.md" },
-    vfs_comment: { params: { resourceType: "vfs_comment", id: "cmt-1", fileId: "file-1", commentId: "cmt-1" }, expectedId: "cmt-1" },
+    vfs_file: { params: { resourceType: "vfs_file", id: "docs/a.md", filesystemId: "user", baseSeq: 1 }, expectedId: "docs/a.md" },
+    vfs_comment: { params: { resourceType: "vfs_comment", id: "cmt-1", fileId: "file-1" }, expectedId: "cmt-1" },
     integration_disconnect: { params: { resourceType: "integration_disconnect", id: "int-1" }, expectedId: "int-1" },
     expert: { params: { resourceType: "expert", id: "exp-1" }, expectedId: "exp-1" },
     resident: { params: { resourceType: "resident", id: "res-1" }, expectedId: "res-1" },
@@ -1449,11 +1451,11 @@ test("A-8: cosmos_delete_resource rejects spaceId for space/project/group/networ
       body?.ref?.base_image_id
         ? {
           summary: { id: "img-1", display_name: "Img", kind: 1 },
-          details: { base_image: { image_id: "img-1", display_name: "Img", resource_version: 1 } },
+          details: { base_image: { image_id: "img-1", display_name: "Img", space_id: "space-scope", resource_version: 1 } },
         }
         : {
           summary: { id: "pool-1", display_name: "Pool", kind: 2 },
-          details: { pool: { id: "pool-1", display_name: "Pool", resource_version: 1 } },
+          details: { pool: { id: "pool-1", display_name: "Pool", space_id: "space-scope", resource_version: 1 } },
         },
     "/cloud-environments/base-images/delete": () => { mutations.push("base_image"); return {}; },
     "/cloud-environments/pools/delete": () => { mutations.push("pool"); return {}; },
@@ -1600,7 +1602,7 @@ test("B-1: cosmos_manage_org /cloud-groups/* HTTP 400 errors suppress raw body a
     const text = toolText(res);
     assert.equal(
       text,
-      `Cosmos add_group_members was rejected (not applied). ${COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG}`,
+      `Cosmos org mutation was rejected by Cosmos (not applied): ${COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG}`,
     );
     assert.equal(text.includes(UNTRUSTED_ERROR_LABEL), false);
   }
@@ -1838,5 +1840,482 @@ test("DeleteSpaceResult: cosmos_delete_resource and browseSpaces distinguish del
       notifications.some((n) => n.level === tc.notifyLevel && tc.notifyRe.test(n.msg)),
       `Expected ${tc.notifyLevel} notification matching ${tc.notifyRe} for outcome=${tc.outcome}, got: ${JSON.stringify(notifications)}`,
     );
+  }
+});
+
+test("wave5 S3-4: DESTRUCTIVE_ALLOWED_PARAMS rejects unexpected extra params across all 14 resource types with 0 approvals and 0 mutations", async () => {
+  const mutations = [];
+  const { transport } = makeFakeTransport({
+    "/cloud-agents/vfs/commit-changes": () => { mutations.push("vfs_file"); return {}; },
+    "/cloud-agents/vfs/append-comment": () => { mutations.push("vfs_comment"); return {}; },
+    "/cloud-environments/base-images/delete": () => { mutations.push("base_image"); return {}; },
+    "/cloud-environments/pools/delete": () => { mutations.push("pool"); return {}; },
+    "/cloud-spaces/spaces/delete": () => { mutations.push("space"); return {}; },
+    "/cloud-projects/projects/delete": () => { mutations.push("project"); return {}; },
+    "/cloud-groups/delete": () => { mutations.push("group"); return {}; },
+    "/cloud-networks/networks/archive": () => { mutations.push("network_archive"); return {}; },
+  });
+  const mock = makeRegisterMock(transport, { enableDestructiveAdminTools: true });
+  const del = mock.state.tools.get("cosmos_delete_resource");
+
+  const extraCandidates = {
+    vfsPath: "docs/extra.md",
+    fileId: "file-extra",
+    filesystemId: "user",
+    baseSeq: 1,
+    spaceId: "space-extra",
+    hardDelete: true,
+  };
+
+  const EXPECTED_ALLOWED_PARAMS = {
+    vfs_file: new Set(["resourceType", "id", "filesystemId", "spaceId", "baseSeq"]),
+    vfs_comment: new Set(["resourceType", "id", "filesystemId", "spaceId", "fileId", "vfsPath"]),
+    integration_disconnect: new Set(["resourceType", "id"]),
+    expert: new Set(["resourceType", "id"]),
+    resident: new Set(["resourceType", "id", "hardDelete"]),
+    event_source: new Set(["resourceType", "id"]),
+    workflow: new Set(["resourceType", "id"]),
+    webhook: new Set(["resourceType", "id"]),
+    space: new Set(["resourceType", "id"]),
+    project: new Set(["resourceType", "id"]),
+    group: new Set(["resourceType", "id"]),
+    base_image: new Set(["resourceType", "id", "spaceId"]),
+    pool: new Set(["resourceType", "id", "spaceId"]),
+    network_archive: new Set(["resourceType", "id"]),
+  };
+  assert.deepEqual(DESTRUCTIVE_ALLOWED_PARAMS, EXPECTED_ALLOWED_PARAMS);
+
+  for (const [resourceType, allowed] of Object.entries(EXPECTED_ALLOWED_PARAMS)) {
+    const disallowedEntries = Object.entries(extraCandidates).filter(([key]) => !allowed.has(key));
+    assert.ok(disallowedEntries.length > 0, `Expected disallowed param coverage for ${resourceType}`);
+    for (const [extraKey, extraVal] of disallowedEntries) {
+      let approvals = 0;
+      const ctx = makeTuiCtx({
+        ui: { approve: async () => { approvals += 1; return "once"; } },
+      });
+      const base =
+        resourceType === "vfs_file"
+          ? { resourceType, id: "docs/a.md", filesystemId: "user", baseSeq: 1 }
+          : resourceType === "vfs_comment"
+            ? { resourceType, id: "cmt-1", fileId: "file-1" }
+            : { resourceType, id: "res-1" };
+      const res = await del.execute(`s3-4-${resourceType}-${extraKey}`, { ...base, [extraKey]: extraVal }, undefined, undefined, ctx);
+      assert.equal(res.isError, true, `${resourceType} must reject unexpected param ${extraKey}`);
+      assert.match(toolText(res), new RegExp(`Unexpected parameter\\(s\\) for resourceType "${resourceType}": ${extraKey}`));
+      assert.equal(approvals, 0, `${resourceType} must not prompt approval for unexpected param ${extraKey}`);
+    }
+  }
+  let vfsFileApprovals = 0;
+  const vfsFileBadRes = await del.execute(
+    "s3-4-vfs_file-explicit-vfsPath",
+    { resourceType: "vfs_file", id: "docs/a.md", filesystemId: "user", baseSeq: 1, vfsPath: "docs/other.md" },
+    undefined,
+    undefined,
+    makeTuiCtx({ ui: { approve: async () => { vfsFileApprovals += 1; return "once"; } } }),
+  );
+  assert.equal(vfsFileBadRes.isError, true);
+  assert.match(toolText(vfsFileBadRes), /Unexpected parameter\(s\) for resourceType "vfs_file": vfsPath/);
+  assert.equal(vfsFileApprovals, 0);
+  assert.equal(mutations.length, 0);
+});
+
+test("wave5 S3-5: cosmos_delete_resource aborts before approval on mismatched or absent fetched space_id for base_image and pool", async () => {
+  for (const [resourceType, id, deletePath, mode] of [
+    ["base_image", "img-1", "/cloud-environments/base-images/delete", "mismatch"],
+    ["base_image", "img-1", "/cloud-environments/base-images/delete", "absent"],
+    ["pool", "pool-1", "/cloud-environments/pools/delete", "mismatch"],
+    ["pool", "pool-1", "/cloud-environments/pools/delete", "absent"],
+  ]) {
+    let deletePosts = 0;
+    let approvals = 0;
+    const { transport } = makeFakeTransport({
+      "/cloud-environments/environments/get": () => {
+        const spaceField = mode === "mismatch" ? { space_id: "space-other" } : {};
+        return resourceType === "base_image"
+          ? {
+            summary: { id, display_name: "Img", kind: 1 },
+            details: { base_image: { image_id: id, display_name: "Img", resource_version: 1, ...spaceField } },
+          }
+          : {
+            summary: { id, display_name: "Pool", kind: 2 },
+            details: { pool: { id, display_name: "Pool", resource_version: 1, ...spaceField } },
+          };
+      },
+      [deletePath]: () => {
+        deletePosts += 1;
+        return {};
+      },
+    });
+    const mock = makeRegisterMock(transport, { enableDestructiveAdminTools: true });
+    const ctx = makeTuiCtx({
+      ui: { approve: async () => { approvals += 1; return "once"; } },
+    });
+    const res = await mock.state.tools.get("cosmos_delete_resource").execute(
+      `s3-5-${resourceType}-${mode}`,
+      { resourceType, id, spaceId: "space-scope" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(res.isError, true, `${resourceType} (${mode}) must abort`);
+    assert.match(toolText(res), /Space ID mismatch/i);
+    if (mode === "absent") {
+      assert.match(toolText(res), /\(none\)/);
+    } else {
+      assert.match(toolText(res), /space-other/);
+    }
+    assert.equal(approvals, 0, `${resourceType} (${mode}) must not prompt for approval`);
+    assert.equal(deletePosts, 0, `${resourceType} (${mode}) must not POST delete`);
+  }
+});
+
+test("wave5 S3-8: org project agent mutations resolve and disclose context in preflight", async () => {
+  const prompts = [];
+  const { transport } = makeFakeTransport({
+    "/cloud-projects/projects/get": () => ({
+      project: makeWireProject({
+        project_id: "proj-ctx-1",
+        name: "Context Project",
+        agents: [{ agent_id: "agent-existing", added_at: "2026-01-03T00:00:00Z" }],
+      }),
+    }),
+    "/cloud-agents/agents/get": (body) => ({
+      agent: {
+        agent_id: body?.agent_id,
+        agent_name: "Context Agent",
+        status: "PROCESSING",
+      },
+    }),
+    "/cloud-projects/projects/add-agent": () => ({
+      project: makeWireProject({ project_id: "proj-ctx-1", name: "Context Project", agents: [{ agent_id: "agent-existing", added_at: "2026-01-03T00:00:00Z" }, { agent_id: "agent-new", added_at: "2026-01-04T00:00:00Z" }] }),
+    }),
+    "/cloud-projects/projects/remove-agent": () => ({
+      project: makeWireProject({ project_id: "proj-ctx-1", name: "Context Project", agents: [] }),
+    }),
+  });
+  const mock = makeRegisterMock(transport);
+  const manage = mock.state.tools.get("cosmos_manage_org");
+  const ctx = makeTuiCtx({
+    ui: { approve: async (p) => { prompts.push(promptText(p)); return "once"; } },
+  });
+
+  const addRes = await manage.execute("s3-8-pa-add", { action: "add_project_agent", projectId: "proj-ctx-1", agentId: "agent-new" }, undefined, undefined, ctx);
+  assert.equal(addRes.isError, undefined);
+  assert.match(prompts.at(-1), /Context Project/);
+  assert.match(prompts.at(-1), /Current Project Agent Count: 1/);
+  assert.match(prompts.at(-1), /not currently listed/);
+  assert.match(prompts.at(-1), /Context Agent/);
+  assert.match(prompts.at(-1), /PROCESSING/);
+
+  const remRes = await manage.execute("s3-8-pa-rem", { action: "remove_project_agent", projectId: "proj-ctx-1", agentId: "agent-existing" }, undefined, undefined, ctx);
+  assert.equal(remRes.isError, undefined);
+  assert.match(prompts.at(-1), /Context Project/);
+  assert.match(prompts.at(-1), /already listed/);
+  assert.match(prompts.at(-1), /Context Agent/);
+});
+
+test("wave5 S3-8: org group member mutations resolve and disclose context in preflight", async () => {
+  const prompts = [];
+  const { transport } = makeFakeTransport({
+    "/cloud-groups/list": () => ({
+      groups: [makeWireGroup({ group_id: "grp-ctx-1", name: "Context Group" })],
+      next_page_token: "",
+    }),
+    "/cloud-groups/members/list": () => ({
+      members: [
+        makeWireGroupMember({
+          user_id: "u-existing-1",
+          email: "existing@example.test",
+          given_name: "Alice",
+          family_name: "Synth",
+        }),
+      ],
+      next_page_token: "",
+    }),
+    "/cloud-groups/members/add": () => ({ added_user_ids: ["u-new-1"], already_member_user_ids: ["u-existing-1"] }),
+    "/cloud-groups/members/remove": () => ({ removed_user_ids: ["u-existing-1"], not_member_user_ids: [] }),
+  });
+  const mock = makeRegisterMock(transport);
+  const manage = mock.state.tools.get("cosmos_manage_org");
+  const ctx = makeTuiCtx({
+    ui: { approve: async (p) => { prompts.push(promptText(p)); return "once"; } },
+  });
+
+  const addRes = await manage.execute("s3-8-gm-add", { action: "add_group_members", groupId: "grp-ctx-1", members: ["u-existing-1", "u-new-1"] }, undefined, undefined, ctx);
+  assert.equal(addRes.isError, undefined);
+  assert.match(prompts.at(-1), /Context Group/);
+  assert.match(prompts.at(-1), /Current Member Count: 1/);
+  assert.match(prompts.at(-1), /u-existing-1/);
+  assert.match(prompts.at(-1), /existing@example\.test/);
+
+  const remRes = await manage.execute("s3-8-gm-rem", { action: "remove_group_members", groupId: "grp-ctx-1", members: ["u-existing-1"] }, undefined, undefined, ctx);
+  assert.equal(remRes.isError, undefined);
+  assert.match(prompts.at(-1), /Context Group/);
+  assert.match(prompts.at(-1), /Current Member Count: 1/);
+  assert.match(prompts.at(-1), /existing@example\.test/);
+});
+
+async function runCommentDeletePreflight(handlers, opts = {}) {
+  const prompts = [];
+  const { transport } = makeFakeTransport({
+    "/cloud-agents/vfs/resolve-file-identity": () => ({
+      identity: {
+        filesystem_id: "user",
+        space_id: "",
+        owner_user_id: "u-owner",
+        current_path: "docs/paged.md",
+        deleted: false,
+      },
+      caller_user_id: "u-caller",
+    }),
+    "/cloud-agents/vfs/append-comment": () => ({ event: { event_id: "ev-d", comment_id: "cmt-1", kind: 4 } }),
+    ...handlers,
+  });
+  const mock = makeRegisterMock(transport, { enableDestructiveAdminTools: true });
+  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "deny"; } } });
+  const res = await mock.state.tools.get("cosmos_delete_resource").execute(
+    opts.id ?? "a7-cmt",
+    { resourceType: "vfs_comment", id: opts.commentId ?? "cmt-1", fileId: opts.fileId ?? "file-paged-1" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(res.isError, true);
+  assert.equal(prompts.length, 1);
+  return prompts[0];
+}
+
+test("wave5 S3-8/A-8: vfs_comment delete discloses path, author, and body in prompt.full and prompt.compact", async () => {
+  const prompt = await runCommentDeletePreflight(
+    {
+      "/cloud-agents/vfs/resolve-file-identity": () => ({
+        identity: {
+          filesystem_id: "user",
+          space_id: "",
+          owner_user_id: "u-owner",
+          current_path: "docs/design-spec.md",
+          deleted: false,
+        },
+        caller_user_id: "u-caller",
+      }),
+      "/cloud-agents/vfs/list-comments": () => ({
+        events: [
+          {
+            event_id: "ev-1",
+            comment_id: "cmt-ctx-1",
+            kind: 1,
+            author_display_name: "Reviewer Synth",
+            body: "Synthetic review comment body for preflight disclosure.",
+          },
+        ],
+        next_page_token: "",
+      }),
+    },
+    { id: "s3-8-cmt", commentId: "cmt-ctx-1", fileId: "file-ctx-1" },
+  );
+  for (const view of [prompt.full, prompt.compact]) {
+    assert.equal(typeof view, "string");
+    assert.match(view, /Resolved Path: "docs\/design-spec\.md"/);
+    assert.match(view, /Comment Author: Reviewer Synth/);
+    assert.match(view, /Comment Body \(\d+ chars, \d+ bytes\):[\s\S]*Synthetic review comment body for preflight disclosure\./);
+  }
+});
+
+test("wave5 A-9: space delete runs spaceFilterReset in afterApplied and reports follow-up failure honestly", async () => {
+  const SPACE_ID = "space-after-applied-1";
+  let deleteCalls = 0;
+  let setterCalls = 0;
+  const { transport } = makeFakeTransport({
+    "/cloud-spaces/spaces/list": () => ({
+      spaces: [{ space_id: SPACE_ID, display_name: "Space FollowUp", slug: "space-followup", normalized_name: "space followup", pinned_expert_ids: [] }],
+    }),
+    "/cloud-spaces/spaces/delete": () => {
+      deleteCalls += 1;
+      return { success: true };
+    },
+  });
+  const mock = makeRegisterMock(
+    transport,
+    { enableDestructiveAdminTools: true },
+    {
+      getSelectedSpaceId: () => SPACE_ID,
+      setSelectedSpaceId: () => {
+        setterCalls += 1;
+        throw new CosmosApiError({
+          status: 403,
+          code: "FORBIDDEN",
+          fromServer: true,
+          message: "follow-up forbidden",
+        });
+      },
+    },
+  );
+  const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
+  const res = await mock.state.tools.get("cosmos_delete_resource").execute(
+    "a9-space-followup",
+    { resourceType: "space", id: SPACE_ID },
+    undefined,
+    undefined,
+    ctx,
+  );
+  assert.equal(res.isError, true);
+  assert.equal(deleteCalls, 1);
+  assert.equal(setterCalls, 1);
+  const text = toolText(res);
+  assert.match(text, /applied, but follow-up failed: .*follow-up forbidden/);
+  assert.doesNotMatch(text, /rejected|\(not applied\)|may already/);
+});
+
+test("wave5 A-7/A-8: comment lookup paginates edits and ignores reaction-only events", async () => {
+  const pagesSeen = [];
+  const editedPrompt = await runCommentDeletePreflight({
+    "/cloud-agents/vfs/list-comments": (body) => {
+      pagesSeen.push(body?.page_token ?? "");
+      if (!body?.page_token) {
+        return {
+          events: [{ event_id: "ev-1", comment_id: "cmt-1", kind: 1, author_display_name: "Original Author", body: "Original text" }],
+          next_page_token: "tok-2",
+        };
+      }
+      if (body.page_token === "tok-2") {
+        return {
+          events: [{ event_id: "ev-2", comment_id: "cmt-1", kind: 2, author_display_name: "Editor Author", body: "Edited text on page 2" }],
+          next_page_token: "tok-3",
+        };
+      }
+      return {
+        events: [{ event_id: "ev-3", comment_id: "cmt-1", kind: 7, author_display_name: "Reactor Person", body: "thumbs-up" }],
+        next_page_token: "",
+      };
+    },
+  });
+  assert.deepEqual(pagesSeen, ["", "tok-2", "tok-3"]);
+  for (const view of [editedPrompt.full, editedPrompt.compact]) {
+    assert.match(view, /Comment Author: Editor Author/);
+    assert.match(view, /Edited text on page 2/);
+    assert.doesNotMatch(view, /Reactor Person/);
+    assert.doesNotMatch(view, /search truncated/);
+  }
+
+  const reactionPrompt = await runCommentDeletePreflight({
+    "/cloud-agents/vfs/list-comments": () => ({
+      events: [{ event_id: "ev-r", comment_id: "cmt-1", kind: 7, author_display_name: "Reactor Only", body: "emoji" }],
+      next_page_token: "",
+    }),
+  });
+  assert.match(reactionPrompt.full, /Comment Lookup: \(not found\)/);
+  assert.doesNotMatch(reactionPrompt.full, /Reactor Only/);
+});
+
+test("wave5 A-7: comment lookup surfaces page-cap truncation, missing path, and unavailable notices", async () => {
+  let missCalls = 0;
+  const missPrompt = await runCommentDeletePreflight({
+    "/cloud-agents/vfs/list-comments": () => {
+      missCalls += 1;
+      return { events: [], next_page_token: `tok-${missCalls}` };
+    },
+  });
+  assert.equal(missCalls, 20);
+  assert.match(missPrompt.full, /Comment Lookup: \(search truncated\)/);
+
+  let foundCalls = 0;
+  const foundTruncPrompt = await runCommentDeletePreflight({
+    "/cloud-agents/vfs/resolve-file-identity": () => ({
+      identity: { filesystem_id: "user", space_id: "", owner_user_id: "u-owner", current_path: "", deleted: false },
+      caller_user_id: "u-caller",
+    }),
+    "/cloud-agents/vfs/list-comments": () => {
+      foundCalls += 1;
+      return {
+        events: foundCalls === 1 ? [{ event_id: "ev-1", comment_id: "cmt-1", kind: 1 }] : [],
+        next_page_token: `tok-f-${foundCalls}`,
+      };
+    },
+  });
+  assert.equal(foundCalls, 20);
+  assert.match(foundTruncPrompt.full, /Resolved Path: \(not found\)/);
+  assert.match(foundTruncPrompt.full, /Comment Author: \(unknown\)/);
+  assert.match(foundTruncPrompt.full, /Comment Body: \(empty\)/);
+  assert.match(foundTruncPrompt.full, /Comment Lookup: \(search truncated\)/);
+
+  const errPrompt = await runCommentDeletePreflight({
+    "/cloud-agents/vfs/resolve-file-identity": () => {
+      throw new CosmosApiError({ status: 500, code: "INTERNAL", fromServer: true, message: "boom" });
+    },
+    "/cloud-agents/vfs/list-comments": () => {
+      throw new CosmosApiError({ status: 500, code: "INTERNAL", fromServer: true, message: "boom" });
+    },
+  });
+  assert.match(errPrompt.full, /Resolved Path: \(lookup unavailable\)/);
+  assert.match(errPrompt.full, /Comment Lookup: \(lookup unavailable\)/);
+});
+
+test("wave5 A-7: org agent and group member lookups surface explicit not-found, truncated, and unavailable notices", async () => {
+  for (const [status, expected] of [[404, "(not found)"], [500, "(lookup unavailable)"]]) {
+    const prompts = [];
+    const { transport } = makeFakeTransport({
+      "/cloud-projects/projects/get": () => ({
+        project: makeWireProject({ project_id: "proj-a7", name: "Proj A7", agents: [] }),
+      }),
+      "/cloud-agents/agents/get": () => {
+        throw new CosmosApiError({ status, code: "ERR", fromServer: true, message: `err-${status}` });
+      },
+      "/cloud-projects/projects/add-agent": () => ({
+        project: makeWireProject({ project_id: "proj-a7", name: "Proj A7", agents: [] }),
+      }),
+    });
+    const mock = makeRegisterMock(transport);
+    const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(promptText(p)); return "deny"; } } });
+    await mock.state.tools.get("cosmos_manage_org").execute(
+      `a7-agent-${status}`,
+      { action: "add_project_agent", projectId: "proj-a7", agentId: "agent-miss" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].includes(`Agent Lookup: ${expected}`), `Expected Agent Lookup: ${expected}, got: ${prompts[0]}`);
+  }
+
+  for (const [id, membersHandler, members, expectedRe] of [
+    [
+      "a7-gm-trunc",
+      (body) => ({
+        members: body?.page_token
+          ? []
+          : [makeWireGroupMember({ user_id: "u-present", email: "present@example.test" })],
+        next_page_token: "tok-repeat",
+      }),
+      ["u-present", "u-missing"],
+      /Member Lookup: \(search truncated\)[\s\S]*Unmatched Requested IDs:[\s\S]*u-missing/,
+    ],
+    [
+      "a7-gm-unavail",
+      () => {
+        throw new CosmosApiError({ status: 500, code: "INTERNAL", fromServer: true, message: "boom" });
+      },
+      ["u-missing"],
+      /Member Lookup: \(lookup unavailable\)/,
+    ],
+  ]) {
+    const prompts = [];
+    const { transport } = makeFakeTransport({
+      "/cloud-groups/list": () => ({
+        groups: [makeWireGroup({ group_id: "grp-a7", name: "Group A7" })],
+        next_page_token: "",
+      }),
+      "/cloud-groups/members/list": membersHandler,
+    });
+    const mock = makeRegisterMock(transport);
+    const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(promptText(p)); return "deny"; } } });
+    await mock.state.tools.get("cosmos_manage_org").execute(
+      id,
+      { action: "remove_group_members", groupId: "grp-a7", members },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], expectedRe);
   }
 });

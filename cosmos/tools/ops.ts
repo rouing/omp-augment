@@ -2,20 +2,6 @@
 // Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
 
 import { requireNonNegativeSafeInt, type CosmosTransport } from "../client-core.ts";
-import {
-  archiveAgent,
-  createStandaloneAgent,
-  deleteAgent,
-  getAgent,
-  pinSession,
-  refreshGitCredentials,
-  renameAgent,
-  requestSessionMcpServer,
-  unarchiveAgent,
-  unpinSession,
-  updateSessionConfig,
-  updateSessionTag,
-} from "../client/agents.ts";
 import { listCloudEnvironments, listPoolDaemons } from "../client/env.ts";
 import { getExpertVersion, listExpertVersions } from "../client/experts.ts";
 import { getEventSource, getSkill, listEventSources, listEvents, listSkills } from "../client/skills-triggers.ts";
@@ -25,18 +11,22 @@ import {
   UNTRUSTED_EXPERT_LABEL,
   UNTRUSTED_SKILL_HEADER,
   UNTRUSTED_TRIGGER_HEADER,
-  buildActionApprovalPrompt,
-  cleanOneLine,
   clipTextToBudget,
-  formatApprovalPrompt,
   formatUntrustedEventPayload,
   formatUntrustedSkillFiles,
-  type ApprovalPromptField,
 } from "../format.ts";
-import type { CosmosExtensionContextLike } from "../guards.ts";
-import type { CosmosSettings } from "../settings.ts";
-import type { CosmosUxContextLike } from "../ux.ts";
 import {
+  archiveSessionMutationSpec,
+  createSessionMutationSpec,
+  deleteSessionMutationSpec,
+  renameSessionMutationSpec,
+  sessionOpsMutationSpec,
+  type SessionOpsMutationInput,
+  type SessionOpsMutationResult,
+} from "../mutations/core.ts";
+import type { CosmosSettings } from "../settings.ts";
+import {
+  ENRICHMENT_LIMITS,
   MAX_AGENT_NAME_CHARS,
   MAX_LIST_LIMIT,
   MAX_METADATA_FIELD_CHARS,
@@ -58,50 +48,50 @@ import {
   clipNeutralized,
   collectWithinBudget,
   formatErrorMessage,
-  makeErrorResult,
   makeJsonResult,
   neutralizeText,
+  parseOptionalLimit,
   readOptionalBoolean,
   readOptionalString,
   renderWithinBudget,
   resolveSpaceFilter,
+  runBoundedConcurrency,
+  singleLineIdSchema,
   summarizeEnvironment,
   summarizeEventSource,
   summarizePoolDaemon,
   summarizeSession,
   summarizeSkillForAutomation,
-  trySaveAttachment,
+  syncAttachmentWithFallback,
   validateOptionalId,
   validateOptionalMessage,
   validateRequiredId,
   validateSingleLineInput,
   validateTags,
+  type CosmosMutatingToolRegistrar,
+  type CosmosReadToolRegistrar,
   type CosmosToolResult,
   type CosmosToolUpdatePayload,
   type CosmosToolsApiLike,
   type SummarizedEnvironment,
 } from "../tools-shared.ts";
 import type {
-  CosmosAgent,
   CosmosAgentStatus,
-  CosmosApprovalPrompt,
   CosmosAttachmentEntry,
+  CosmosCloudEnvironment,
   CosmosCloudEvent,
   CosmosExpertVersion,
   CosmosPoolDaemon,
+  CosmosSkillDetail,
   CosmosSkillVersion,
 } from "../types.ts";
+import type { CosmosUxContextLike } from "../ux.ts";
 
 const ENVIRONMENT_KIND_CODES: Readonly<Record<"base_image" | "daemon_pool" | "daemon", number[]>> = {
   base_image: [1],
   daemon_pool: [2],
   daemon: [3],
 };
-
-export interface CosmosMutatingPreflightResult {
-  prompt: CosmosApprovalPrompt;
-  commit: (freshSettings: CosmosSettings, pollSignal: AbortSignal | undefined) => Promise<CosmosToolResult>;
-}
 
 export interface FinishCreatedSessionInput {
   transport: CosmosTransport;
@@ -122,33 +112,8 @@ export interface FinishCreatedSessionInput {
 }
 
 export interface CosmosOpsToolsDeps<TSchema = unknown, TObject extends TSchema = TSchema> {
-  registerReadTool: (
-    name: string,
-    label: string,
-    description: string,
-    parameters: TObject,
-    handler: (
-      params: Record<string, unknown>,
-      signal: AbortSignal | undefined,
-      ctx: CosmosExtensionContextLike,
-      settings: CosmosSettings,
-      transport: CosmosTransport,
-    ) => Promise<unknown>,
-  ) => void;
-  registerMutatingTool: (
-    name: string,
-    label: string,
-    description: string,
-    parameters: TObject,
-    preflight: (
-      params: Record<string, unknown>,
-      signal: AbortSignal | undefined,
-      onUpdate: ((partial: CosmosToolUpdatePayload) => void) | undefined,
-      ctx: CosmosExtensionContextLike,
-      settings: CosmosSettings,
-      transport: CosmosTransport,
-    ) => Promise<CosmosMutatingPreflightResult>,
-  ) => void;
+  registerReadTool: CosmosReadToolRegistrar<TObject>;
+  registerMutatingTool: CosmosMutatingToolRegistrar<TObject>;
   finishCreatedSession: (input: FinishCreatedSessionInput) => Promise<CosmosToolResult>;
   getAttachment: () => { agentId: string | null; agentName?: string } | null;
   onAttachment: ((entry: CosmosAttachmentEntry) => void) | undefined;
@@ -169,11 +134,7 @@ function resolveEnvironmentKinds(rawKind: unknown): number[] {
   throw new Error('Invalid kind: expected "base_image", "daemon_pool", or "daemon".');
 }
 
-function summarizeExpertVersion(
-  version: CosmosExpertVersion,
-  includeInstructions: boolean,
-  maxChars: number,
-) {
+function summarizeExpertVersion(version: CosmosExpertVersion, includeInstructions: boolean, maxChars: number) {
   const cfg = version.config;
   const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars));
   const envCapped = capStringArrayForOutput(cfg?.vmConfig?.envVarNames);
@@ -214,12 +175,8 @@ function summarizeExpertVersion(
     : undefined;
   return {
     ...base,
-    ...(systemPrompt
-      ? { systemPrompt: systemPrompt.text, systemPromptTruncated: systemPrompt.truncated }
-      : {}),
-    ...(userInstructions
-      ? { userInstructions: userInstructions.text, userInstructionsTruncated: userInstructions.truncated }
-      : {}),
+    ...(systemPrompt ? { systemPrompt: systemPrompt.text, systemPromptTruncated: systemPrompt.truncated } : {}),
+    ...(userInstructions ? { userInstructions: userInstructions.text, userInstructionsTruncated: userInstructions.truncated } : {}),
   };
 }
 
@@ -238,44 +195,62 @@ function pickSkillVersion(
 function summarizeEvent(ev: CosmosCloudEvent, maxPayloadChars: number) {
   return {
     eventId: cleanId(ev.eventId) ?? "",
-    source: neutralizeText(cleanOneLine(ev.source, "", MAX_METADATA_FIELD_CHARS)),
-    eventType: neutralizeText(cleanOneLine(ev.eventType, "", MAX_METADATA_FIELD_CHARS)),
-    ...(ev.receivedAt !== undefined ? { receivedAt: neutralizeText(cleanOneLine(ev.receivedAt, "", MAX_METADATA_FIELD_CHARS)) } : {}),
+    source: cleanMetadata(ev.source) ?? "",
+    eventType: cleanMetadata(ev.eventType) ?? "",
+    ...(ev.receivedAt !== undefined ? { receivedAt: cleanMetadata(ev.receivedAt) ?? "" } : {}),
     ...(ev.tenantId !== undefined ? { tenantId: cleanId(ev.tenantId) ?? "" } : {}),
     ...(ev.userId !== undefined ? { userId: cleanId(ev.userId) ?? "" } : {}),
     payload: formatUntrustedEventPayload(ev.payloadJson, maxPayloadChars),
   };
 }
 
-export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchema = TSchema>(
-  pi: CosmosToolsApiLike<TSchema, TObject>,
-  deps: CosmosOpsToolsDeps<TSchema, TObject>,
-): void {
-  const { Type } = pi.typebox;
-  const singleLineIdSchema = (description: string) =>
-    Type.String({ minLength: 1, pattern: SINGLE_LINE_SCHEMA_PATTERN, description });
-  const singleLineNameSchema = (description: string) =>
-    Type.String({
-      minLength: 1,
-      maxLength: MAX_AGENT_NAME_CHARS,
-      pattern: SINGLE_LINE_SCHEMA_PATTERN,
-      description,
+async function fetchPoolDaemonsBounded(
+  transport: CosmosTransport,
+  environments: readonly CosmosCloudEnvironment[],
+  signal: AbortSignal | undefined,
+): Promise<{
+  daemonByPoolId: Map<string, { daemons?: CosmosPoolDaemon[]; daemonsError?: string }>;
+  omittedCount: number;
+}> {
+  const poolEnvs = environments.filter((env) => env.kind === "daemon_pool" && Boolean(env.id));
+  const daemonByPoolId = new Map<string, { daemons?: CosmosPoolDaemon[]; daemonsError?: string }>();
+  if (poolEnvs.length === 0) return { daemonByPoolId, omittedCount: 0 };
+  const enrichment = await runBoundedConcurrency(
+    poolEnvs,
+    ENRICHMENT_LIMITS,
+    async (env): Promise<{ id: string; daemons?: CosmosPoolDaemon[]; daemonsError?: string }> => {
+      try {
+        const daemonRes = await listPoolDaemons(transport, env.id, signal);
+        return { id: env.id, daemons: daemonRes.daemons.map(summarizePoolDaemon) };
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        return { id: env.id, daemonsError: clipNeutralized(formatErrorMessage(err)) };
+      }
+    },
+  );
+  for (const row of enrichment.results) {
+    daemonByPoolId.set(row.id, {
+      ...(row.daemons !== undefined ? { daemons: row.daemons } : {}),
+      ...(row.daemonsError !== undefined ? { daemonsError: row.daemonsError } : {}),
     });
+  }
+  return { daemonByPoolId, omittedCount: enrichment.omittedCount };
+}
 
-  deps.registerReadTool(
-    "cosmos_list_environments",
-    "Cosmos: List Environments",
-    "List available Augment Cosmos cloud environments (base images, daemon pools, and daemons).",
-    Type.Object(
+function registerListEnvironmentsTool<TSchema, TObject extends TSchema>(
+  Type: CosmosToolsApiLike<TSchema, TObject>["typebox"]["Type"],
+  registerReadTool: CosmosReadToolRegistrar<TObject>,
+): void {
+  registerReadTool({
+    name: "cosmos_list_environments",
+    label: "Cosmos: List Environments",
+    description: "List available Augment Cosmos cloud environments (base images, daemon pools, and daemons).",
+    parameters: Type.Object(
       {
         kind: Type.Optional(
-          Type.Union([
-            Type.Literal("base_image"),
-            Type.Literal("daemon_pool"),
-            Type.Literal("daemon"),
-          ]),
+          Type.Union([Type.Literal("base_image"), Type.Literal("daemon_pool"), Type.Literal("daemon")]),
         ),
-        spaceId: Type.Optional(singleLineIdSchema("Filter by Space ID.")),
+        spaceId: Type.Optional(singleLineIdSchema(Type, "Filter by Space ID.")),
         searchQuery: Type.Optional(Type.String({ description: "Search query for environment names." })),
         includeDeleted: Type.Optional(Type.Boolean({ description: "Include deleted environments." })),
         ownedOnly: Type.Optional(Type.Boolean({ description: "Only return environments owned by the current user." })),
@@ -283,7 +258,7 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, transport) => {
+    handler: async ({ params, signal, settings, transport }) => {
       const kinds = resolveEnvironmentKinds(params.kind);
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const searchQuery = readOptionalString(params, "searchQuery");
@@ -298,57 +273,55 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         ownedOnly,
         signal,
       });
-      const rawEntries: Array<{
-        env: typeof res.environments[number];
-        daemons?: CosmosPoolDaemon[];
-        daemonsError?: string;
-      }> = [];
-      for (const env of res.environments) {
-        let daemons: CosmosPoolDaemon[] | undefined;
-        let daemonsError: string | undefined;
-        if (includePoolDaemons && env.kind === "daemon_pool" && env.id) {
-          try {
-            const daemonRes = await listPoolDaemons(transport, env.id, signal);
-            daemons = daemonRes.daemons.map(summarizePoolDaemon);
-          } catch (err) {
-            if (signal?.aborted) throw err;
-            daemonsError = clipNeutralized(formatErrorMessage(err));
-          }
-        }
-        rawEntries.push({ env, daemons, daemonsError });
-      }
+      const daemonEnrichment = includePoolDaemons
+        ? await fetchPoolDaemonsBounded(transport, res.environments, signal)
+        : undefined;
       return budgetedListPayload(
         {
           untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
           ...(res.unavailable ? { unavailable: true } : {}),
+          ...(daemonEnrichment && daemonEnrichment.omittedCount > 0
+            ? {
+                daemonsEnrichmentTruncated: true,
+                daemonsEnrichmentOmittedCount: daemonEnrichment.omittedCount,
+              }
+            : {}),
         },
         "environments",
-        rawEntries,
-        ({ env, daemons, daemonsError }, remaining): SummarizedEnvironmentEntry =>
+        res.environments,
+        (env, remaining): SummarizedEnvironmentEntry =>
           renderWithinBudget(remaining, remaining, (budget) => {
             const base = summarizeEnvironment(env, budget);
-            const cappedDaemons = daemons ? capArrayByBudget(daemons, budget) : undefined;
+            const enriched = daemonEnrichment?.daemonByPoolId.get(env.id);
+            const cappedDaemons = enriched?.daemons ? capArrayByBudget(enriched.daemons, budget) : undefined;
             return {
               ...base,
               ...(cappedDaemons !== undefined ? { daemons: cappedDaemons.items } : {}),
               ...(cappedDaemons && cappedDaemons.omittedCount > 0
                 ? { daemonsOmittedCount: cappedDaemons.omittedCount }
                 : {}),
-              ...(daemonsError !== undefined ? { daemonsError } : {}),
+              ...(enriched?.daemonsError !== undefined ? { daemonsError: enriched.daemonsError } : {}),
             };
           }),
       );
     },
-  );
+  });
+}
 
-  deps.registerMutatingTool(
-    "cosmos_create_session",
-    "Cosmos: Create Session",
-    "Create a standalone Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
-    Type.Object(
+function registerCreateSessionTool<TSchema, TObject extends TSchema>(
+  Type: CosmosToolsApiLike<TSchema, TObject>["typebox"]["Type"],
+  deps: CosmosOpsToolsDeps<TSchema, TObject>,
+): void {
+  const singleLineNameSchema = (description: string) =>
+    Type.String({ minLength: 1, maxLength: MAX_AGENT_NAME_CHARS, pattern: SINGLE_LINE_SCHEMA_PATTERN, description });
+  deps.registerMutatingTool({
+    name: "cosmos_create_session",
+    label: "Cosmos: Create Session",
+    description: "Create a standalone Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    parameters: Type.Object(
       {
         agentName: singleLineNameSchema("Display name for the new cloud session (single-line printable, max 120 chars)."),
-        model: Type.Optional(singleLineIdSchema("Optional model identifier.")),
+        model: Type.Optional(singleLineIdSchema(Type, "Optional model identifier.")),
         initialMessage: Type.Optional(Type.String({ description: "Optional initial message sent to the new cloud session." })),
         tags: Type.Optional(
           Type.Array(
@@ -367,248 +340,178 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, _signal, onUpdate, ctx, settings, transport) => {
-      const agentName = validateSingleLineInput(params.agentName, "agentName", {
+    spec: createSessionMutationSpec,
+    parseInput: ({ params, settings }) => ({
+      agentName: validateSingleLineInput(params.agentName, "agentName", {
         required: true,
         maxLength: MAX_AGENT_NAME_CHARS,
         displayName: true,
-      }) as string;
-      const model = validateOptionalId(params.model, "model");
-      const initialMessage = validateOptionalMessage(params.initialMessage);
-      const tags = validateTags(params.tags);
-      const waitOpt = readOptionalBoolean(params, "wait");
-      const pollTimeoutOpt = clampInteger(
+      }),
+      model: validateOptionalId(params.model, "model"),
+      initialMessage: validateOptionalMessage(params.initialMessage),
+      tags: validateTags(params.tags),
+      wait: readOptionalBoolean(params, "wait"),
+      pollTimeoutSeconds: clampInteger(
         params.pollTimeoutSeconds,
         settings.pollTimeoutSeconds,
         MIN_POLL_TIMEOUT_SECONDS,
         MAX_POLL_TIMEOUT_SECONDS,
         "pollTimeoutSeconds",
-      );
-      const attachOpt = readOptionalBoolean(params, "attach") === true;
-      const prompt = formatApprovalPrompt({
-        action: "create_session",
-        agentName,
-        model,
-        tags,
-        message: initialMessage,
-      });
-      return {
-        prompt,
-        commit: async (freshSettings, pollSignal) => {
-          let created: CosmosAgent;
-          try {
-            created = await createStandaloneAgent(transport, {
-              agentName,
-              model,
-              initialMessage,
-              tags,
-              signal: pollSignal,
-            });
-          } catch (err) {
-            return makeErrorResult(
-              `Cosmos create-session did not return a confirmed response (remote creation may have succeeded; check cosmos_list_sessions before retrying). Details: ${formatErrorMessage(err)}`,
-            );
-          }
-          return deps.finishCreatedSession({
-            transport,
-            agentId: created.agentId,
-            agentName: created.agentName || agentName,
-            initialStatus: created.status === "UNKNOWN" ? "STARTING" : created.status,
-            model: created.model || model,
-            spaceId: created.spaceId,
-            attach: attachOpt,
-            shouldWait: waitOpt ?? freshSettings.defaultWaitForCompletion,
-            pollTimeoutSeconds: pollTimeoutOpt,
-            settings: freshSettings,
-            pollSignal,
-            onUpdate,
-            ctx,
-          });
-        },
-      };
-    },
-  );
+      ),
+      attach: readOptionalBoolean(params, "attach") === true,
+    }),
+    presentResult: ({ input, result, ctx, settings, transport, signal, onUpdate }) =>
+      deps.finishCreatedSession({
+        transport,
+        agentId: result.agentId,
+        agentName: result.agentName || input.agentName,
+        initialStatus: result.status === "UNKNOWN" ? "STARTING" : result.status,
+        model: result.model || input.model,
+        spaceId: result.spaceId,
+        attach: input.attach,
+        shouldWait: input.wait ?? settings.defaultWaitForCompletion,
+        pollTimeoutSeconds: input.pollTimeoutSeconds,
+        settings,
+        pollSignal: signal,
+        onUpdate,
+        ctx,
+      }),
+  });
+}
 
-  deps.registerMutatingTool(
-    "cosmos_rename_session",
-    "Cosmos: Rename Session",
-    "Rename an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
-    Type.Object(
+function registerRenameSessionTool<TSchema, TObject extends TSchema>(
+  pi: CosmosToolsApiLike<TSchema, TObject>,
+  deps: CosmosOpsToolsDeps<TSchema, TObject>,
+): void {
+  const { Type } = pi.typebox;
+  deps.registerMutatingTool({
+    name: "cosmos_rename_session",
+    label: "Cosmos: Rename Session",
+    description: "Rename an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    parameters: Type.Object(
       {
-        agentId: singleLineIdSchema("Cloud session agent ID to rename."),
-        newName: singleLineNameSchema("New display name (single-line printable, max 120 chars)."),
+        agentId: singleLineIdSchema(Type, "Cloud session agent ID to rename."),
+        newName: Type.String({
+          minLength: 1,
+          maxLength: MAX_AGENT_NAME_CHARS,
+          pattern: SINGLE_LINE_SCHEMA_PATTERN,
+          description: "New display name (single-line printable, max 120 chars).",
+        }),
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
-      const agentId = validateRequiredId(params.agentId, "agentId");
-      const newName = validateSingleLineInput(params.newName, "newName", {
+    spec: renameSessionMutationSpec,
+    parseInput: ({ params }) => ({
+      agentId: validateRequiredId(params.agentId, "agentId"),
+      newName: validateSingleLineInput(params.newName, "newName", {
         required: true,
         maxLength: MAX_AGENT_NAME_CHARS,
         displayName: true,
-      }) as string;
-      const agent = await getAgent(transport, agentId, signal);
-      const prompt = formatApprovalPrompt({
-        action: "rename_session",
-        agent,
-        agentId,
-        newName,
+      }),
+    }),
+    presentResult: ({ input, result }) => {
+      const resolvedName = result.agentName || input.newName;
+      let attachmentSynced = false;
+      let attachError: string | undefined;
+      if (deps.getAttachment()?.agentId === input.agentId) {
+        const syncRes = syncAttachmentWithFallback(
+          pi,
+          { version: 1, action: "sync", agentId: input.agentId, agentName: resolvedName, updatedAt: new Date().toISOString() },
+          deps.onAttachment,
+        );
+        attachmentSynced = syncRes.saved;
+        attachError = syncRes.error;
+      }
+      return makeJsonResult({
+        ...summarizeSession({ ...result, agentName: resolvedName }),
+        attachmentSynced,
+        ...(attachError ? { attachError } : {}),
       });
-      return {
-        prompt,
-        commit: async (_freshSettings, pollSignal) => {
-          let renamed: CosmosAgent;
-          try {
-            renamed = await renameAgent(transport, agentId, newName, pollSignal);
-          } catch (err) {
-            return makeErrorResult(
-              `Cosmos rename-session did not return a confirmed response (the remote rename may already have taken effect). Details: ${formatErrorMessage(err)}`,
-            );
-          }
-          const resolvedName = renamed.agentName || newName;
-          let attachmentSynced = false;
-          let attachError: string | undefined;
-          if (deps.getAttachment()?.agentId === agentId) {
-            const syncEntry: CosmosAttachmentEntry = {
-              version: 1,
-              action: "sync",
-              agentId,
-              agentName: resolvedName,
-              updatedAt: new Date().toISOString(),
-            };
-            const syncRes = trySaveAttachment(pi, syncEntry, deps.onAttachment);
-            if (syncRes.error && !syncRes.saved) {
-              deps.onAttachment?.(syncEntry);
-            }
-            attachmentSynced = syncRes.saved;
-            attachError = syncRes.error;
-          }
-          return makeJsonResult({
-            ...summarizeSession({ ...renamed, agentName: resolvedName }),
-            attachmentSynced,
-            ...(attachError ? { attachError } : {}),
-          });
-        },
-      };
     },
-  );
+  });
+}
 
-  deps.registerMutatingTool(
-    "cosmos_archive_session",
-    "Cosmos: Archive Session",
-    "Archive or unarchive an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
-    Type.Object(
+function registerArchiveDeleteSessionTools<TSchema, TObject extends TSchema>(
+  pi: CosmosToolsApiLike<TSchema, TObject>,
+  deps: CosmosOpsToolsDeps<TSchema, TObject>,
+): void {
+  const { Type } = pi.typebox;
+  deps.registerMutatingTool({
+    name: "cosmos_archive_session",
+    label: "Cosmos: Archive Session",
+    description: "Archive or unarchive an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    parameters: Type.Object(
       {
-        agentId: singleLineIdSchema("Cloud session agent ID to archive or unarchive."),
+        agentId: singleLineIdSchema(Type, "Cloud session agent ID to archive or unarchive."),
         archive: Type.Optional(Type.Boolean({ description: "True to archive (default), false to unarchive." })),
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
-      const agentId = validateRequiredId(params.agentId, "agentId");
-      const archive = readOptionalBoolean(params, "archive") ?? true;
-      const mutate = archive ? archiveAgent : unarchiveAgent;
-      const agent = await getAgent(transport, agentId, signal);
-      const action = archive ? "archive_session" : "unarchive_session";
-      const prompt = formatApprovalPrompt({ action, agent, agentId });
-      return {
-        prompt,
-        commit: async (_freshSettings, pollSignal) => {
-          try {
-            await mutate(transport, agentId, pollSignal);
-          } catch (err) {
-            return makeErrorResult(
-              `Cosmos ${action} did not return a confirmed response (the remote action may already have taken effect). Details: ${formatErrorMessage(err)}`,
-            );
-          }
-          return makeJsonResult({ agentId, archived: archive });
-        },
-      };
-    },
-  );
+    spec: archiveSessionMutationSpec,
+    parseInput: ({ params }) => ({
+      agentId: validateRequiredId(params.agentId, "agentId"),
+      archive: readOptionalBoolean(params, "archive") ?? true,
+    }),
+    presentResult: ({ result }) => makeJsonResult({ agentId: result.agentId, archived: result.archived }),
+  });
 
-  deps.registerMutatingTool(
-    "cosmos_delete_session",
-    "Cosmos: Delete Session",
-    "Permanently delete an Augment Cosmos cloud session (opt-in; requires enableDestructiveSessionTools and interactive TUI one-shot approval).",
-    Type.Object(
-      {
-        agentId: singleLineIdSchema("Cloud session agent ID to permanently delete."),
-      },
+  deps.registerMutatingTool({
+    name: "cosmos_delete_session",
+    label: "Cosmos: Delete Session",
+    description:
+      "Permanently delete an Augment Cosmos cloud session (opt-in; requires enableDestructiveSessionTools and interactive TUI one-shot approval).",
+    parameters: Type.Object(
+      { agentId: singleLineIdSchema(Type, "Cloud session agent ID to permanently delete.") },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
-      const agentId = validateRequiredId(params.agentId, "agentId");
-      const agent = await getAgent(transport, agentId, signal);
-      const prompt = formatApprovalPrompt({
-        action: "delete_session",
-        agent,
-        agentId,
+    spec: deleteSessionMutationSpec,
+    parseInput: ({ params }) => ({ agentId: validateRequiredId(params.agentId, "agentId") }),
+    presentResult: ({ result }) => {
+      let detached = false;
+      let detachError: string | undefined;
+      if (deps.getAttachment()?.agentId === result.agentId) {
+        deps.abortAndRotateLifecycle?.("cosmos_delete_session");
+        const detachRes = syncAttachmentWithFallback(
+          pi,
+          { version: 1, action: "detach", agentId: null, updatedAt: new Date().toISOString() },
+          deps.onAttachment,
+        );
+        detached = true;
+        detachError = detachRes.error;
+      }
+      return makeJsonResult({
+        agentId: result.agentId,
+        deleted: true,
+        detached,
+        ...(detachError ? { detachError } : {}),
       });
-      return {
-        prompt,
-        commit: async (_freshSettings, pollSignal) => {
-          try {
-            await deleteAgent(transport, agentId, pollSignal);
-          } catch (err) {
-            return makeErrorResult(
-              `Cosmos delete-session did not return a confirmed response (the remote session may already have been deleted). Details: ${formatErrorMessage(err)}`,
-            );
-          }
-          let detached = false;
-          let detachError: string | undefined;
-          if (deps.getAttachment()?.agentId === agentId) {
-            deps.abortAndRotateLifecycle?.("cosmos_delete_session");
-            const detachEntry: CosmosAttachmentEntry = {
-              version: 1,
-              action: "detach",
-              agentId: null,
-              updatedAt: new Date().toISOString(),
-            };
-            const detachRes = trySaveAttachment(pi, detachEntry, deps.onAttachment);
-            if (detachRes.error && !detachRes.saved) {
-              deps.onAttachment?.(detachEntry);
-            }
-            detached = true;
-            detachError = detachRes.error;
-          }
-          return makeJsonResult({
-            agentId,
-            deleted: true,
-            detached,
-            ...(detachError ? { detachError } : {}),
-          });
-        },
-      };
     },
-  );
+  });
+}
 
-  deps.registerReadTool(
-    "cosmos_list_expert_versions",
-    "Cosmos: List Expert Versions",
-    "List version history for an Augment Cosmos expert, or inspect a single version by resourceVersion.",
-    Type.Object(
+function registerListExpertVersionsTool<TSchema, TObject extends TSchema>(
+  Type: CosmosToolsApiLike<TSchema, TObject>["typebox"]["Type"],
+  registerReadTool: CosmosReadToolRegistrar<TObject>,
+): void {
+  registerReadTool({
+    name: "cosmos_list_expert_versions",
+    label: "Cosmos: List Expert Versions",
+    description: "List version history for an Augment Cosmos expert, or inspect a single version by resourceVersion.",
+    parameters: Type.Object(
       {
-        expertId: singleLineIdSchema("Expert ID to inspect version history for."),
+        expertId: singleLineIdSchema(Type, "Expert ID to inspect version history for."),
         limit: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max versions to return (1-100)." })),
         resourceVersion: Type.Optional(Type.Number({ minimum: 0, description: "Optional version number (>= 0) to inspect a single expert version." })),
         includeInstructions: Type.Optional(Type.Boolean({ description: "Include untrusted-labeled systemPrompt and userInstructions (default false)." })),
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, transport) => {
+    handler: async ({ params, signal, settings, transport }) => {
       const expertId = validateRequiredId(params.expertId, "expertId");
       const includeInstructions = readOptionalBoolean(params, "includeInstructions") === true;
-      const envelope = {
-        untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
-        expertId: neutralizeText(expertId),
-      };
+      const envelope = { untrustedContentLabel: UNTRUSTED_EXPERT_LABEL, expertId: neutralizeText(expertId) };
       if (params.resourceVersion !== undefined) {
-        const resourceVersion = requireNonNegativeSafeInt(
-          params.resourceVersion,
-          "resourceVersion",
-          "cosmos_list_expert_versions",
-        );
+        const resourceVersion = requireNonNegativeSafeInt(params.resourceVersion, "resourceVersion", "cosmos_list_expert_versions");
         const version = await getExpertVersion(transport, { expertId, resourceVersion, signal });
         const stub = {
           untrusted: true as const,
@@ -619,178 +522,174 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         };
         return budgetedItemPayload(envelope, "version", stub, (remaining) =>
           renderWithinBudget(
-            includeInstructions
-              ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2)))
-              : remaining,
+            includeInstructions ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2))) : remaining,
             remaining,
             (budget) => summarizeExpertVersion(version, includeInstructions, budget),
           ),
         );
       }
-      const limit = params.limit === undefined ? undefined : clampInteger(params.limit, 20, 1, MAX_LIST_LIMIT, "limit");
+      const limit = parseOptionalLimit(params.limit, "limit", MAX_LIST_LIMIT);
       const res = await listExpertVersions(transport, { expertId, limit, signal });
       return budgetedListPayload(envelope, "versions", res.versions, (v, remaining) =>
         renderWithinBudget(
-          includeInstructions
-            ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2)))
-            : remaining,
+          includeInstructions ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2))) : remaining,
           remaining,
           (budget) => summarizeExpertVersion(v, includeInstructions, budget),
         ),
       );
     },
-  );
+  });
+}
 
-  deps.registerReadTool(
-    "cosmos_list_skills",
-    "Cosmos: List Skills",
-    "List available Augment Cosmos cloud skills.",
-    Type.Object(
+function renderSkillDetailPayload(
+  detail: CosmosSkillDetail,
+  includeFiles: boolean,
+  maxCharsPerFile: number,
+  totalBudget: number,
+) {
+  const activeVersion = pickSkillVersion(detail.current, detail.versions);
+  const skillSummary = summarizeSkillForAutomation(detail.skill, Math.max(0, Math.floor(totalBudget / 2)));
+  const activeChangeNote = activeVersion?.changeNote !== undefined ? clipNeutralized(activeVersion.changeNote) : undefined;
+  const baseOverhead = JSON.stringify({
+    untrusted: true,
+    untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
+    skill: skillSummary,
+    ...(activeVersion
+      ? {
+          currentVersion: {
+            number: activeVersion.number,
+            state: activeVersion.state,
+            ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
+            checks: [],
+            checksTruncated: true,
+            checksOmittedCount: activeVersion.checks.length,
+            fileCount: activeVersion.fileCount,
+          },
+        }
+      : {}),
+    versions: [],
+    versionsTruncated: true,
+    versionsOmittedCount: detail.versions.length,
+    ...(includeFiles ? { filesText: "" } : {}),
+  }).length;
+  const sharedBudget = Math.max(0, totalBudget - baseOverhead);
+  const collectedChecks = activeVersion
+    ? collectWithinBudget(
+        activeVersion.checks,
+        Math.max(0, Math.floor(sharedBudget / (includeFiles || detail.versions.length > 0 ? 2 : 1))),
+        (c) => ({
+          name: cleanMetadata(c.name) ?? "",
+          status: cleanMetadata(c.status) ?? "",
+          ...(c.message !== undefined ? { message: clipNeutralized(c.message) } : {}),
+        }),
+      )
+    : undefined;
+  const remainingAfterChecks = Math.max(0, sharedBudget - (collectedChecks ? JSON.stringify(collectedChecks.items).length : 0));
+  const collectedVersions = collectWithinBudget(
+    detail.versions,
+    Math.max(0, Math.floor(remainingAfterChecks / (includeFiles ? 2 : 1))),
+    (v) => ({
+      number: v.number,
+      state: v.state,
+      ...(v.changeNote !== undefined ? { changeNote: clipNeutralized(v.changeNote) } : {}),
+      fileCount: v.fileCount,
+    }),
+  );
+  const remainingForFiles = Math.max(0, remainingAfterChecks - JSON.stringify(collectedVersions.items).length);
+  let filesText: string | undefined;
+  if (includeFiles) {
+    let filesBudget = remainingForFiles;
+    filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], { maxCharsPerFile, maxTotalChars: filesBudget });
+    // Shrink raw file budget when JSON escaping expands filesText past remainingForFiles.
+    while (filesBudget > 0 && JSON.stringify(filesText).length > remainingForFiles) {
+      filesBudget = Math.floor(filesBudget / 2);
+      filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], { maxCharsPerFile, maxTotalChars: filesBudget });
+    }
+  }
+  return {
+    untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
+    skill: skillSummary,
+    ...(activeVersion && collectedChecks
+      ? {
+          currentVersion: {
+            number: activeVersion.number,
+            state: activeVersion.state,
+            ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
+            checks: collectedChecks.items,
+            ...(collectedChecks.truncated ? { checksTruncated: true, checksOmittedCount: collectedChecks.omittedCount } : {}),
+            fileCount: activeVersion.fileCount,
+          },
+        }
+      : {}),
+    versions: collectedVersions.items,
+    ...(collectedVersions.truncated ? { versionsTruncated: true, versionsOmittedCount: collectedVersions.omittedCount } : {}),
+    ...(filesText !== undefined ? { filesText } : {}),
+  };
+}
+
+function registerSkillReadTools<TSchema, TObject extends TSchema>(
+  Type: CosmosToolsApiLike<TSchema, TObject>["typebox"]["Type"],
+  registerReadTool: CosmosReadToolRegistrar<TObject>,
+): void {
+  registerReadTool({
+    name: "cosmos_list_skills",
+    label: "Cosmos: List Skills",
+    description: "List available Augment Cosmos cloud skills.",
+    parameters: Type.Object(
       {
         query: Type.Optional(Type.String({ description: "Optional search query for skills." })),
-        spaceId: Type.Optional(singleLineIdSchema("Filter by Space ID.")),
+        spaceId: Type.Optional(singleLineIdSchema(Type, "Filter by Space ID.")),
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, transport) => {
+    handler: async ({ params, signal, settings, transport }) => {
       const query = readOptionalString(params, "query");
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const res = await listSkills(transport, { query, spaceId, signal });
       return budgetedListPayload(
-        {
-          untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
-          ...(res.unavailable ? { unavailable: true } : {}),
-        },
+        { untrustedContentLabel: UNTRUSTED_SKILL_HEADER, ...(res.unavailable ? { unavailable: true } : {}) },
         "skills",
         res.skills,
         (s, remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeSkillForAutomation(s, budget)),
       );
     },
-  );
+  });
 
-  deps.registerReadTool(
-    "cosmos_get_skill",
-    "Cosmos: Get Skill",
-    "Inspect an Augment Cosmos cloud skill and optionally include its untrusted-delimited files.",
-    Type.Object(
+  registerReadTool({
+    name: "cosmos_get_skill",
+    label: "Cosmos: Get Skill",
+    description: "Inspect an Augment Cosmos cloud skill and optionally include its untrusted-delimited files.",
+    parameters: Type.Object(
       {
-        skillId: singleLineIdSchema("Cloud skill ID to inspect."),
+        skillId: singleLineIdSchema(Type, "Cloud skill ID to inspect."),
         includeFiles: Type.Optional(Type.Boolean({ description: "Include untrusted-delimited skill files (default true)." })),
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, transport) => {
+    handler: async ({ params, signal, settings, transport }) => {
       const skillId = validateRequiredId(params.skillId, "skillId");
       const includeFiles = readOptionalBoolean(params, "includeFiles") ?? true;
       const detail = await getSkill(transport, skillId, signal);
-      const activeVersion = pickSkillVersion(detail.current, detail.versions);
-      return budgetedFramedPayload((totalBudget) => {
-        const skillSummary = summarizeSkillForAutomation(detail.skill, Math.max(0, Math.floor(totalBudget / 2)));
-        const activeChangeNote = activeVersion?.changeNote !== undefined
-          ? clipNeutralized(activeVersion.changeNote)
-          : undefined;
-        const baseOverhead = JSON.stringify({
-          untrusted: true,
-          untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
-          skill: skillSummary,
-          ...(activeVersion
-            ? {
-                currentVersion: {
-                  number: activeVersion.number,
-                  state: activeVersion.state,
-                  ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
-                  checks: [],
-                  checksTruncated: true,
-                  checksOmittedCount: activeVersion.checks.length,
-                  fileCount: activeVersion.fileCount,
-                },
-              }
-            : {}),
-          versions: [],
-          versionsTruncated: true,
-          versionsOmittedCount: detail.versions.length,
-          ...(includeFiles ? { filesText: "" } : {}),
-        }).length;
-        const sharedBudget = Math.max(0, totalBudget - baseOverhead);
-        const collectedChecks = activeVersion
-          ? collectWithinBudget(
-              activeVersion.checks,
-              Math.max(0, Math.floor(sharedBudget / (includeFiles || detail.versions.length > 0 ? 2 : 1))),
-              (c) => ({
-                name: neutralizeText(cleanOneLine(c.name, "", MAX_METADATA_FIELD_CHARS)),
-                status: neutralizeText(cleanOneLine(c.status, "", MAX_METADATA_FIELD_CHARS)),
-                ...(c.message !== undefined ? { message: clipNeutralized(c.message) } : {}),
-              }),
-            )
-          : undefined;
-        const checksUsed = collectedChecks ? JSON.stringify(collectedChecks.items).length : 0;
-        const remainingAfterChecks = Math.max(0, sharedBudget - checksUsed);
-        const collectedVersions = collectWithinBudget(
-          detail.versions,
-          Math.max(0, Math.floor(remainingAfterChecks / (includeFiles ? 2 : 1))),
-          (v) => ({
-            number: v.number,
-            state: v.state,
-            ...(v.changeNote !== undefined ? { changeNote: clipNeutralized(v.changeNote) } : {}),
-            fileCount: v.fileCount,
-          }),
-        );
-        const versionsUsed = JSON.stringify(collectedVersions.items).length;
-        const remainingForFiles = Math.max(0, remainingAfterChecks - versionsUsed);
-        let filesText: string | undefined;
-        if (includeFiles) {
-          let filesBudget = remainingForFiles;
-          filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], {
-            maxCharsPerFile: settings.transcriptMaxCharsPerBlock,
-            maxTotalChars: filesBudget,
-          });
-          // Shrink raw file budget when JSON escaping expands filesText past remainingForFiles.
-          while (filesBudget > 0 && JSON.stringify(filesText).length > remainingForFiles) {
-            filesBudget = Math.floor(filesBudget / 2);
-            filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], {
-              maxCharsPerFile: settings.transcriptMaxCharsPerBlock,
-              maxTotalChars: filesBudget,
-            });
-          }
-        }
-        return {
-          untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
-          skill: skillSummary,
-          ...(activeVersion && collectedChecks
-            ? {
-                currentVersion: {
-                  number: activeVersion.number,
-                  state: activeVersion.state,
-                  ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
-                  checks: collectedChecks.items,
-                  ...(collectedChecks.truncated
-                    ? { checksTruncated: true, checksOmittedCount: collectedChecks.omittedCount }
-                    : {}),
-                  fileCount: activeVersion.fileCount,
-                },
-              }
-            : {}),
-          versions: collectedVersions.items,
-          ...(collectedVersions.truncated
-            ? { versionsTruncated: true, versionsOmittedCount: collectedVersions.omittedCount }
-            : {}),
-          ...(filesText !== undefined ? { filesText } : {}),
-        };
-      });
+      return budgetedFramedPayload((totalBudget) =>
+        renderSkillDetailPayload(detail, includeFiles, settings.transcriptMaxCharsPerBlock, totalBudget),
+      );
     },
-  );
+  });
+}
 
-  deps.registerReadTool(
-    "cosmos_list_triggers",
-    "Cosmos: List Triggers",
-    "List Augment Cosmos event source triggers, or inspect a single trigger by eventSourceId (secret config fields redacted).",
-    Type.Object(
-      {
-        eventSourceId: Type.Optional(singleLineIdSchema("Optional event source ID to inspect a single trigger.")),
-      },
+function registerTriggerEventReadTools<TSchema, TObject extends TSchema>(
+  Type: CosmosToolsApiLike<TSchema, TObject>["typebox"]["Type"],
+  registerReadTool: CosmosReadToolRegistrar<TObject>,
+): void {
+  registerReadTool({
+    name: "cosmos_list_triggers",
+    label: "Cosmos: List Triggers",
+    description: "List Augment Cosmos event source triggers, or inspect a single trigger by eventSourceId (secret config fields redacted).",
+    parameters: Type.Object(
+      { eventSourceId: Type.Optional(singleLineIdSchema(Type, "Optional event source ID to inspect a single trigger.")) },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, transport) => {
+    handler: async ({ params, signal, settings, transport }) => {
       if (params.eventSourceId !== undefined) {
         const eventSourceId = validateRequiredId(params.eventSourceId, "eventSourceId");
         const src = await getEventSource(transport, eventSourceId, signal);
@@ -798,33 +697,24 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
           "eventSource",
           { eventSourceId: cleanId(src.eventSourceId) ?? "" },
-          (remaining) =>
-            renderWithinBudget(
-              Math.min(settings.transcriptMaxCharsPerBlock, remaining),
-              remaining,
-              (budget) => summarizeEventSource(src, budget),
-            ),
+          (remaining) => renderWithinBudget(Math.min(settings.transcriptMaxCharsPerBlock, remaining), remaining, (budget) => summarizeEventSource(src, budget)),
         );
       }
       const res = await listEventSources(transport, signal);
       return budgetedListPayload(
-        {
-          untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER,
-          ...(res.unavailable ? { unavailable: true } : {}),
-        },
+        { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER, ...(res.unavailable ? { unavailable: true } : {}) },
         "eventSources",
         res.eventSources,
-        (src, remaining) =>
-          renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeEventSource(src, budget)),
+        (src, remaining) => renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeEventSource(src, budget)),
       );
     },
-  );
+  });
 
-  deps.registerReadTool(
-    "cosmos_list_events",
-    "Cosmos: List Events",
-    "List recent Augment Cosmos cloud events with secret-redacted, untrusted-delimited payloads.",
-    Type.Object(
+  registerReadTool({
+    name: "cosmos_list_events",
+    label: "Cosmos: List Events",
+    description: "List recent Augment Cosmos cloud events with secret-redacted, untrusted-delimited payloads.",
+    parameters: Type.Object(
       {
         limit: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max events to return (1-100)." })),
         pageToken: Type.Optional(Type.String({ description: "Pagination token from a previous response." })),
@@ -836,22 +726,16 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _ctx, settings, transport) => {
-      const limit = params.limit === undefined ? undefined : clampInteger(params.limit, 20, 1, MAX_LIST_LIMIT, "limit");
-      const pageToken = readOptionalString(params, "pageToken");
-      const source = readOptionalString(params, "source");
-      const eventType = readOptionalString(params, "eventType");
-      const since = readOptionalString(params, "since");
-      const until = readOptionalString(params, "until");
-      const filterPayload = readOptionalString(params, "filterPayload");
+    handler: async ({ params, signal, settings, transport }) => {
+      const limit = parseOptionalLimit(params.limit, "limit", MAX_LIST_LIMIT);
       const res = await listEvents(transport, {
         limit,
-        pageToken,
-        source,
-        eventType,
-        since,
-        until,
-        filterPayload,
+        pageToken: readOptionalString(params, "pageToken"),
+        source: readOptionalString(params, "source"),
+        eventType: readOptionalString(params, "eventType"),
+        since: readOptionalString(params, "since"),
+        until: readOptionalString(params, "until"),
+        filterPayload: readOptionalString(params, "filterPayload"),
         signal,
       });
       return budgetedListPayload(
@@ -863,18 +747,128 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
         },
         "events",
         res.events,
-        (ev, remaining) =>
-          renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeEvent(ev, budget)),
+        (ev, remaining) => renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeEvent(ev, budget)),
       );
     },
+  });
+}
+
+function parseSessionOpsInput(params: Record<string, unknown>): SessionOpsMutationInput {
+  const action = params.action;
+  if (action === "pin" || action === "unpin") {
+    return { action, agentId: validateRequiredId(params.agentId, "agentId") };
+  }
+  if (action === "set_model") {
+    return {
+      action,
+      agentId: validateRequiredId(params.agentId, "agentId"),
+      model: validateRequiredId(params.model, "model"),
+    };
+  }
+  if (action === "set_tag" || action === "delete_tag") {
+    const agentId = validateRequiredId(params.agentId, "agentId");
+    const key = validateSingleLineInput(params.key, "key", { required: true, maxLength: MAX_METADATA_FIELD_CHARS });
+    if (action === "delete_tag") {
+      if (params.value !== undefined && params.value !== "") {
+        throw new Error("Invalid value: must be omitted or empty for delete_tag.");
+      }
+      return { action, agentId, key };
+    }
+    const value = validateSingleLineInput(params.value, "value", { required: true, maxLength: MAX_METADATA_FIELD_CHARS });
+    return { action, agentId, key, value };
+  }
+  if (action === "request_mcp_server") {
+    return {
+      action,
+      agentId: validateRequiredId(params.agentId, "agentId"),
+      mcpConfigId: validateRequiredId(params.mcpConfigId, "mcpConfigId"),
+      requestId: validateOptionalId(params.requestId, "requestId"),
+    };
+  }
+  if (action === "refresh_git_credentials") {
+    const hasAgent = params.agentId !== undefined;
+    const hasDaemon = params.daemonVmId !== undefined;
+    if (hasAgent === hasDaemon) {
+      throw new Error("Invalid target: specify exactly one of agentId or daemonVmId.");
+    }
+    return {
+      action,
+      ...(hasAgent
+        ? { agentId: validateRequiredId(params.agentId, "agentId") }
+        : { daemonVmId: validateRequiredId(params.daemonVmId, "daemonVmId") }),
+      owner: validateOptionalId(params.owner, "owner"),
+      skipCache: readOptionalBoolean(params, "skipCache"),
+      requestId: validateOptionalId(params.requestId, "requestId"),
+    };
+  }
+  throw new Error(
+    "Invalid action: expected one of pin, unpin, set_model, set_tag, delete_tag, request_mcp_server, refresh_git_credentials.",
   );
+}
 
+function presentSessionOpsResult<TSchema, TObject extends TSchema>(
+  pi: CosmosToolsApiLike<TSchema, TObject>,
+  deps: CosmosOpsToolsDeps<TSchema, TObject>,
+  result: SessionOpsMutationResult,
+): CosmosToolResult {
+  if (result.action === "pin" || result.action === "unpin") {
+    return makeJsonResult({ action: result.action, agentId: result.agentId, pinned: result.pinned });
+  }
+  if (result.action === "set_model") {
+    let attachmentSynced = false;
+    let attachError: string | undefined;
+    if (deps.getAttachment()?.agentId === result.agentId) {
+      const syncRes = syncAttachmentWithFallback(
+        pi,
+        { version: 1, action: "sync", agentId: result.agentId, model: result.model, updatedAt: new Date().toISOString() },
+        deps.onAttachment,
+      );
+      attachmentSynced = syncRes.saved;
+      attachError = syncRes.error;
+    }
+    return makeJsonResult({
+      action: result.action,
+      agentId: result.agentId,
+      model: result.model,
+      attachmentSynced,
+      ...(attachError ? { attachError } : {}),
+    });
+  }
+  if (result.action === "set_tag") {
+    return makeJsonResult({ action: result.action, session: summarizeSession(result.updated), key: result.key, value: result.value });
+  }
+  if (result.action === "delete_tag") {
+    return makeJsonResult({ action: result.action, session: summarizeSession(result.updated), key: result.key, deleted: true });
+  }
+  if (result.action === "request_mcp_server") {
+    return makeJsonResult({
+      action: result.action,
+      agentId: result.agentId,
+      mcpConfigId: result.mcpConfigId,
+      ...result.response,
+    });
+  }
+  return makeJsonResult({
+    action: result.action,
+    ...(result.agentId !== undefined ? { agentId: result.agentId } : { daemonVmId: result.daemonVmId }),
+    host: "github.com",
+    ...(result.owner ? { owner: result.owner } : {}),
+    ...(result.skipCache !== undefined ? { skipCache: result.skipCache } : {}),
+    ...result.response,
+  });
+}
 
-  deps.registerMutatingTool(
-    "cosmos_session_ops",
-    "Cosmos: Session Ops",
-    "Manage an Augment Cosmos cloud session (pin, unpin, set_model, set_tag, delete_tag, request_mcp_server, refresh_git_credentials). Requires interactive TUI one-shot approval. Use cosmos_archive_session for archive/unarchive.",
-    Type.Object(
+function registerSessionOpsTool<TSchema, TObject extends TSchema>(
+  pi: CosmosToolsApiLike<TSchema, TObject>,
+  deps: CosmosOpsToolsDeps<TSchema, TObject>,
+): void {
+  const { Type } = pi.typebox;
+  deps.registerMutatingTool({
+    name: "cosmos_session_ops",
+    label: "Cosmos: Session Ops",
+    description:
+      "Manage an Augment Cosmos cloud session (pin, unpin, set_model, set_tag, delete_tag, request_mcp_server, refresh_git_credentials). Requires interactive TUI one-shot approval. Use cosmos_archive_session for archive/unarchive.",
+    parameters: Type.Object(
       {
         action: Type.Union(
           [
@@ -888,217 +882,35 @@ export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchem
           ],
           { description: "Session operation to perform." },
         ),
-        agentId: Type.Optional(singleLineIdSchema("Target cloud session agent ID (required for all actions except daemonVmId target on refresh_git_credentials).")),
-        daemonVmId: Type.Optional(singleLineIdSchema("Target daemon VM ID (refresh_git_credentials only; mutually exclusive with agentId).")),
-        model: Type.Optional(singleLineIdSchema("Model ID (required for set_model).")),
-        key: Type.Optional(singleLineIdSchema("Tag key (required for set_tag and delete_tag).")),
-        value: Type.Optional(Type.String({ description: "Tag value (non-empty single-line for set_tag; omitted or empty for delete_tag)." })),
-        mcpConfigId: Type.Optional(singleLineIdSchema("MCP config ID (required for request_mcp_server).")),
-        requestId: Type.Optional(singleLineIdSchema("Optional idempotency request ID.")),
-        owner: Type.Optional(singleLineIdSchema("Optional GitHub owner for refresh_git_credentials (host is always github.com).")),
+        agentId: Type.Optional(singleLineIdSchema(Type, "Target cloud session agent ID (required for all actions except daemonVmId target on refresh_git_credentials).")),
+        daemonVmId: Type.Optional(singleLineIdSchema(Type, "Target daemon VM ID (refresh_git_credentials only; mutually exclusive with agentId).")),
+        model: Type.Optional(singleLineIdSchema(Type, "Model ID (required for set_model).")),
+        key: Type.Optional(singleLineIdSchema(Type, "Tag key (required for set_tag and delete_tag).")),
+        value: Type.Optional(Type.String({ description: "Tag value (non-empty single-line, max 500 chars for set_tag; omitted or empty for delete_tag)." })),
+        mcpConfigId: Type.Optional(singleLineIdSchema(Type, "MCP config ID (required for request_mcp_server).")),
+        requestId: Type.Optional(singleLineIdSchema(Type, "Optional idempotency request ID.")),
+        owner: Type.Optional(singleLineIdSchema(Type, "Optional GitHub owner for refresh_git_credentials (host is always github.com).")),
         skipCache: Type.Optional(Type.Boolean({ description: "Skip cache on refresh_git_credentials." })),
       },
       { additionalProperties: false },
     ),
-    async (params, signal, _onUpdate, _ctx, _settings, transport) => {
-      const action = params.action;
-      if (action === "pin" || action === "unpin") {
-        const fn = action === "pin" ? pinSession : unpinSession;
-        const agentId = validateRequiredId(params.agentId, "agentId");
-        let targetName: string | undefined;
-        try {
-          const agent = await getAgent(transport, agentId, signal);
-          targetName = agent.agentName || undefined;
-        } catch (err) {
-          if (signal?.aborted) throw err;
-        }
-        const fields: ApprovalPromptField[] = [{ label: "Target Session ID", value: agentId, exact: true }];
-        if (targetName) fields.push({ label: "Session Name", value: targetName });
-        return {
-          prompt: buildActionApprovalPrompt(action === "pin" ? "Pin Cosmos Session" : "Unpin Cosmos Session", fields),
-          commit: async (_freshSettings, pollSignal) => {
-            try {
-              await fn(transport, agentId, pollSignal);
-              return makeJsonResult({ action, agentId, pinned: action === "pin" });
-            } catch (err) {
-              return makeErrorResult(
-                `Cosmos ${action} did not return a confirmed response (the remote state may already have changed). Details: ${formatErrorMessage(err)}`,
-              );
-            }
-          },
-        };
-      }
+    spec: sessionOpsMutationSpec,
+    parseInput: ({ params }) => parseSessionOpsInput(params),
+    presentResult: ({ result }) => presentSessionOpsResult(pi, deps, result),
+  });
+}
 
-      if (action === "set_model") {
-        const agentId = validateRequiredId(params.agentId, "agentId");
-        const model = validateRequiredId(params.model, "model");
-        return {
-          prompt: buildActionApprovalPrompt("Set Cosmos Session Model", [
-            { label: "Target Session ID", value: agentId, exact: true },
-            { label: "Model", value: model, exact: true },
-          ]),
-          commit: async (_freshSettings, pollSignal) => {
-            try {
-              await updateSessionConfig(transport, { agentId, model, signal: pollSignal });
-            } catch (err) {
-              return makeErrorResult(
-                `Cosmos set_model did not return a confirmed response (the remote model change may already have taken effect). Details: ${formatErrorMessage(err)}`,
-              );
-            }
-            let attachmentSynced = false;
-            let attachError: string | undefined;
-            if (deps.getAttachment()?.agentId === agentId) {
-              const syncEntry: CosmosAttachmentEntry = {
-                version: 1,
-                action: "sync",
-                agentId,
-                model,
-                updatedAt: new Date().toISOString(),
-              };
-              const syncRes = trySaveAttachment(pi, syncEntry, deps.onAttachment);
-              if (syncRes.error && !syncRes.saved) {
-                deps.onAttachment?.(syncEntry);
-              }
-              attachmentSynced = syncRes.saved;
-              attachError = syncRes.error;
-            }
-            return makeJsonResult({
-              action,
-              agentId,
-              model,
-              attachmentSynced,
-              ...(attachError ? { attachError } : {}),
-            });
-          },
-        };
-      }
-
-      if (action === "set_tag" || action === "delete_tag") {
-        const agentId = validateRequiredId(params.agentId, "agentId");
-        const key = validateRequiredId(params.key, "key");
-        const isDelete = action === "delete_tag";
-        let value = "";
-        if (isDelete) {
-          if (params.value !== undefined && params.value !== "") {
-            throw new Error("Invalid value: must be omitted or empty for delete_tag.");
-          }
-        } else {
-          value = validateRequiredId(params.value, "value");
-        }
-        const fields: ApprovalPromptField[] = [
-          { label: "Target Session ID", value: agentId, exact: true },
-          { label: "Tag Key", value: key, exact: true },
-        ];
-        if (!isDelete) fields.push({ label: "Tag Value", value, exact: true });
-        return {
-          prompt: buildActionApprovalPrompt(
-            isDelete ? "Delete Cosmos Session Tag" : "Set Cosmos Session Tag",
-            fields,
-          ),
-          commit: async (_freshSettings, pollSignal) => {
-            try {
-              const updated = await updateSessionTag(transport, {
-                agentId,
-                key,
-                value,
-                delete: isDelete,
-                signal: pollSignal,
-              });
-              return makeJsonResult({
-                action,
-                session: summarizeSession(updated),
-                key,
-                ...(isDelete ? { deleted: true } : { value }),
-              });
-            } catch (err) {
-              return makeErrorResult(
-                `Cosmos ${action} did not return a confirmed response (the remote tag update may already have taken effect). Details: ${formatErrorMessage(err)}`,
-              );
-            }
-          },
-        };
-      }
-
-      if (action === "request_mcp_server") {
-        const agentId = validateRequiredId(params.agentId, "agentId");
-        const mcpConfigId = validateRequiredId(params.mcpConfigId, "mcpConfigId");
-        const requestId = validateOptionalId(params.requestId, "requestId");
-        const fields: ApprovalPromptField[] = [
-          { label: "Target Session ID", value: agentId, exact: true },
-          { label: "MCP Config ID", value: mcpConfigId, exact: true },
-        ];
-        if (requestId) fields.push({ label: "Request ID", value: requestId, exact: true });
-        return {
-          prompt: buildActionApprovalPrompt("Request Cosmos Session MCP Server", fields),
-          commit: async (_freshSettings, pollSignal) => {
-            try {
-              const res = await requestSessionMcpServer(transport, {
-                agentId,
-                mcpConfigId,
-                requestId,
-                signal: pollSignal,
-              });
-              return makeJsonResult({ action, agentId, mcpConfigId, ...res });
-            } catch (err) {
-              return makeErrorResult(
-                `Cosmos request_mcp_server did not return a confirmed response (the remote request may already have been queued). Details: ${formatErrorMessage(err)}`,
-              );
-            }
-          },
-        };
-      }
-
-      if (action === "refresh_git_credentials") {
-        const hasAgent = params.agentId !== undefined;
-        const hasDaemon = params.daemonVmId !== undefined;
-        if (hasAgent === hasDaemon) {
-          throw new Error("Invalid target: specify exactly one of agentId or daemonVmId.");
-        }
-        const agentId = hasAgent ? validateRequiredId(params.agentId, "agentId") : undefined;
-        const daemonVmId = hasDaemon ? validateRequiredId(params.daemonVmId, "daemonVmId") : undefined;
-        const owner = validateOptionalId(params.owner, "owner");
-        const skipCache = readOptionalBoolean(params, "skipCache");
-        const requestId = validateOptionalId(params.requestId, "requestId");
-        const fields: ApprovalPromptField[] = [
-          agentId !== undefined
-            ? { label: "Target Session ID", value: agentId, exact: true }
-            : { label: "Target Daemon VM ID", value: daemonVmId ?? "", exact: true },
-          { label: "Host", value: "github.com", exact: true },
-        ];
-        if (owner) fields.push({ label: "Owner", value: owner, exact: true });
-        if (skipCache !== undefined) fields.push({ label: "Skip Cache", value: String(skipCache) });
-        if (requestId) fields.push({ label: "Request ID", value: requestId, exact: true });
-        return {
-          prompt: buildActionApprovalPrompt("Refresh Cosmos Git Credentials", fields),
-          commit: async (_freshSettings, pollSignal) => {
-            try {
-              const res = await refreshGitCredentials(transport, {
-                ...(agentId !== undefined ? { agentId } : { daemonVmId }),
-                owner,
-                skipCache,
-                requestId,
-                signal: pollSignal,
-              });
-              return makeJsonResult({
-                action,
-                ...(agentId !== undefined ? { agentId } : { daemonVmId }),
-                host: "github.com",
-                ...(owner ? { owner } : {}),
-                ...(skipCache !== undefined ? { skipCache } : {}),
-                ...res,
-              });
-            } catch (err) {
-              return makeErrorResult(
-                `Cosmos refresh_git_credentials did not return a confirmed response. Details: ${formatErrorMessage(err)}`,
-              );
-            }
-          },
-        };
-      }
-
-      throw new Error(
-        `Invalid action: expected one of pin, unpin, set_model, set_tag, delete_tag, request_mcp_server, refresh_git_credentials.`,
-      );
-    },
-  );
+export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchema = TSchema>(
+  pi: CosmosToolsApiLike<TSchema, TObject>,
+  deps: CosmosOpsToolsDeps<TSchema, TObject>,
+): void {
+  const { Type } = pi.typebox;
+  registerListEnvironmentsTool(Type, deps.registerReadTool);
+  registerCreateSessionTool(Type, deps);
+  registerRenameSessionTool(pi, deps);
+  registerArchiveDeleteSessionTools(pi, deps);
+  registerListExpertVersionsTool(Type, deps.registerReadTool);
+  registerSkillReadTools(Type, deps.registerReadTool);
+  registerTriggerEventReadTools(Type, deps.registerReadTool);
+  registerSessionOpsTool(pi, deps);
 }

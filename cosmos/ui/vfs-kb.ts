@@ -13,6 +13,7 @@ import {
 import {
   appendVfsComment,
   deleteVfsFile,
+  fetchKbSyncPreview,
   fetchKbSyncSnapshot,
   fetchVfsChanges,
   fetchVfsContent,
@@ -974,9 +975,9 @@ export function createVfsKbFlows<TSettings extends { defaultSpaceId: string } = 
     transport: CosmosTransport,
     signal: AbortSignal,
   ): Promise<void> => {
-    const snapshot = await fetchKbSyncSnapshot(transport, { signal });
+    const snapshot = await fetchKbSyncPreview(transport, { signal });
     if (signal.aborted) return;
-    const framed = formatUntrustedKbPreview(snapshot, MAX_VFS_DISPLAY_CHARS);
+    const framed = formatUntrustedKbPreview(snapshot, { maxChars: MAX_VFS_DISPLAY_CHARS }).text;
     await showDetailCard(ctx, {
       title: `KB Snapshot · ${cleanOneLine(snapshot.version, "unknown", 60)}`,
       lines: [

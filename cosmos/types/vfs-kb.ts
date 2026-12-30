@@ -188,6 +188,15 @@ export interface CosmosKbSnapshot {
   totalBytes: number;
 }
 
+export type CosmosKbPreviewEntry = Omit<CosmosKbFileEntry, "content">;
+
+export interface CosmosKbPreview {
+  readonly version: string;
+  readonly files: readonly CosmosKbPreviewEntry[];
+  readonly nonDeletedCount: number;
+  readonly totalBytes: number;
+}
+
 export type CosmosKbLocalEntry =
   | {
       readonly path: string;

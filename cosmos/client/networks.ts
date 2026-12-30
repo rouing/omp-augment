@@ -239,11 +239,16 @@ export function validateCertificatePem(pem: unknown, endpoint: string): string {
   if (PRIVATE_KEY_PEM_RE.test(pem)) {
     throw makeValidationError("Invalid certificatePem: private keys are not allowed in certificate uploads.", endpoint);
   }
-  const beginIdx = pem.indexOf(CERT_PEM_BEGIN);
-  const endIdx = beginIdx === -1 ? -1 : pem.indexOf(CERT_PEM_END, beginIdx + CERT_PEM_BEGIN.length);
-  if (beginIdx === -1 || endIdx === -1) {
+  const trimmed = pem.trim();
+  const body = trimmed.slice(CERT_PEM_BEGIN.length, -CERT_PEM_END.length);
+  if (
+    !trimmed.startsWith(CERT_PEM_BEGIN) ||
+    !trimmed.endsWith(CERT_PEM_END) ||
+    body.trim().length === 0 ||
+    body.includes("-----")
+  ) {
     throw makeValidationError(
-      "Invalid certificatePem: must contain BEGIN CERTIFICATE and END CERTIFICATE markers in order.",
+      "Invalid certificatePem: must contain exactly one BEGIN CERTIFICATE / END CERTIFICATE block and nothing else.",
       endpoint,
     );
   }
