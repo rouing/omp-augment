@@ -3108,7 +3108,7 @@ test(
       await pollStarted.promise;
       await handler("detach", ctx);
       await pollAborted.promise;
-      await settled.promise;
+      assert.match(await settled.promise, /Polling cancelled/i);
       assert.ok(pollHits >= 1);
       assert.equal(
         sentChat.some((c) => c.msg.customType === "cosmos-reply"),

@@ -55,10 +55,12 @@ import {
 } from "../format.ts";
 import { isInteractiveTuiMainSession } from "../guards.ts";
 import {
+  createEventSourceTuiMutationSpec,
   invokeIntegrationMutationSpec,
   manageSkillsMutationSpec,
   manageTriggersMutationSpec,
   manageWebhookMutationSpec,
+  patchEventSourceTuiMutationSpec,
 } from "../mutations/automation.ts";
 import { deleteResourceMutationSpec } from "../mutations/destructive.ts";
 import {
@@ -219,8 +221,8 @@ function parseJsonObjectInput(
       return { ok: false, error: `${fieldLabel} must be a JSON object.` };
     }
     return { ok: true, value: parsed };
-  } catch (err) {
-    return { ok: false, error: `Invalid ${fieldLabel} JSON: ${sanitizeCosmosErrorMessage(err)}` };
+  } catch {
+    return { ok: false, error: `Invalid ${fieldLabel} JSON: expected a valid JSON object.` };
   }
 }
 
@@ -929,25 +931,19 @@ async function runCreateEventSourceFlow(
   }
 
   await runUiMutation({
-    spec: manageTriggersMutationSpec,
+    spec: createEventSourceTuiMutationSpec,
     input: {
-      params: {
-        action: "create_event_source",
-        name,
-        eventSourceType,
-        ...(desiredSlug ? { desiredSlug } : {}),
-        config: parsedConfig.value,
-      },
+      name,
+      eventSourceType,
+      ...(desiredSlug ? { desiredSlug } : {}),
+      config: parsedConfig.value,
     },
     deps,
     ctx,
     transport,
     opSignal,
-    notifyMessage: (result) => {
-      if (result.action !== "create_event_source") return undefined;
-      const created = result.eventSource;
-      return `Created event source ${cleanOneLine(created.name, created.eventSourceId, 50)} (cosmos:trigger/${cleanOneLine(created.eventSourceId)}).`;
-    },
+    notifyMessage: (created) =>
+      `Created event source ${cleanOneLine(created.name, created.eventSourceId, 50)} (cosmos:trigger/${cleanOneLine(created.eventSourceId)}).`,
   });
 }
 
@@ -979,26 +975,20 @@ async function submitEventSourcePatch(
     return;
   }
   await runUiMutation({
-    spec: manageTriggersMutationSpec,
+    spec: patchEventSourceTuiMutationSpec,
     input: {
-      params: {
-        action: "patch_event_source",
-        eventSourceId: detail.eventSourceId,
-        expectedResourceVersion: detail.resourceVersion,
-        ...(changes.name !== undefined ? { name: changes.name } : {}),
-        ...(changes.active !== undefined ? { active: changes.active } : {}),
-        ...(changes.configPatch !== undefined ? { configPatch: changes.configPatch } : {}),
-      },
+      eventSourceId: detail.eventSourceId,
+      expectedResourceVersion: detail.resourceVersion,
+      ...(changes.name !== undefined ? { name: changes.name } : {}),
+      ...(changes.active !== undefined ? { active: changes.active } : {}),
+      ...(changes.configPatch !== undefined ? { configPatch: changes.configPatch } : {}),
     },
     deps,
     ctx,
     transport,
     opSignal,
-    notifyMessage: (result) => {
-      if (result.action !== "patch_event_source") return undefined;
-      const updated = result.eventSource;
-      return `Updated event source ${cleanOneLine(updated.name, updated.eventSourceId, 50)} [${formatEventSourceActiveLabel(updated.active)}] (v${updated.resourceVersion !== undefined ? String(updated.resourceVersion) : "unknown"}).`;
-    },
+    notifyMessage: (updated) =>
+      `Updated event source ${cleanOneLine(updated.name, updated.eventSourceId, 50)} [${formatEventSourceActiveLabel(updated.active)}] (v${updated.resourceVersion !== undefined ? String(updated.resourceVersion) : "unknown"}).`,
   });
 }
 

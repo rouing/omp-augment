@@ -1,6 +1,6 @@
 {
   "name": "omp-augment",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "type": "module",
   "license": "MIT",
   "description": "Unified Augment Code direct-HTTP provider and Cosmos v3 integration (native agent:// subagents, Sessions, VFS, Knowledge Base, Experts, Residents, Automation, Environments, Tunnels, Private Networks, Organization, and approval-gated uploads) for Oh My Pi",
@@ -55,7 +55,7 @@
   },
   "omp": {
     "name": "Augment Code",
-    "version": "3.1.0",
+    "version": "3.1.1",
     "description": "Direct-HTTP Augment Code model provider plus Cosmos v3: interactive /cosmos TUI, native agent:// subagents, Sessions, VFS, Knowledge Base, Experts, Residents, Automation (Workflows, Webhooks, Integrations, Skills, Triggers, Events), Environments, Tunnels, Private Networks, Organization, and approval-gated uploads.",
     "features": {
       "provider": {

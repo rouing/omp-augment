@@ -7467,3 +7467,332 @@ test("wave7 S4-5: runSetWebhookSecretFlow --from-file resolves relative path aga
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("cosmos/ui/automation: /cosmos triggers allows PagerDuty, blank {}, and secret config patches with redaction while LLM tool stays strict", async () => {
+  const routingKey = ["pd", "synth", "rk", "999"].join("-");
+  const signingSecret = ["slack", "synth", "ss", "888"].join("-");
+  const createdPayloads = [];
+  const updatedPayloads = [];
+  const prompts = [];
+  const labelOf = (o) => (typeof o === "string" ? o : o.label);
+
+  const { transport } = makeFakeTransport({
+    "/cloud-triggers/event-sources/list": () => ({
+      event_sources_json: JSON.stringify([
+        {
+          event_source_id: "es-slack-1",
+          name: "Slack Trigger",
+          event_source_type: "EVENT_SOURCE_TYPE_SLACK",
+          active: true,
+          resource_version: 2,
+          slack_config: { signing_secret: "old-secret-synth" },
+        },
+      ]),
+    }),
+    "/cloud-triggers/event-sources/get": () => ({
+      event_source_json: JSON.stringify({
+        event_source_id: "es-slack-1",
+        name: "Slack Trigger",
+        event_source_type: "EVENT_SOURCE_TYPE_SLACK",
+        active: true,
+        resource_version: 2,
+        slack_config: { signing_secret: "old-secret-synth" },
+      }),
+    }),
+    "/cloud-triggers/event-sources/create": (body) => {
+      const parsed = JSON.parse(body?.event_source_json ?? "{}");
+      createdPayloads.push(parsed);
+      return {
+        event_source_json: JSON.stringify({
+          ...parsed,
+          event_source_id: `es-new-${createdPayloads.length}`,
+          active: true,
+          resource_version: 1,
+        }),
+      };
+    },
+    "/cloud-triggers/event-sources/update": (body) => {
+      const parsed = JSON.parse(body?.event_source_json ?? "{}");
+      updatedPayloads.push(parsed);
+      return {
+        event_source_json: JSON.stringify({
+          ...parsed,
+          event_source_id: "es-slack-1",
+          name: "Slack Trigger",
+          event_source_type: "EVENT_SOURCE_TYPE_SLACK",
+          active: true,
+          resource_version: 3,
+        }),
+      };
+    },
+  });
+
+  // 1. /cosmos triggers creates a PagerDuty event source with routing_key; prompt redacts secret, wire gets raw key.
+  {
+    const notifies = [];
+    let selectStep = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          selectStep += 1;
+          if (selectStep === 1)
+            return labelOf(options.find((o) => labelOf(o).includes("Create event source")));
+          if (selectStep === 2) return labelOf(options.find((o) => labelOf(o) === "pagerduty"));
+          return undefined;
+        },
+        input: async (title) => (String(title).includes("name") ? "PD Alerts" : ""),
+        editor: async () => JSON.stringify({ pagerduty_config: { routing_key: routingKey } }),
+        approve: async (prompt) => {
+          prompts.push(prompt);
+          return "once";
+        },
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    await browseTriggers(ctx, makeFlowDeps(transport).deps, new AbortController().signal);
+    assert.equal(createdPayloads.length, 1, `notifies=${JSON.stringify(notifies)}`);
+    assert.equal(createdPayloads[0]?.pagerduty_config?.routing_key, routingKey);
+    assert.equal(prompts.length, 1);
+    assert.equal(
+      String(prompts[0]?.full ?? "").includes(routingKey),
+      false,
+      "routing_key must be redacted from approval prompt",
+    );
+    assert.match(String(prompts[0]?.full ?? ""), /Config \(redacted\)/);
+    assert.ok(notifies.some((n) => /Created event source PD Alerts/.test(n.msg)));
+  }
+
+  // 2. /cosmos triggers creates an event source with blank {} config.
+  {
+    let selectStep = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          selectStep += 1;
+          if (selectStep === 1)
+            return labelOf(options.find((o) => labelOf(o).includes("Create event source")));
+          if (selectStep === 2) return labelOf(options.find((o) => labelOf(o) === "github"));
+          return undefined;
+        },
+        input: async (title) => (String(title).includes("name") ? "Blank GH" : ""),
+        editor: async () => "{}",
+        approve: async (prompt) => {
+          prompts.push(prompt);
+          return "once";
+        },
+        notify: () => {},
+      },
+    });
+    await browseTriggers(ctx, makeFlowDeps(transport).deps, new AbortController().signal);
+    assert.equal(createdPayloads.length, 2);
+    assert.equal(createdPayloads[1]?.name, "Blank GH");
+  }
+
+  // 3. /cosmos triggers patches an event source with slack_config.signing_secret; prompt redacts both old and new secrets, wire gets real signing_secret.
+  {
+    const notifies = [];
+    let selectStep = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          selectStep += 1;
+          if (selectStep === 1)
+            return labelOf(options.find((o) => labelOf(o).startsWith("Slack Trigger")));
+          if (selectStep === 2) return labelOf(options.find((o) => labelOf(o) === "Edit trigger"));
+          if (selectStep === 3)
+            return labelOf(options.find((o) => labelOf(o).includes("Keep current")));
+          return undefined;
+        },
+        input: async () => "",
+        editor: async () => JSON.stringify({ slack_config: { signing_secret: signingSecret } }),
+        approve: async (prompt) => {
+          prompts.push(prompt);
+          return "once";
+        },
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    await browseTriggers(ctx, makeFlowDeps(transport).deps, new AbortController().signal);
+    assert.equal(updatedPayloads.length, 1);
+    assert.equal(updatedPayloads[0]?.slack_config?.signing_secret, signingSecret);
+    const patchPrompt = String(prompts[prompts.length - 1]?.full ?? "");
+    assert.equal(
+      patchPrompt.includes(signingSecret),
+      false,
+      "new signing_secret must be redacted from approval prompt",
+    );
+    assert.equal(
+      patchPrompt.includes("old-secret-synth"),
+      false,
+      "current signing_secret must be redacted from approval prompt",
+    );
+    assert.match(patchPrompt, /Current Config \(redacted\)/);
+    assert.match(patchPrompt, /Config Patch \(redacted\)/);
+    assert.ok(notifies.some((n) => /Updated event source Slack Trigger/.test(n.msg)));
+  }
+
+  // 4. LLM tool cosmos_manage_triggers STILL rejects pagerduty, blank {}, and secret-like keys.
+  {
+    const { state } = makeRegisterMock(transport);
+    const tool = state.tools.get("cosmos_manage_triggers");
+    const toolCtx = makeTuiCtx({ ui: { approve: async () => "once" } });
+    const pdRes = await tool.execute(
+      "llm-pd",
+      {
+        action: "create_event_source",
+        name: "PD",
+        eventSourceType: "pagerduty",
+        config: { pagerduty_config: { routing_key: routingKey } },
+      },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    assert.equal(pdRes.isError, true, "LLM tool must still reject pagerduty creation");
+    assert.match(
+      pdRes.content?.[0]?.text ?? "",
+      /pagerduty/i,
+      "pagerduty rejection should explain why",
+    );
+
+    const blankRes = await tool.execute(
+      "llm-blank",
+      {
+        action: "create_event_source",
+        name: "GH",
+        eventSourceType: "github",
+        config: {},
+      },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    assert.equal(blankRes.isError, true, "LLM tool must still reject blank {} config");
+    assert.match(
+      blankRes.content?.[0]?.text ?? "",
+      /github_config|non-empty|must contain/i,
+      "blank {} rejection should explain missing config wrapper",
+    );
+
+    const secretPatchRes = await tool.execute(
+      "llm-secret-patch",
+      {
+        action: "patch_event_source",
+        eventSourceId: "es-slack-1",
+        expectedResourceVersion: 2,
+        configPatch: { slack_config: { signing_secret: signingSecret } },
+      },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    assert.equal(
+      secretPatchRes.isError,
+      true,
+      "LLM tool must still reject secret-like keys in patch_event_source",
+    );
+    assert.match(
+      secretPatchRes.content?.[0]?.text ?? "",
+      /Secret-like config field/i,
+      "secret-like key rejection should explain why",
+    );
+  }
+
+  // 5. R-1: TUI trigger create receiving a fromServer HTTP 403 emits "was rejected by Cosmos (not applied)" without secrets.
+  {
+    const secretVal = "SYNTH-403-SECRET";
+    const { transport: rejectTransport } = makeTransportWithFetch((call) => {
+      if (call.pathname === "/cloud-triggers/event-sources/create") {
+        return makeJsonResponse({ error: `forbidden ${secretVal}` }, 403);
+      }
+      return makeJsonResponse({ event_sources_json: "[]" });
+    });
+    const notifies = [];
+    let selectStep = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          selectStep += 1;
+          if (selectStep === 1)
+            return labelOf(options.find((o) => labelOf(o).includes("Create event source")));
+          if (selectStep === 2) return labelOf(options.find((o) => labelOf(o) === "pagerduty"));
+          return undefined;
+        },
+        input: async (title) => (String(title).includes("name") ? "PD 403" : ""),
+        editor: async () => JSON.stringify({ pagerduty_config: { routing_key: secretVal } }),
+        approve: async () => "once",
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    await browseTriggers(ctx, makeFlowDeps(rejectTransport).deps, new AbortController().signal);
+    const errNotice = notifies.find((n) => n.level === "error");
+    assert.ok(errNotice, `expected error notice, got ${JSON.stringify(notifies)}`);
+    assert.match(errNotice.msg, /was rejected by Cosmos \(not applied\)/);
+    assert.equal(errNotice.msg.includes(secretVal), false, "error notice must suppress secret");
+  }
+
+  // 6. R-2: TUI PagerDuty create with unwrapped config cancels BEFORE approval mentioning pagerduty_config without secrets.
+  {
+    const unwrappedSecret = "SYNTH-UNWRAPPED";
+    const notifies = [];
+    let approved = false;
+    let selectStep = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          selectStep += 1;
+          if (selectStep === 1)
+            return labelOf(options.find((o) => labelOf(o).includes("Create event source")));
+          if (selectStep === 2) return labelOf(options.find((o) => labelOf(o) === "pagerduty"));
+          return undefined;
+        },
+        input: async (title) => (String(title).includes("name") ? "PD Unwrapped" : ""),
+        editor: async () => JSON.stringify({ routing_key: unwrappedSecret }),
+        approve: async () => {
+          approved = true;
+          return "once";
+        },
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    await browseTriggers(ctx, makeFlowDeps(transport).deps, new AbortController().signal);
+    assert.equal(approved, false, "unwrapped config must cancel before approval");
+    const notice = notifies.find((n) => /pagerduty_config/.test(n.msg));
+    assert.ok(notice, `expected pagerduty_config notice, got ${JSON.stringify(notifies)}`);
+    assert.equal(
+      notice.msg.includes(unwrappedSecret),
+      false,
+      "cancellation notice must not leak secret value",
+    );
+  }
+
+  // 7. Malformed edit config JSON returns fixed warning without echoing secret fragment.
+  {
+    const malformedSecret = "SYNTH-BAD-JSON-SECRET";
+    const notifies = [];
+    let selectStep = 0;
+    const ctx = makeTuiCtx({
+      ui: {
+        select: async (_title, options) => {
+          selectStep += 1;
+          if (selectStep === 1)
+            return labelOf(options.find((o) => labelOf(o).includes("Slack Trigger")));
+          if (selectStep === 2) return labelOf(options.find((o) => labelOf(o).includes("Edit")));
+          if (selectStep === 3) return labelOf(options.find((o) => labelOf(o).includes("Keep")));
+          return undefined;
+        },
+        input: async () => "",
+        editor: async () => `{"slack_config":{"signing_secret":"${malformedSecret}`,
+        notify: (msg, level) => notifies.push({ msg: String(msg), level }),
+      },
+    });
+    await browseTriggers(ctx, makeFlowDeps(transport).deps, new AbortController().signal);
+    const warn = notifies.find((n) => n.level === "warning");
+    assert.equal(warn?.msg, "Invalid configPatch JSON: expected a valid JSON object.");
+    assert.equal(
+      String(warn?.msg ?? "").includes(malformedSecret),
+      false,
+      "warning must not echo malformed JSON secret fragment",
+    );
+  }
+});

@@ -9,9 +9,12 @@
 
 import {
   CosmosApiError,
+  MAX_REDACT_DEPTH,
   canonicalizeKey,
   isPlainObject,
+  isRedactedOutputKey,
   isSecretLikeKey,
+  redactCosmosSecretObject,
   requireNonNegativeSafeInt,
   type CosmosTransport,
 } from "../client-core.ts";
@@ -78,6 +81,7 @@ import {
   type CosmosMutationSpec,
   type MutationPrepareOutcome,
   type PreparedCosmosMutation,
+  type TuiOnlyMutationSpec,
 } from "./types.ts";
 
 /** Raw parameter envelope validated inside `manageSkillsMutationSpec.prepare`. */
@@ -109,6 +113,23 @@ export type ManageTriggersResult =
   | { readonly action: "patch_event_source"; readonly eventSource: CosmosEventSource }
   | { readonly action: "create_workflow"; readonly workflow: CosmosWorkflow }
   | { readonly action: "update_workflow"; readonly workflow: CosmosWorkflow };
+
+/** Input validated inside {@link createEventSourceTuiMutationSpec} for interactive TUI event source creation. */
+export interface CreateEventSourceTuiInput {
+  readonly name: string;
+  readonly eventSourceType: CosmosEventSourceType;
+  readonly desiredSlug?: string;
+  readonly config: Record<string, unknown>;
+}
+
+/** Input validated inside {@link patchEventSourceTuiMutationSpec} for interactive TUI event source updates. */
+export interface PatchEventSourceTuiInput {
+  readonly eventSourceId: string;
+  readonly expectedResourceVersion: number;
+  readonly name?: string;
+  readonly active?: boolean;
+  readonly configPatch?: Record<string, unknown>;
+}
 
 /** Raw parameter envelope for `manageWebhookMutationSpec`; `canShowSecret` gates one-time secret display in interactive TUI flows. */
 export interface ManageWebhookInput {
@@ -262,13 +283,38 @@ function assertNoSecretLikeKeys(value: unknown, path: string): void {
   }
 }
 
-function assertCleanTriggerObject(raw: unknown, fieldName: string): Record<string, unknown> {
+const EVENT_SOURCE_TOP_KEY_RE = /^[a-zA-Z0-9_]+(?:_config|Config)$/;
+
+function validateTuiEventSourceConfig(raw: unknown, fieldName: string): Record<string, unknown> {
   if (!isPlainObject(raw)) {
     throw new Error(`Invalid ${fieldName}: expected a plain object.`);
   }
   assertNoRedactionOrSecretPlaceholders(raw, fieldName);
-  assertNoSecretLikeKeys(raw, fieldName);
   return raw;
+}
+
+function getInvalidTuiConfigWrapperMessage(
+  config: Record<string, unknown>,
+  eventSourceType: CosmosEventSourceType,
+): string | undefined {
+  const keys = Object.keys(config);
+  if (keys.length === 0) return undefined;
+  const expectedWrapper =
+    eventSourceType !== "unknown"
+      ? EVENT_SOURCE_CONFIG_ALLOWLIST[eventSourceType].topKey
+      : "<type>_config";
+  for (const key of keys) {
+    if (!EVENT_SOURCE_TOP_KEY_RE.test(key)) {
+      return `Invalid event source config: top-level keys must use the ${expectedWrapper} wrapper (ending in _config or Config).`;
+    }
+  }
+  return undefined;
+}
+
+function assertCleanTriggerObject(raw: unknown, fieldName: string): Record<string, unknown> {
+  const record = validateTuiEventSourceConfig(raw, fieldName);
+  assertNoSecretLikeKeys(record, fieldName);
+  return record;
 }
 
 function validateEventSourceConfig(
@@ -724,6 +770,50 @@ function prepareCreateEventSource(
   });
 }
 
+function buildEventSourcePatchFields(
+  current: CosmosEventSource,
+  expectedResourceVersion: number,
+  name: string | undefined,
+  active: boolean | undefined,
+  configPatch: Record<string, unknown> | undefined,
+  redact: boolean,
+): ApprovalPromptField[] {
+  return [
+    { label: "Action", value: "patch_event_source", exact: true },
+    { label: "Event Source ID", value: current.eventSourceId, exact: true },
+    { label: "Event Source Type", value: current.eventSourceType, exact: true },
+    { label: "Current Name", value: current.name, exact: true },
+    {
+      label: "Current Active",
+      value: current.active === undefined ? "unknown" : String(current.active),
+    },
+    { label: "Expected Resource Version", value: String(expectedResourceVersion) },
+    ...(name !== undefined ? [{ label: "New Name", value: name, exact: true }] : []),
+    ...(active !== undefined
+      ? [{ label: "Active Change", value: formatBooleanTransition(current.active, active) }]
+      : []),
+    ...(configPatch !== undefined
+      ? [
+          {
+            label: redact ? "Current Config (redacted)" : "Current Config",
+            value: "",
+            kind: "json" as const,
+            json: redact
+              ? redactCosmosSecretObject(current.config, MAX_REDACT_DEPTH, isRedactedOutputKey)
+              : current.config,
+          },
+          {
+            label: redact ? "Config Patch (redacted)" : "Config Patch",
+            value: "",
+            kind: "json" as const,
+            json: redact
+              ? redactCosmosSecretObject(configPatch, MAX_REDACT_DEPTH, isRedactedOutputKey)
+              : configPatch,
+          },
+        ]
+      : []),
+  ];
+}
 async function preparePatchEventSource(
   params: Record<string, unknown>,
   transport: CosmosTransport,
@@ -764,27 +854,14 @@ async function preparePatchEventSource(
   const configPatch = hasConfigPatch
     ? validateEventSourceConfig(params.configPatch, current.eventSourceType, "configPatch", "patch")
     : undefined;
-  const fields: ApprovalPromptField[] = [
-    { label: "Action", value: "patch_event_source", exact: true },
-    { label: "Event Source ID", value: current.eventSourceId, exact: true },
-    { label: "Event Source Type", value: current.eventSourceType, exact: true },
-    { label: "Current Name", value: current.name, exact: true },
-    {
-      label: "Current Active",
-      value: current.active === undefined ? "unknown" : String(current.active),
-    },
-    { label: "Expected Resource Version", value: String(expectedResourceVersion) },
-    ...(name !== undefined ? [{ label: "New Name", value: name, exact: true }] : []),
-    ...(active !== undefined
-      ? [{ label: "Active Change", value: formatBooleanTransition(current.active, active) }]
-      : []),
-    ...(configPatch !== undefined
-      ? [
-          { label: "Current Config", value: "", kind: "json" as const, json: current.config },
-          { label: "Config Patch", value: "", kind: "json" as const, json: configPatch },
-        ]
-      : []),
-  ];
+  const fields = buildEventSourcePatchFields(
+    current,
+    expectedResourceVersion,
+    name,
+    active,
+    configPatch,
+    false,
+  );
   return preparedMutation({
     prompt: { actionLabel: "Patch Cosmos Event Source", fields },
     ambiguousNote: "the change may already have taken effect",
@@ -1049,6 +1126,148 @@ export const manageTriggersMutationSpec: CosmosMutationSpec<
     throw new Error(
       'Invalid action: expected "create_event_source", "patch_event_source", "create_workflow", or "update_workflow".',
     );
+  },
+};
+
+/**
+ * TUI-only mutation spec for creating any Cosmos event source (including PagerDuty,
+ * blank `{}` configs, and secret-bearing fields). Never registered as an LLM tool.
+ * Redacts secret values before rendering the approval prompt.
+ */
+export const createEventSourceTuiMutationSpec: TuiOnlyMutationSpec<
+  CreateEventSourceTuiInput,
+  CosmosEventSource
+> = {
+  channel: "tui-secret",
+  actionLabel: "Create Cosmos Event Source",
+  prepare: ({ input, transport }) => {
+    try {
+      const name = validateSingleLineInput(input.name, "name", {
+        required: true,
+        maxLength: MAX_AGENT_NAME_CHARS,
+        displayName: true,
+      });
+      const eventSourceType = validateEventSourceType(input.eventSourceType);
+      const desiredSlug = validateOptionalId(input.desiredSlug, "desiredSlug");
+      const config = validateTuiEventSourceConfig(input.config, "config");
+      const invalidWrapper = getInvalidTuiConfigWrapperMessage(config, eventSourceType);
+      if (invalidWrapper !== undefined) {
+        return Promise.resolve(cancelledMutation(invalidWrapper));
+      }
+      const fields: ApprovalPromptField[] = [
+        { label: "Action", value: "create_event_source", exact: true },
+        { label: "Name", value: name, exact: true },
+        { label: "Event Source Type", value: eventSourceType, exact: true },
+        ...(desiredSlug !== undefined
+          ? [{ label: "Desired Slug", value: desiredSlug, exact: true }]
+          : []),
+        {
+          label: "Config (redacted)",
+          value: "",
+          kind: "json",
+          json: redactCosmosSecretObject(config, MAX_REDACT_DEPTH, isRedactedOutputKey),
+        },
+      ];
+      return Promise.resolve(
+        preparedMutation({
+          prompt: { actionLabel: "Create Cosmos Event Source", fields },
+          ambiguousNote: "the event source may already have been created",
+          dispatch: async (_freshSettings, opSignal) =>
+            createEventSource(transport, {
+              name,
+              eventSourceType,
+              desiredSlug,
+              config,
+              signal: opSignal,
+            }),
+        }),
+      );
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  },
+};
+
+/**
+ * TUI-only mutation spec for patching a Cosmos event source (including secret-bearing
+ * config fields). Never registered as an LLM tool.
+ * Fetches the live source to enforce optimistic locking and fail-closed `active` checks,
+ * and redacts current and patched config values in the approval prompt.
+ */
+export const patchEventSourceTuiMutationSpec: TuiOnlyMutationSpec<
+  PatchEventSourceTuiInput,
+  CosmosEventSource
+> = {
+  channel: "tui-secret",
+  actionLabel: "Patch Cosmos Event Source",
+  prepare: async ({ input, transport, signal }) => {
+    const eventSourceId = validateRequiredId(input.eventSourceId, "eventSourceId");
+    const expectedResourceVersion = requireNonNegativeSafeInt(
+      input.expectedResourceVersion,
+      "expectedResourceVersion",
+      "patch_event_source",
+    );
+    const name = validateSingleLineInput(input.name, "name", {
+      maxLength: MAX_AGENT_NAME_CHARS,
+      displayName: true,
+    });
+    if (input.active !== undefined && typeof input.active !== "boolean") {
+      throw new Error("Invalid active: expected a boolean.");
+    }
+    const active = input.active;
+    const configPatch =
+      input.configPatch !== undefined
+        ? validateTuiEventSourceConfig(input.configPatch, "configPatch")
+        : undefined;
+    if (name === undefined && active === undefined && configPatch === undefined) {
+      throw new Error(
+        "Invalid patch_event_source: specify at least one of name, active, or configPatch.",
+      );
+    }
+    const current = await getEventSource(transport, eventSourceId, signal);
+    if (
+      current.resourceVersion === undefined ||
+      current.resourceVersion !== expectedResourceVersion
+    ) {
+      return cancelledMutation(
+        `Event source ${eventSourceId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion ?? "missing"}).`,
+      );
+    }
+    if (active === undefined && current.active === undefined) {
+      return cancelledMutation(
+        `Event source ${eventSourceId} has unknown active state; specify active: true or active: false explicitly.`,
+      );
+    }
+    if (configPatch !== undefined) {
+      const invalidWrapper = getInvalidTuiConfigWrapperMessage(
+        configPatch,
+        current.eventSourceType,
+      );
+      if (invalidWrapper !== undefined) {
+        return cancelledMutation(invalidWrapper);
+      }
+    }
+    const fields = buildEventSourcePatchFields(
+      current,
+      expectedResourceVersion,
+      name,
+      active,
+      configPatch,
+      true,
+    );
+    return preparedMutation({
+      prompt: { actionLabel: "Patch Cosmos Event Source", fields },
+      ambiguousNote: "the change may already have taken effect",
+      dispatch: async (_freshSettings, opSignal) =>
+        patchEventSource(transport, {
+          eventSourceId,
+          expectedResourceVersion,
+          name,
+          active,
+          configPatch,
+          signal: opSignal,
+        }),
+    });
   },
 };
 

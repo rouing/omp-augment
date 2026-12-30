@@ -20,6 +20,7 @@ import type {
 import {
   CosmosApiError,
   ENV_VAR_NAME_RE,
+  isExplicitRejectionError,
   isPlainObject,
   MAX_ENV_VAR_NAME_CHARS,
   REDACTED_VALUE,
@@ -1181,7 +1182,9 @@ function formatUiMutationError(
     const status =
       err instanceof CosmosApiError && err.notDispatched === true
         ? "was not dispatched (not applied)"
-        : "was not confirmed and may have taken effect";
+        : isExplicitRejectionError(err)
+          ? "was rejected by Cosmos (not applied)"
+          : "was not confirmed and may have taken effect";
     return {
       message: `${actionLabel} ${status} (error details suppressed to protect secret values).`,
       level: "error",
