@@ -62,13 +62,20 @@ function rejectRedacted(value: string, field: string, endpoint: string): string 
 function requireOrgId(raw: unknown, field: string, endpoint: string): string {
   const value = requireSingleLineText(raw, field, endpoint, MAX_ORG_ID_CHARS);
   if (value !== raw) {
-    throw makeValidationError(`Invalid ${field}: must not have leading or trailing whitespace.`, endpoint);
+    throw makeValidationError(
+      `Invalid ${field}: must not have leading or trailing whitespace.`,
+      endpoint,
+    );
   }
   return rejectRedacted(value, field, endpoint);
 }
 
 function requireOrgName(raw: unknown, field: string, endpoint: string): string {
-  return rejectRedacted(validateDisplayName(raw, field, endpoint, MAX_ORG_NAME_CHARS), field, endpoint);
+  return rejectRedacted(
+    validateDisplayName(raw, field, endpoint, MAX_ORG_NAME_CHARS),
+    field,
+    endpoint,
+  );
 }
 
 function validateDescription(raw: unknown, endpoint: string): string | undefined {
@@ -127,21 +134,33 @@ function validateGroupMemberMutation(
     );
   }
   const members = validateGroupMemberList(params.members, "members", endpoint);
-  const serviceAccounts = validateGroupMemberList(params.serviceAccounts, "serviceAccounts", endpoint);
+  const serviceAccounts = validateGroupMemberList(
+    params.serviceAccounts,
+    "serviceAccounts",
+    endpoint,
+  );
   return { groupId, members, serviceAccounts };
 }
 
 function requireRecordField(data: JsonRecord, field: string, endpoint: string): JsonRecord {
   const value = data[field];
   if (!isRecord(value)) {
-    throw makeInvalidResponseError(`Cosmos response was missing a valid ${field} object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response was missing a valid ${field} object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return value;
 }
 
 function parseProjectAgent(raw: unknown, endpoint: string): CosmosProjectAgent {
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError(`Cosmos project response contained an invalid agent entry (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos project response contained an invalid agent entry (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return {
     agentId: asRawString(raw.agent_id) ?? "",
@@ -151,11 +170,19 @@ function parseProjectAgent(raw: unknown, endpoint: string): CosmosProjectAgent {
 
 function parseProject(raw: unknown, endpoint: string): CosmosProject {
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError(`Cosmos project response was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos project response was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const projectId = requireResponseId(raw.project_id, undefined, "project", endpoint);
   if (raw.agents !== undefined && !Array.isArray(raw.agents)) {
-    throw makeInvalidResponseError(`Cosmos project response contained a non-array agents field (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos project response contained a non-array agents field (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const agents = Array.isArray(raw.agents)
     ? raw.agents.map((item) => parseProjectAgent(item, endpoint))
@@ -173,7 +200,11 @@ function parseProject(raw: unknown, endpoint: string): CosmosProject {
 
 function parseGroup(raw: unknown, endpoint: string): CosmosGroup {
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError(`Cosmos group response was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos group response was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const groupId = requireResponseId(raw.group_id, undefined, "group", endpoint);
   return {
@@ -194,7 +225,11 @@ function normalizeGroupMemberPrincipalKind(raw: unknown): CosmosGroupMemberPrinc
 
 function parseGroupMember(raw: unknown, endpoint: string): CosmosGroupMember {
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError(`Cosmos group member entry was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos group member entry was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return {
     userId: asRawString(raw.user_id) ?? "",
@@ -304,19 +339,23 @@ async function mutateGroupMembers(
 ): Promise<JsonRecord> {
   const { groupId, members, serviceAccounts } = validateGroupMemberMutation(params, endpoint);
   const payload = encodeGroupMemberMutationPayload(groupId, members, serviceAccounts);
-  return transport.postJson(endpoint, { ...payload }, {
-    maxRetries: 0,
-    signal: params.signal,
-    ...(payload.selectors
-      ? {
-          errorRewrite: {
-            status: 400,
-            pattern: MEMBERS_REQUIRED_RE,
-            message: COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
-          },
-        }
-      : {}),
-  });
+  return transport.postJson(
+    endpoint,
+    { ...payload },
+    {
+      maxRetries: 0,
+      signal: params.signal,
+      ...(payload.selectors
+        ? {
+            errorRewrite: {
+              status: 400,
+              pattern: MEMBERS_REQUIRED_RE,
+              message: COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG,
+            },
+          }
+        : {}),
+    },
+  );
 }
 
 /** Lists org spaces; returns `{ spaces: [], unavailable: true }` when the endpoint is unsupported. */
@@ -530,7 +569,8 @@ export async function updateGroup(
 ): Promise<CosmosGroup> {
   const endpoint = "/cloud-groups/update";
   const groupId = requireOrgId(params.groupId, "groupId", endpoint);
-  const name = params.name !== undefined ? requireOrgName(params.name, "name", endpoint) : undefined;
+  const name =
+    params.name !== undefined ? requireOrgName(params.name, "name", endpoint) : undefined;
   const description = validateDescription(params.description, endpoint);
   if (name === undefined && description === undefined) {
     throw makeValidationError("At least one of name or description must be provided.", endpoint);

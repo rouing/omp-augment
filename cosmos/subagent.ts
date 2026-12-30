@@ -100,8 +100,7 @@ export type CosmosExtensionAgentSpec = ExtensionAgentSpec;
 export type CosmosExtensionAgentStarted = ExtensionAgentStarted;
 
 export interface CosmosStartAgentContextLike
-  extends CosmosExtensionContextLike,
-    Partial<Pick<ExtensionContext, "startAgent">> {}
+  extends CosmosExtensionContextLike, Partial<Pick<ExtensionContext, "startAgent">> {}
 
 export interface ConvertCosmosMessagesOptions {
   seenIds: Set<string>;
@@ -367,13 +366,18 @@ function parseToolCallArguments(inputJson: string, maxChars: number): Record<str
   return result;
 }
 
-function sanitizeAndClipBlock(block: CosmosContentBlock, maxChars: number): CosmosContentBlock | null {
+function sanitizeAndClipBlock(
+  block: CosmosContentBlock,
+  maxChars: number,
+): CosmosContentBlock | null {
   const sanitized = sanitizeBlock(block, true, true);
   if (!sanitized) return null;
   return clipBlock(sanitized, maxChars)?.block ?? null;
 }
 
-function formatExternalEvent(block: Extract<CosmosContentBlock, { kind: "external_event" }>): string {
+function formatExternalEvent(
+  block: Extract<CosmosContentBlock, { kind: "external_event" }>,
+): string {
   return `[external_event] ${block.source}/${block.eventType}: ${block.summary}`;
 }
 
@@ -418,9 +422,8 @@ function convertUserMessage(
     }
   }
   const out: CosmosExtensionAgentMessage[] = [...toolResults];
-  const content = msg.blocks.length > 0
-    ? parts.join("\n\n")
-    : sanitizeAndClipText(msg.text, maxCharsPerBlock);
+  const content =
+    msg.blocks.length > 0 ? parts.join("\n\n") : sanitizeAndClipText(msg.text, maxCharsPerBlock);
   if (content.length > 0) {
     out.push({ role: "user", content, timestamp });
   }
@@ -512,9 +515,10 @@ export function convertCosmosMessagesToExtensionMessages(
   opts: ConvertCosmosMessagesOptions,
 ): CosmosExtensionAgentMessage[] {
   const rawMax = opts.transcriptMaxCharsPerBlock;
-  const maxCharsPerBlock = rawMax !== undefined && Number.isFinite(rawMax)
-    ? Math.max(1, Math.floor(rawMax))
-    : DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK;
+  const maxCharsPerBlock =
+    rawMax !== undefined && Number.isFinite(rawMax)
+      ? Math.max(1, Math.floor(rawMax))
+      : DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK;
   const lastMessage = messages[messages.length - 1];
   const holdBackIndex =
     opts.status === "PROCESSING" &&
@@ -535,9 +539,14 @@ export function convertCosmosMessagesToExtensionMessages(
 
     const role = msg.role.toLowerCase();
     const timestamp = parseTimestamp(msg.createdAt);
-    if (role === "user") out.push(...convertUserMessage(msg, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
-    else if (role === "assistant") out.push(...convertAssistantMessage(msg, model, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
-    else if (role === "tool") out.push(...convertToolMessage(msg, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
+    if (role === "user")
+      out.push(...convertUserMessage(msg, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
+    else if (role === "assistant")
+      out.push(
+        ...convertAssistantMessage(msg, model, maxCharsPerBlock, opts.toolNameByCallId, timestamp),
+      );
+    else if (role === "tool")
+      out.push(...convertToolMessage(msg, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
   }
 
   return out;
@@ -706,7 +715,10 @@ interface SubagentState {
   messagesTruncated: boolean;
 }
 
-function decrementExpectedEcho(expectedEchoCounts: Map<string, number>, normalizedText: string): void {
+function decrementExpectedEcho(
+  expectedEchoCounts: Map<string, number>,
+  normalizedText: string,
+): void {
   const pending = expectedEchoCounts.get(normalizedText);
   if (pending === undefined) return;
   if (pending <= 1) expectedEchoCounts.delete(normalizedText);
@@ -799,7 +811,9 @@ function formatUnknownStateCutoffError(
   }
   const suffix = details.length > 0 ? `: ${details.join(" — ")}` : ".";
   const omission = messagesTruncated ? `\n\n${SUBAGENT_OMISSION_NOTICE}` : "";
-  return new Error(`Cosmos subagent stopped after repeated UNKNOWN status responses${suffix}${omission}`);
+  return new Error(
+    `Cosmos subagent stopped after repeated UNKNOWN status responses${suffix}${omission}`,
+  );
 }
 
 function buildPeerMessageApprovalPrompt(
@@ -826,7 +840,10 @@ function buildPeerMessageApprovalPrompt(
   }
   fields.push({ label: "Target Session ID", value: agent.agentId, kind: "exact" });
   if (agent.agentName) {
-    fields.push({ label: "Session Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+    fields.push({
+      label: "Session Name",
+      value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+    });
   }
   if (expert) {
     fields.push(
@@ -879,7 +896,8 @@ async function formatSubagentSummary(
       .map((id) => `- cosmos:session/${id}`);
     if (links.length === 0) return summaryBase;
     const omittedCount = Math.max(0, workersRes.workers.length - links.length);
-    const tail = workersRes.truncated || omittedCount > 0 ? "\n- (additional worker sessions omitted)" : "";
+    const tail =
+      workersRes.truncated || omittedCount > 0 ? "\n- (additional worker sessions omitted)" : "";
     return `${summaryBase}\n\nChild worker sessions:\n${links.join("\n")}${tail}`;
   } catch {
     return summaryBase;
@@ -919,7 +937,9 @@ async function authorizePeerMessage(
   }
   const postCtx = state.opts.getOwnerContext();
   if (!isInteractiveTuiMainSession(postCtx) || isSessionStale(state)) {
-    throw new Error("Blocked Cosmos subagent message: interactive TUI main session is no longer active.");
+    throw new Error(
+      "Blocked Cosmos subagent message: interactive TUI main session is no longer active.",
+    );
   }
 }
 
@@ -938,17 +958,26 @@ async function sendAuthorizedMessage(
     phase === "onMessage" && (!state.turnActive || messageTurnId !== state.activeTurnId);
 
   if (isSessionStale(state)) {
-    throw new Error(phase === "onMessage" ? "turn ended; retry" : "Cosmos subagent session changed; message rejected.");
+    throw new Error(
+      phase === "onMessage"
+        ? "turn ended; retry"
+        : "Cosmos subagent session changed; message rejected.",
+    );
   }
   const liveCtx = state.opts.getOwnerContext();
   if (!liveCtx || !isInteractiveTuiMainSession(liveCtx)) {
-    throw new Error("Blocked Cosmos subagent message: requires an active interactive TUI main session.");
+    throw new Error(
+      "Blocked Cosmos subagent message: requires an active interactive TUI main session.",
+    );
   }
   if (isStaleMidTurn()) {
     throw new Error("turn ended; retry");
   }
 
-  const sendSignal = combineSignals(state.opts.getLifecycleSignal?.(), turnSignal ?? state.activeTurnSignal);
+  const sendSignal = combineSignals(
+    state.opts.getLifecycleSignal?.(),
+    turnSignal ?? state.activeTurnSignal,
+  );
   if (!incoming.operator) {
     await authorizePeerMessage(state, incoming, liveCtx, sendSignal, isStaleMidTurn);
   }
@@ -965,9 +994,8 @@ async function sendAuthorizedMessage(
   const pendingEchoCount = state.expectedEchoCounts.get(trimmedText) ?? 0;
   const priorSameTextCount = knownSameText + pendingEchoCount;
   state.expectedEchoCounts.set(trimmedText, pendingEchoCount + 1);
-  const preSendSnapshot: PendingMidTurnSend | null = phase === "onMessage"
-    ? { text: incoming.text, priorSameTextCount }
-    : null;
+  const preSendSnapshot: PendingMidTurnSend | null =
+    phase === "onMessage" ? { text: incoming.text, priorSameTextCount } : null;
   if (preSendSnapshot) state.pendingMidTurnSend = preSendSnapshot;
 
   let sendTask: Promise<void> | undefined;
@@ -990,7 +1018,10 @@ async function sendAuthorizedMessage(
   }
 }
 
-function checkTurnInterrupted(state: SubagentState, turn: CosmosExtensionAgentRunContext): string | undefined {
+function checkTurnInterrupted(
+  state: SubagentState,
+  turn: CosmosExtensionAgentRunContext,
+): string | undefined {
   if (turn.isShutdown()) {
     markPermanentlyClosed(state, turn.id);
     return "";
@@ -1098,7 +1129,13 @@ async function executeSubagentTurn(
         await drainMidTurn(state);
         continue;
       }
-      const repoll = await runSubagentPoll(state, turn, turnAbort, new Set(state.allKnownMessageIds), MID_TURN_IDLE_POLLS);
+      const repoll = await runSubagentPoll(
+        state,
+        turn,
+        turnAbort,
+        new Set(state.allKnownMessageIds),
+        MID_TURN_IDLE_POLLS,
+      );
       if (repoll.earlyExit !== undefined) {
         shouldClose = repoll.shouldClose === true;
         return repoll.earlyExit;
@@ -1316,7 +1353,9 @@ export async function startCosmosSubagent(
   } catch (err) {
     return {
       supported: false,
-      reason: sanitizeErrorSnippet(err instanceof Error ? err.message : String(err)) || "Failed to start subagent.",
+      reason:
+        sanitizeErrorSnippet(err instanceof Error ? err.message : String(err)) ||
+        "Failed to start subagent.",
     };
   }
 

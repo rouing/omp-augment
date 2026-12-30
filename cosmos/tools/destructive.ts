@@ -43,7 +43,10 @@ function buildDeleteResourceSchema<TSchema, TObject extends TSchema>(
       fileId: Type.Optional(idField("Opaque VFS file ID for vfs_comment deletion.")),
       vfsPath: Type.Optional(idField("POSIX relative VFS path for vfs_comment deletion.")),
       baseSeq: Type.Optional(
-        Type.Number({ minimum: 1, description: "Optional explicit baseSeq (> 0) for vfs_file deletion." }),
+        Type.Number({
+          minimum: 1,
+          description: "Optional explicit baseSeq (> 0) for vfs_file deletion.",
+        }),
       ),
       hardDelete: Type.Optional(
         Type.Boolean({ description: "Permanent non-restorable deletion (resident only)." }),
@@ -58,7 +61,10 @@ function buildDeleteResourceSchema<TSchema, TObject extends TSchema>(
  * requiring interactive TUI one-shot approval). Experts and non-hard-delete
  * Residents soft-delete; all other resource types are permanent/irreversible.
  */
-export function registerCosmosDestructiveTools<TSchema = unknown, TObject extends TSchema = TSchema>(
+export function registerCosmosDestructiveTools<
+  TSchema = unknown,
+  TObject extends TSchema = TSchema,
+>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: Pick<CosmosOpsToolsDeps<TSchema, TObject>, "registerMutatingTool"> & CosmosSpaceFilterState,
 ): void {

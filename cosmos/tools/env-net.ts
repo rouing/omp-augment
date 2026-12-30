@@ -189,9 +189,15 @@ function summarizeRepos(repos: readonly CosmosBaseImageRepo[] | undefined, maxCh
   const mapped = repos.map((repo) => ({
     owner: cleanMetadata(repo.owner, MAX_METADATA_FIELD_CHARS) ?? "",
     name: cleanMetadata(repo.name, MAX_METADATA_FIELD_CHARS) ?? "",
-    ...(repo.branch !== undefined ? { branch: cleanMetadata(repo.branch, MAX_METADATA_FIELD_CHARS) ?? "" } : {}),
-    ...(repo.host !== undefined ? { host: cleanMetadata(repo.host, MAX_METADATA_FIELD_CHARS) ?? "" } : {}),
-    ...(repo.project !== undefined ? { project: cleanMetadata(repo.project, MAX_METADATA_FIELD_CHARS) ?? "" } : {}),
+    ...(repo.branch !== undefined
+      ? { branch: cleanMetadata(repo.branch, MAX_METADATA_FIELD_CHARS) ?? "" }
+      : {}),
+    ...(repo.host !== undefined
+      ? { host: cleanMetadata(repo.host, MAX_METADATA_FIELD_CHARS) ?? "" }
+      : {}),
+    ...(repo.project !== undefined
+      ? { project: cleanMetadata(repo.project, MAX_METADATA_FIELD_CHARS) ?? "" }
+      : {}),
   }));
   return capArrayByBudget(mapped, maxChars);
 }
@@ -200,7 +206,9 @@ function summarizeBaseImage(img: CosmosBaseImage, maxChars: number) {
   const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars));
   const displayName = clipName(img.displayName, textCap);
   const description =
-    img.description !== undefined ? clipTextToBudget(neutralizeText(img.description), textCap) : undefined;
+    img.description !== undefined
+      ? clipTextToBudget(neutralizeText(img.description), textCap)
+      : undefined;
   const envCapped = capStringArrayForOutput(img.envVarNames);
   const envBudgeted = capArrayByBudget(envCapped.items, Math.max(0, Math.floor(maxChars / 4)));
   const envOmittedCount = envCapped.omittedCount + envBudgeted.omittedCount;
@@ -224,10 +232,15 @@ function summarizeBaseImage(img: CosmosBaseImage, maxChars: number) {
     displayName: displayName.text,
     ...(displayName.truncated ? { displayNameTruncated: true } : {}),
     ...(description !== undefined
-      ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+      ? {
+          description: description.text,
+          ...(description.truncated ? { descriptionTruncated: true } : {}),
+        }
       : {}),
     ...(img.visibility !== undefined ? { visibility: cleanMetadata(img.visibility) } : {}),
-    ...(img.sandboxProviderId !== undefined ? { sandboxProviderId: cleanId(img.sandboxProviderId) } : {}),
+    ...(img.sandboxProviderId !== undefined
+      ? { sandboxProviderId: cleanId(img.sandboxProviderId) }
+      : {}),
     ...(provider ? { sandboxProvider: provider } : {}),
     ...(img.currentVersion !== undefined ? { currentVersion: img.currentVersion } : {}),
     ...(img.status !== undefined ? { status: cleanMetadata(img.status) } : {}),
@@ -236,13 +249,18 @@ function summarizeBaseImage(img: CosmosBaseImage, maxChars: number) {
     ...(img.baseImage !== undefined ? { baseImage: cleanMetadata(img.baseImage) } : {}),
     ...(img.refreshEnabled !== undefined ? { refreshEnabled: img.refreshEnabled } : {}),
     ...(img.repos !== undefined
-      ? { repos: repos.items, ...(repos.omittedCount > 0 ? { reposOmittedCount: repos.omittedCount } : {}) }
+      ? {
+          repos: repos.items,
+          ...(repos.omittedCount > 0 ? { reposOmittedCount: repos.omittedCount } : {}),
+        }
       : {}),
     envVarNames: envBudgeted.items,
     ...(envOmittedCount > 0 ? { envVarNamesOmittedCount: envOmittedCount } : {}),
     ...(img.createdAt !== undefined ? { createdAt: cleanMetadata(img.createdAt) } : {}),
     ...(img.updatedAt !== undefined ? { updatedAt: cleanMetadata(img.updatedAt) } : {}),
-    ...(img.createdByUserName !== undefined ? { createdByUserName: cleanMetadata(img.createdByUserName) } : {}),
+    ...(img.createdByUserName !== undefined
+      ? { createdByUserName: cleanMetadata(img.createdByUserName) }
+      : {}),
     ...(img.spaceId !== undefined ? { spaceId: cleanId(img.spaceId) } : {}),
     tags: tags.record,
     ...(tags.omittedCount > 0 || tags.valuesClipped ? { tagsTruncated: true } : {}),
@@ -253,7 +271,9 @@ function summarizeBaseImageConfig(cfg: CosmosBaseImageConfig, maxChars: number) 
   const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars));
   const displayName = clipName(cfg.displayName, textCap);
   const description =
-    cfg.description !== undefined ? clipTextToBudget(neutralizeText(cfg.description), textCap) : undefined;
+    cfg.description !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.description), textCap)
+      : undefined;
   const envCapped = capStringArrayForOutput(cfg.envVarNames);
   const envBudgeted = capArrayByBudget(envCapped.items, Math.max(0, Math.floor(maxChars / 4)));
   const envOmittedCount = envCapped.omittedCount + envBudgeted.omittedCount;
@@ -264,11 +284,16 @@ function summarizeBaseImageConfig(cfg: CosmosBaseImageConfig, maxChars: number) 
     textCap,
   );
   return {
-    ...(cfg.sandboxProviderId !== undefined ? { sandboxProviderId: cleanId(cfg.sandboxProviderId) } : {}),
+    ...(cfg.sandboxProviderId !== undefined
+      ? { sandboxProviderId: cleanId(cfg.sandboxProviderId) }
+      : {}),
     displayName: displayName.text,
     ...(displayName.truncated ? { displayNameTruncated: true } : {}),
     ...(description !== undefined
-      ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+      ? {
+          description: description.text,
+          ...(description.truncated ? { descriptionTruncated: true } : {}),
+        }
       : {}),
     ...(cfg.visibility !== undefined ? { visibility: cleanMetadata(cfg.visibility) } : {}),
     ...(cfg.baseImage !== undefined ? { baseImage: cleanMetadata(cfg.baseImage) } : {}),
@@ -293,10 +318,17 @@ function summarizeBaseImageVersion(ver: CosmosBaseImageVersion, maxChars: number
   };
 }
 
-function summarizeBaseImageBuild(build: CosmosBaseImageBuild, includeScripts: boolean, maxChars: number) {
+function summarizeBaseImageBuild(
+  build: CosmosBaseImageBuild,
+  includeScripts: boolean,
+  maxChars: number,
+) {
   const errorMessage =
     build.errorMessage !== undefined
-      ? clipTextToBudget(neutralizeText(build.errorMessage), Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars)))
+      ? clipTextToBudget(
+          neutralizeText(build.errorMessage),
+          Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars)),
+        )
       : undefined;
   const scriptCap =
     includeScripts && build.updateScript !== undefined
@@ -306,23 +338,34 @@ function summarizeBaseImageBuild(build: CosmosBaseImageBuild, includeScripts: bo
     imageId: cleanId(build.imageId),
     version: cleanMetadata(build.version) ?? "",
     ...(build.gcpImageUrl !== undefined ? { gcpImageUrl: cleanMetadata(build.gcpImageUrl) } : {}),
-    ...(build.upstreamDigest !== undefined ? { upstreamDigest: cleanMetadata(build.upstreamDigest) } : {}),
+    ...(build.upstreamDigest !== undefined
+      ? { upstreamDigest: cleanMetadata(build.upstreamDigest) }
+      : {}),
     ...(build.createdAt !== undefined ? { createdAt: cleanMetadata(build.createdAt) } : {}),
     ...(build.status !== undefined ? { status: cleanMetadata(build.status) } : {}),
     ...(errorMessage !== undefined
-      ? { errorMessage: errorMessage.text, ...(errorMessage.truncated ? { errorMessageTruncated: true } : {}) }
+      ? {
+          errorMessage: errorMessage.text,
+          ...(errorMessage.truncated ? { errorMessageTruncated: true } : {}),
+        }
       : {}),
     ...(build.modalImageId !== undefined ? { modalImageId: cleanId(build.modalImageId) } : {}),
     hasUpdateScript: build.hasUpdateScript,
     ...(scriptCap !== undefined
-      ? { updateScript: scriptCap.text, ...(scriptCap.truncated ? { updateScriptTruncated: true } : {}) }
+      ? {
+          updateScript: scriptCap.text,
+          ...(scriptCap.truncated ? { updateScriptTruncated: true } : {}),
+        }
       : {}),
   };
 }
 
 function summarizeOperation(op: CosmosEnvironmentOperation, maxChars: number) {
   const errMsg = op.error
-    ? clipTextToBudget(neutralizeText(op.error.message), Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars)))
+    ? clipTextToBudget(
+        neutralizeText(op.error.message),
+        Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars)),
+      )
     : undefined;
   return {
     operationId: cleanId(op.operationId),
@@ -358,13 +401,18 @@ function summarizeDaemonPool(pool: CosmosDaemonPool, maxChars: number) {
   const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars));
   const displayName = clipName(pool.displayName, textCap);
   const description =
-    pool.description !== undefined ? clipTextToBudget(neutralizeText(pool.description), textCap) : undefined;
+    pool.description !== undefined
+      ? clipTextToBudget(neutralizeText(pool.description), textCap)
+      : undefined;
   return {
     id: cleanId(pool.id),
     displayName: displayName.text,
     ...(displayName.truncated ? { displayNameTruncated: true } : {}),
     ...(description !== undefined
-      ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+      ? {
+          description: description.text,
+          ...(description.truncated ? { descriptionTruncated: true } : {}),
+        }
       : {}),
     ...(pool.visibility !== undefined ? { visibility: cleanMetadata(pool.visibility) } : {}),
     ...(pool.daemonConnectorUserId !== undefined
@@ -375,8 +423,12 @@ function summarizeDaemonPool(pool: CosmosDaemonPool, maxChars: number) {
       : {}),
     ...(pool.spaceId !== undefined ? { spaceId: cleanId(pool.spaceId) } : {}),
     workspaceIsolation: pool.workspaceIsolation,
-    ...(pool.createdByUserId !== undefined ? { createdByUserId: cleanId(pool.createdByUserId) } : {}),
-    ...(pool.createdByUserName !== undefined ? { createdByUserName: cleanMetadata(pool.createdByUserName) } : {}),
+    ...(pool.createdByUserId !== undefined
+      ? { createdByUserId: cleanId(pool.createdByUserId) }
+      : {}),
+    ...(pool.createdByUserName !== undefined
+      ? { createdByUserName: cleanMetadata(pool.createdByUserName) }
+      : {}),
     ...(pool.createdAt !== undefined ? { createdAt: cleanMetadata(pool.createdAt) } : {}),
     ...(pool.updatedAt !== undefined ? { updatedAt: cleanMetadata(pool.updatedAt) } : {}),
     ...(pool.resourceVersion !== undefined ? { resourceVersion: pool.resourceVersion } : {}),
@@ -428,16 +480,22 @@ function summarizePrivateNetwork(network: CosmosPrivateNetwork, maxChars: number
     ...(name.truncated ? { nameTruncated: true } : {}),
     ...(network.status !== undefined ? { status: cleanMetadata(network.status) } : {}),
     ...(network.version !== undefined ? { version: network.version } : {}),
-    ...(network.tunnelDomain !== undefined ? { tunnelDomain: cleanMetadata(network.tunnelDomain) } : {}),
+    ...(network.tunnelDomain !== undefined
+      ? { tunnelDomain: cleanMetadata(network.tunnelDomain) }
+      : {}),
     ...(network.autoApproveCa !== undefined ? { autoApproveCa: network.autoApproveCa } : {}),
     sourceCidrs: cidrs.items,
     ...(cidrs.omittedCount > 0 ? { sourceCidrsOmittedCount: cidrs.omittedCount } : {}),
     ...(network.health && healthReasons
       ? {
           health: {
-            ...(network.health.status !== undefined ? { status: cleanMetadata(network.health.status) } : {}),
+            ...(network.health.status !== undefined
+              ? { status: cleanMetadata(network.health.status) }
+              : {}),
             reasons: healthReasons.items,
-            ...(healthReasons.omittedCount > 0 ? { reasonsOmittedCount: healthReasons.omittedCount } : {}),
+            ...(healthReasons.omittedCount > 0
+              ? { reasonsOmittedCount: healthReasons.omittedCount }
+              : {}),
           },
         }
       : {}),
@@ -471,12 +529,18 @@ function summarizeFederationRule(rule: CosmosPrivateNetworkFederationRule) {
 
 function summarizeNetworkPolicy(policy: CosmosPrivateNetworkPolicy) {
   return {
-    ...(policy.connectorChart !== undefined ? { connectorChart: cleanMetadata(policy.connectorChart) } : {}),
+    ...(policy.connectorChart !== undefined
+      ? { connectorChart: cleanMetadata(policy.connectorChart) }
+      : {}),
     ...(policy.latestConnectorVersion !== undefined
       ? { latestConnectorVersion: cleanMetadata(policy.latestConnectorVersion) }
       : {}),
-    ...(policy.connectorImage !== undefined ? { connectorImage: cleanMetadata(policy.connectorImage) } : {}),
-    ...(policy.connectorBinary !== undefined ? { connectorBinary: cleanMetadata(policy.connectorBinary) } : {}),
+    ...(policy.connectorImage !== undefined
+      ? { connectorImage: cleanMetadata(policy.connectorImage) }
+      : {}),
+    ...(policy.connectorBinary !== undefined
+      ? { connectorBinary: cleanMetadata(policy.connectorBinary) }
+      : {}),
   };
 }
 
@@ -488,7 +552,9 @@ function summarizeNetworkReplicaRoute(route: CosmosPrivateNetworkReplicaRoute, m
     ...(route.lastErrorReason !== undefined
       ? { lastErrorReason: cleanMetadata(route.lastErrorReason, textCap) }
       : {}),
-    ...(route.lastErrorAt !== undefined ? { lastErrorAt: cleanMetadata(route.lastErrorAt, textCap) } : {}),
+    ...(route.lastErrorAt !== undefined
+      ? { lastErrorAt: cleanMetadata(route.lastErrorAt, textCap) }
+      : {}),
   };
 }
 
@@ -505,8 +571,12 @@ function summarizeNetworkReplica(replica: CosmosPrivateNetworkReplica, maxChars:
       ? { connectorVersion: cleanMetadata(replica.connectorVersion) }
       : {}),
     ...(replica.configHash !== undefined ? { configHash: cleanMetadata(replica.configHash) } : {}),
-    ...(replica.connectedAt !== undefined ? { connectedAt: cleanMetadata(replica.connectedAt) } : {}),
-    ...(replica.lastHeartbeatAt !== undefined ? { lastHeartbeatAt: cleanMetadata(replica.lastHeartbeatAt) } : {}),
+    ...(replica.connectedAt !== undefined
+      ? { connectedAt: cleanMetadata(replica.connectedAt) }
+      : {}),
+    ...(replica.lastHeartbeatAt !== undefined
+      ? { lastHeartbeatAt: cleanMetadata(replica.lastHeartbeatAt) }
+      : {}),
     ...(replica.statusReportedAt !== undefined
       ? { statusReportedAt: cleanMetadata(replica.statusReportedAt) }
       : {}),
@@ -519,7 +589,10 @@ function summarizeNetworkReplica(replica: CosmosPrivateNetworkReplica, maxChars:
 function summarizeNetworkActivity(item: CosmosPrivateNetworkActivityItem, maxChars: number) {
   const summary =
     item.summary !== undefined
-      ? clipTextToBudget(neutralizeText(item.summary), Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars)))
+      ? clipTextToBudget(
+          neutralizeText(item.summary),
+          Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars)),
+        )
       : undefined;
   const detailsCap = item.details
     ? capUnknownRecordForOutput(item.details, Math.max(0, Math.floor(maxChars / 2)))
@@ -591,9 +664,10 @@ function summarizeNetworkAck(ack: CosmosPrivateNetworkMutationAck, maxChars: num
   };
 }
 
-function summarizeOptionalModalImageId(
-  modalImageId: string | undefined,
-): { modalImageId?: string; modalImageIdOmitted?: true } {
+function summarizeOptionalModalImageId(modalImageId: string | undefined): {
+  modalImageId?: string;
+  modalImageIdOmitted?: true;
+} {
   if (modalImageId === undefined) return {};
   const cleaned = cleanId(modalImageId);
   if (cleaned.length === 0) return {};
@@ -617,7 +691,9 @@ async function handleGetEnvironment(
   if (daemonPoolId !== undefined) refs.push({ daemonPoolId });
   if (daemonVmId !== undefined) refs.push({ daemonVmId });
   if (refs.length !== 1 || !refs[0]) {
-    throw new Error("Invalid get: specify exactly one of baseImageId, daemonPoolId, or daemonVmId.");
+    throw new Error(
+      "Invalid get: specify exactly one of baseImageId, daemonPoolId, or daemonVmId.",
+    );
   }
   const res = await getEnvironment(transport, refs[0], signal);
   return budgetedFramedPayload((budget) => ({
@@ -740,7 +816,8 @@ async function handleGetOperation(
       state: op.state,
       phase: op.phase,
     },
-    (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeOperation(op, budget)),
+    (remaining) =>
+      renderWithinBudget(remaining, remaining, (budget) => summarizeOperation(op, budget)),
   );
 }
 
@@ -768,7 +845,8 @@ async function handleActiveOperation(
       state: op.state,
       phase: op.phase,
     },
-    (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeOperation(op, budget)),
+    (remaining) =>
+      renderWithinBudget(remaining, remaining, (budget) => summarizeOperation(op, budget)),
   );
 }
 
@@ -783,7 +861,8 @@ async function handleListTunnels({
     { untrustedContentLabel: UNTRUSTED_TUNNEL_LABEL, agentId },
     "tunnels",
     res.tunnels,
-    (tunnel, remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeTunnel(tunnel, budget)),
+    (tunnel, remaining) =>
+      renderWithinBudget(remaining, remaining, (budget) => summarizeTunnel(tunnel, budget)),
   );
 }
 
@@ -802,7 +881,10 @@ async function handleGetPrivateNetwork(
       res.federationRules.map(summarizeFederationRule),
       Math.floor(budget / 4),
     );
-    const grants = capArrayByBudget(res.defaultGrants.map(summarizePrincipal), Math.floor(budget / 6));
+    const grants = capArrayByBudget(
+      res.defaultGrants.map(summarizePrincipal),
+      Math.floor(budget / 6),
+    );
     return {
       untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
       network: summarizePrivateNetwork(res.network, Math.floor(budget / 3)),
@@ -825,7 +907,12 @@ async function handleNetworkActivity(
   const tunnelId = validateRequiredId(params.tunnelId, "tunnelId");
   const pageSize = parseOptionalLimit(params.pageSize, "pageSize", MAX_ACTIVITY_PAGE_SIZE);
   const pageToken = validateOptionalId(params.pageToken, "pageToken");
-  const res = await listPrivateNetworkActivity(transport, { tunnelId, pageSize, pageToken, signal });
+  const res = await listPrivateNetworkActivity(transport, {
+    tunnelId,
+    pageSize,
+    pageToken,
+    signal,
+  });
   return budgetedListPayload(
     {
       untrustedContentLabel: UNTRUSTED_NETWORK_LABEL,
@@ -855,7 +942,9 @@ async function handleInspectNetwork({
         "networks",
         res.networks,
         (net, remaining) =>
-          renderWithinBudget(remaining, remaining, (budget) => summarizePrivateNetwork(net, budget)),
+          renderWithinBudget(remaining, remaining, (budget) =>
+            summarizePrivateNetwork(net, budget),
+          ),
       );
     }
     case "get":
@@ -877,7 +966,9 @@ async function handleInspectNetwork({
         "replicas",
         res.replicas,
         (replica, remaining) =>
-          renderWithinBudget(remaining, remaining, (budget) => summarizeNetworkReplica(replica, budget)),
+          renderWithinBudget(remaining, remaining, (budget) =>
+            summarizeNetworkReplica(replica, budget),
+          ),
       );
     }
     case "activity":
@@ -902,7 +993,9 @@ async function handleInspectNetwork({
         "routes",
         res.routes,
         (route, remaining) =>
-          renderWithinBudget(remaining, remaining, (budget) => summarizeNetworkRoute(route, budget)),
+          renderWithinBudget(remaining, remaining, (budget) =>
+            summarizeNetworkRoute(route, budget),
+          ),
       );
     }
     case undefined:
@@ -924,19 +1017,26 @@ function presentManageEnvironmentResult(result: ManageEnvironmentResult): Cosmos
           "baseImage",
           { imageId: cleanId(result.image.imageId) },
           (remaining) =>
-            renderWithinBudget(remaining, remaining, (budget) => summarizeBaseImage(result.image, budget)),
+            renderWithinBudget(remaining, remaining, (budget) =>
+              summarizeBaseImage(result.image, budget),
+            ),
         ),
       );
     case "operation":
       return makeJsonResult(
-        budgetedFramedPayload((budget) => ({
-          untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
-          operation: summarizeOperation(result.operation, budget),
-          ...(result.idempotencyKey !== undefined ? { idempotencyKey: result.idempotencyKey } : {}),
-          ...(result.environment
-            ? { baseImage: summarizeBaseImage(result.environment, Math.floor(budget / 2)) }
-            : {}),
-        }), MAX_TRANSCRIPT_TOTAL_CHARS),
+        budgetedFramedPayload(
+          (budget) => ({
+            untrustedContentLabel: UNTRUSTED_ENVIRONMENT_LABEL,
+            operation: summarizeOperation(result.operation, budget),
+            ...(result.idempotencyKey !== undefined
+              ? { idempotencyKey: result.idempotencyKey }
+              : {}),
+            ...(result.environment
+              ? { baseImage: summarizeBaseImage(result.environment, Math.floor(budget / 2)) }
+              : {}),
+          }),
+          MAX_TRANSCRIPT_TOTAL_CHARS,
+        ),
       );
     case "rebuild_sync":
       return makeJsonResult({
@@ -969,7 +1069,9 @@ function presentManageEnvironmentResult(result: ManageEnvironmentResult): Cosmos
           "pool",
           { id: cleanId(result.pool.id) },
           (remaining) =>
-            renderWithinBudget(remaining, remaining, (budget) => summarizeDaemonPool(result.pool, budget)),
+            renderWithinBudget(remaining, remaining, (budget) =>
+              summarizeDaemonPool(result.pool, budget),
+            ),
         ),
       );
   }
@@ -1000,7 +1102,8 @@ function presentManageTunnelResult(result: ManageTunnelResult): CosmosToolResult
       },
       "tunnel",
       { tunnelId: cleanId(tunnel.tunnelId), agentId: cleanId(tunnel.agentId) },
-      (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeTunnel(tunnel, budget)),
+      (remaining) =>
+        renderWithinBudget(remaining, remaining, (budget) => summarizeTunnel(tunnel, budget)),
     ),
   );
 }
@@ -1016,7 +1119,9 @@ function presentManageNetworkResult(result: ManageNetworkResult): CosmosToolResu
         "network",
         { tunnelId: cleanId(result.network.tunnelId) },
         (remaining) =>
-          renderWithinBudget(remaining, remaining, (budget) => summarizePrivateNetwork(result.network, budget)),
+          renderWithinBudget(remaining, remaining, (budget) =>
+            summarizePrivateNetwork(result.network, budget),
+          ),
       ),
     );
   }
@@ -1029,7 +1134,9 @@ function presentManageNetworkResult(result: ManageNetworkResult): CosmosToolResu
       "ack",
       { recognized: result.ack.recognized, message: "" },
       (remaining) =>
-        renderWithinBudget(remaining, remaining, (budget) => summarizeNetworkAck(result.ack, budget)),
+        renderWithinBudget(remaining, remaining, (budget) =>
+          summarizeNetworkAck(result.ack, budget),
+        ),
     ),
   );
 }
@@ -1054,10 +1161,18 @@ function buildInspectEnvironmentSchema<TSchema, TObject extends TSchema>(
         Type.Literal("get_operation"),
         Type.Literal("active_operation"),
       ]),
-      baseImageId: Type.Optional(idField('Base image ID (action: "get", XOR with daemonPoolId/daemonVmId).')),
-      daemonPoolId: Type.Optional(idField('Daemon pool ID (action: "get", XOR with baseImageId/daemonVmId).')),
-      daemonVmId: Type.Optional(idField('Daemon VM ID (action: "get", XOR with baseImageId/daemonPoolId).')),
-      imageId: Type.Optional(idField('Base image ID (actions: "builds", "versions", "get_version").')),
+      baseImageId: Type.Optional(
+        idField('Base image ID (action: "get", XOR with daemonPoolId/daemonVmId).'),
+      ),
+      daemonPoolId: Type.Optional(
+        idField('Daemon pool ID (action: "get", XOR with baseImageId/daemonVmId).'),
+      ),
+      daemonVmId: Type.Optional(
+        idField('Daemon VM ID (action: "get", XOR with baseImageId/daemonPoolId).'),
+      ),
+      imageId: Type.Optional(
+        idField('Base image ID (actions: "builds", "versions", "get_version").'),
+      ),
       includeUpdateScripts: Type.Optional(
         Type.Boolean({ description: 'Include update scripts in "builds" output (budget-capped).' }),
       ),
@@ -1091,7 +1206,9 @@ function buildInspectNetworkSchema<TSchema, TObject extends TSchema>(
         Type.Literal("install_tokens"),
         Type.Literal("routes"),
       ]),
-      includeArchived: Type.Optional(Type.Boolean({ description: 'Include archived networks (action: "list").' })),
+      includeArchived: Type.Optional(
+        Type.Boolean({ description: 'Include archived networks (action: "list").' }),
+      ),
       tunnelId: Type.Optional(idField("Private network tunnel ID.")),
       pageSize: Type.Optional(
         Type.Number({
@@ -1135,7 +1252,9 @@ function buildManageEnvActionProps<TSchema, TObject extends TSchema>(
       idField("Expected current image version for optimistic concurrency."),
     ),
     displayName: Type.Optional(idField("Display name.")),
-    newDisplayName: Type.Optional(idField('Display name for duplicate (action: "duplicate_base_image").')),
+    newDisplayName: Type.Optional(
+      idField('Display name for duplicate (action: "duplicate_base_image").'),
+    ),
     description: Type.Optional(Type.String({ description: "Description text." })),
     sandboxProviderId: Type.Optional(idField("Sandbox provider ID.")),
     baseImage: Type.Optional(idField("Base image reference.")),
@@ -1180,12 +1299,21 @@ function buildManageEnvironmentSchema<TSchema, TObject extends TSchema>(
       visibility: Type.Optional(visibilitySchema),
       envVarDeletes: Type.Optional(
         Type.Array(
-          Type.String({ minLength: 1, maxLength: MAX_ENV_VAR_NAME_CHARS, pattern: ENV_VAR_NAME_RE.source }),
-          { description: "Names-only env vars to delete (values are never accepted via LLM tools)." },
+          Type.String({
+            minLength: 1,
+            maxLength: MAX_ENV_VAR_NAME_CHARS,
+            pattern: ENV_VAR_NAME_RE.source,
+          }),
+          {
+            description: "Names-only env vars to delete (values are never accepted via LLM tools).",
+          },
         ),
       ),
       tags: Type.Optional(
-        tagMapSchema(Type, `Single-line string key/value tags (max ${MAX_ENVIRONMENT_TAGS} entries).`),
+        tagMapSchema(
+          Type,
+          `Single-line string key/value tags (max ${MAX_ENVIRONMENT_TAGS} entries).`,
+        ),
       ),
       provisionScript: Type.Optional(
         Type.String({ description: "Provision script executed on the VM during rebuild." }),
@@ -1193,7 +1321,9 @@ function buildManageEnvironmentSchema<TSchema, TObject extends TSchema>(
       vmStartupScript: Type.Optional(
         Type.String({ description: "VM startup script executed during rebuild." }),
       ),
-      script: Type.Optional(Type.String({ description: "Snapshot update script executed on the VM." })),
+      script: Type.Optional(
+        Type.String({ description: "Snapshot update script executed on the VM." }),
+      ),
       useDefaultScripts: Type.Optional(
         Type.Boolean({ description: "Sync rebuild only: use default scripts." }),
       ),
@@ -1201,7 +1331,9 @@ function buildManageEnvironmentSchema<TSchema, TObject extends TSchema>(
         idField("Async /start only: registry credential name."),
       ),
       sync: Type.Optional(
-        Type.Boolean({ description: "Opt in to synchronous route instead of default async /start." }),
+        Type.Boolean({
+          description: "Opt in to synchronous route instead of default async /start.",
+        }),
       ),
       idempotencyKey: Type.Optional(
         idField("Optional idempotency key (1..128 printable non-whitespace ASCII)."),
@@ -1239,7 +1371,9 @@ function buildManageTunnelSchema<TSchema, TObject extends TSchema>(
         ),
       ),
       label: Type.Optional(idField("Optional tunnel label.")),
-      activate: Type.Optional(Type.Boolean({ description: "Activate tunnel immediately (default true)." })),
+      activate: Type.Optional(
+        Type.Boolean({ description: "Activate tunnel immediately (default true)." }),
+      ),
       tunnelId: Type.Optional(idField('Tunnel ID to close (action: "close").')),
       reason: Type.Optional(idField('Optional reason for closing (action: "close").')),
     },
@@ -1258,7 +1392,9 @@ function buildManageNetworkSchema<TSchema, TObject extends TSchema>(
         { description: "Principal type." },
       ),
       principalId: Type.Optional(
-        Type.String({ description: "Principal ID (must be empty or omitted for SELF and TENANT)." }),
+        Type.String({
+          description: "Principal ID (must be empty or omitted for SELF and TENANT).",
+        }),
       ),
     },
     { additionalProperties: false },
@@ -1281,30 +1417,50 @@ function buildManageNetworkSchema<TSchema, TObject extends TSchema>(
       ]),
       tunnelId: Type.Optional(idField("Target private network tunnel ID.")),
       name: Type.Optional(idField("Private network display name.")),
-      autoApproveCa: Type.Optional(Type.Boolean({ description: "Auto-approve submitted CA certificates." })),
+      autoApproveCa: Type.Optional(
+        Type.Boolean({ description: "Auto-approve submitted CA certificates." }),
+      ),
       idempotencyKey: Type.Optional(
         idField("Optional idempotency key (1..128 printable non-whitespace ASCII)."),
       ),
       expectedVersion: Type.Optional(
-        Type.Number({ minimum: 1, description: "Expected network version for optimistic concurrency." }),
+        Type.Number({
+          minimum: 1,
+          description: "Expected network version for optimistic concurrency.",
+        }),
       ),
-      sourceCidrs: Type.Optional(Type.Array(idField("IPv4 or IPv6 CIDR (no /0)."), { maxItems: MAX_SOURCE_CIDRS })),
-      tokenId: Type.Optional(idField('Install token ID to revoke (action: "revoke_install_token").')),
-      certificatePem: Type.Optional(Type.String({ description: 'CA certificate PEM (action: "register_ca").' })),
+      sourceCidrs: Type.Optional(
+        Type.Array(idField("IPv4 or IPv6 CIDR (no /0)."), { maxItems: MAX_SOURCE_CIDRS }),
+      ),
+      tokenId: Type.Optional(
+        idField('Install token ID to revoke (action: "revoke_install_token").'),
+      ),
+      certificatePem: Type.Optional(
+        Type.String({ description: 'CA certificate PEM (action: "register_ca").' }),
+      ),
       fingerprint: Type.Optional(idField("Certificate fingerprint.")),
-      issuer: Type.Optional(idField('OIDC issuer https:// URL (action: "create_federation_rule").')),
+      issuer: Type.Optional(
+        idField('OIDC issuer https:// URL (action: "create_federation_rule").'),
+      ),
       subject: Type.Optional(idField('OIDC subject claim (action: "create_federation_rule").')),
       jwksJson: Type.Optional(
-        Type.String({ description: 'Optional JWKS JSON object string (action: "create_federation_rule").' }),
+        Type.String({
+          description: 'Optional JWKS JSON object string (action: "create_federation_rule").',
+        }),
       ),
       ruleId: Type.Optional(idField('Federation rule ID (action: "delete_federation_rule").')),
       route: Type.Optional(idField('Route name (action: "grant_route").')),
       principal: Type.Optional(principalSchema),
       granted: Type.Optional(
-        Type.Boolean({ description: 'Grant (true) or revoke (false) route access (action: "grant_route").' }),
+        Type.Boolean({
+          description: 'Grant (true) or revoke (false) route access (action: "grant_route").',
+        }),
       ),
       expectedRouteGeneration: Type.Optional(
-        Type.Number({ minimum: 1, description: "Expected route generation for optimistic concurrency." }),
+        Type.Number({
+          minimum: 1,
+          description: "Expected route generation for optimistic concurrency.",
+        }),
       ),
       principals: Type.Optional(Type.Array(principalSchema, { maxItems: MAX_NETWORK_PRINCIPALS })),
     },

@@ -63,16 +63,13 @@ type SpaceMenuChoice =
   | { readonly kind: "clear_filter" };
 
 type ProjectMenuChoice =
-  | { readonly kind: "project"; readonly project: CosmosProject }
-  | { readonly kind: "create" };
+  { readonly kind: "project"; readonly project: CosmosProject } | { readonly kind: "create" };
 
 type GroupMenuChoice =
-  | { readonly kind: "group"; readonly group: CosmosGroup }
-  | { readonly kind: "create" };
+  { readonly kind: "group"; readonly group: CosmosGroup } | { readonly kind: "create" };
 
 type OrgValidationResult<T> =
-  | { readonly cancelled: true }
-  | { readonly cancelled: false; readonly value: T };
+  { readonly cancelled: true } | { readonly cancelled: false; readonly value: T };
 
 interface PrincipalBatch {
   readonly members: string[];
@@ -110,7 +107,9 @@ async function promptValidatedDescription(
 function parsePrincipalList(
   raw: string,
   fieldName: string,
-): { readonly ok: true; readonly values: string[] } | { readonly ok: false; readonly error: string } {
+):
+  | { readonly ok: true; readonly values: string[] }
+  | { readonly ok: false; readonly error: string } {
   const seen = new Set<string>();
   const values: string[] = [];
   for (const part of raw.split(/[,\r\n]+/)) {
@@ -232,7 +231,11 @@ async function handleSpaceAction(
   opSignal: AbortSignal,
 ): Promise<void> {
   const action = await showDetailCard(ctx, {
-    title: cleanOneLine(space.displayName || space.slug || space.spaceId, space.spaceId, MAX_LABEL_CHARS),
+    title: cleanOneLine(
+      space.displayName || space.slug || space.spaceId,
+      space.spaceId,
+      MAX_LABEL_CHARS,
+    ),
     lines: [
       `ID: ${cleanOneLine(space.spaceId)}`,
       `Display Name: ${cleanOneLine(space.displayName, "(unnamed)")}`,
@@ -348,19 +351,30 @@ export async function browseSpaces(
   }
   const items: Array<CosmosListItem<SpaceMenuChoice>> = [
     ...res.spaces.map((space): CosmosListItem<SpaceMenuChoice> => ({
-      label: cleanOneLine(space.displayName || space.slug || space.spaceId, space.spaceId, MAX_LABEL_CHARS),
+      label: cleanOneLine(
+        space.displayName || space.slug || space.spaceId,
+        space.spaceId,
+        MAX_LABEL_CHARS,
+      ),
       description: `slug:${cleanOneLine(space.slug, "none")} · id:${cleanOneLine(space.spaceId)} · pinned:${space.pinnedExpertIds.length}`,
       searchText: `${space.displayName} ${space.slug} ${space.spaceId}`,
       value: { kind: "space", space },
     })),
-    { label: "+ Create space", description: "Create a new Cosmos Space", value: { kind: "create" } },
+    {
+      label: "+ Create space",
+      description: "Create a new Cosmos Space",
+      value: { kind: "create" },
+    },
     {
       label: "All spaces (clear filter)",
       description: "Show Experts, Sessions, and Residents across all Spaces",
       value: { kind: "clear_filter" },
     },
   ];
-  const choice = await pickFromList(ctx, "Cosmos Spaces", items, { noun: "spaces", signal: opSignal });
+  const choice = await pickFromList(ctx, "Cosmos Spaces", items, {
+    noun: "spaces",
+    signal: opSignal,
+  });
   if (!choice || opSignal.aborted) return;
   if (choice.kind === "clear_filter") {
     deps.runtime.setSelectedSpaceId?.("all");
@@ -379,7 +393,9 @@ export async function browseSpaces(
 function formatProjectAgents(agents: readonly { readonly agentId: string }[]): string {
   if (agents.length === 0) return "(none)";
   const ids = agents.map((agent) => cleanOneLine(agent.agentId, "(unknown)"));
-  return ids.length <= 20 ? ids.join(", ") : `${ids.slice(0, 20).join(", ")} … (+${ids.length - 20} more)`;
+  return ids.length <= 20
+    ? ids.join(", ")
+    : `${ids.slice(0, 20).join(", ")} … (+${ids.length - 20} more)`;
 }
 
 async function createProjectFlow(
@@ -396,10 +412,16 @@ async function createProjectFlow(
     displayName: true,
   });
   if (name === undefined) return;
-  const descRes = await promptValidatedDescription(ctx, "Project description (optional)", "", opSignal, {
-    inputPlaceholder: "Optional description…",
-    blankKeepsPrefill: false,
-  });
+  const descRes = await promptValidatedDescription(
+    ctx,
+    "Project description (optional)",
+    "",
+    opSignal,
+    {
+      inputPlaceholder: "Optional description…",
+      blankKeepsPrefill: false,
+    },
+  );
   if (descRes.cancelled) return;
   const res = await runOrgAction(deps, ctx, transport, opSignal, {
     action: "create_project",
@@ -437,9 +459,10 @@ async function promptProjectAgentId(
     if (!picked || opSignal.aborted) return undefined;
     if (picked !== MANUAL_AGENT_SENTINEL) return picked;
   }
-  const title = action === "add_project_agent"
-    ? "Agent ID to add to project"
-    : "Agent ID to remove from project";
+  const title =
+    action === "add_project_agent"
+      ? "Agent ID to add to project"
+      : "Agent ID to remove from project";
   return promptRequiredLineInput(ctx, title, {
     fieldName: "agentId",
     maxLength: MAX_ORG_ID_CHARS,
@@ -476,9 +499,8 @@ async function handleProjectAction(
   if (opSignal.aborted || action === "back") return;
 
   if (action === "add_agent" || action === "remove_agent") {
-    const orgAction: ProjectAgentAction = action === "add_agent"
-      ? "add_project_agent"
-      : "remove_project_agent";
+    const orgAction: ProjectAgentAction =
+      action === "add_agent" ? "add_project_agent" : "remove_project_agent";
     const agentId = await promptProjectAgentId(project, orgAction, ctx, opSignal);
     if (!agentId || opSignal.aborted) return;
     const res = await runOrgAction(deps, ctx, transport, opSignal, {
@@ -528,9 +550,16 @@ export async function browseProjects(
       searchText: `${project.name} ${project.projectId} ${project.description}`,
       value: { kind: "project", project },
     })),
-    { label: "+ Create project", description: "Create a new Cosmos Project", value: { kind: "create" } },
+    {
+      label: "+ Create project",
+      description: "Create a new Cosmos Project",
+      value: { kind: "create" },
+    },
   ];
-  const choice = await pickFromList(ctx, "Cosmos Projects", items, { noun: "projects", signal: opSignal });
+  const choice = await pickFromList(ctx, "Cosmos Projects", items, {
+    noun: "projects",
+    signal: opSignal,
+  });
   if (!choice || opSignal.aborted) return;
   if (choice.kind === "create") {
     await createProjectFlow(deps, ctx, transport, opSignal);
@@ -591,10 +620,16 @@ async function createGroupFlow(
     displayName: true,
   });
   if (name === undefined) return;
-  const descRes = await promptValidatedDescription(ctx, "Group description (optional)", "", opSignal, {
-    inputPlaceholder: "Optional description…",
-    blankKeepsPrefill: false,
-  });
+  const descRes = await promptValidatedDescription(
+    ctx,
+    "Group description (optional)",
+    "",
+    opSignal,
+    {
+      inputPlaceholder: "Optional description…",
+      blankKeepsPrefill: false,
+    },
+  );
   if (descRes.cancelled) return;
   const res = await runOrgAction(deps, ctx, transport, opSignal, {
     action: "create_group",
@@ -662,10 +697,15 @@ async function collectGroupMemberBatch(
   if (mode === "manual") return promptGroupPrincipalBatch(ctx, "remove", opSignal);
   const members = await loadGroupMembers(transport, ctx, group.groupId, opSignal);
   if (!members || opSignal.aborted) return undefined;
-  const picked = await pickFromList(ctx, "Select member to remove", members.map(formatGroupMemberItem), {
-    noun: "members",
-    signal: opSignal,
-  });
+  const picked = await pickFromList(
+    ctx,
+    "Select member to remove",
+    members.map(formatGroupMemberItem),
+    {
+      noun: "members",
+      signal: opSignal,
+    },
+  );
   if (!picked || opSignal.aborted) return undefined;
   return { members: [picked.userId], serviceAccounts: [] };
 }
@@ -721,12 +761,19 @@ async function editGroupFlow(
     },
   );
   if (nameRes.cancelled) return;
-  const descRes = await promptValidatedDescription(ctx, "Group description", group.description, opSignal, {
-    inputPlaceholder: "Leave blank to keep current…",
-    blankKeepsPrefill: true,
-  });
+  const descRes = await promptValidatedDescription(
+    ctx,
+    "Group description",
+    group.description,
+    opSignal,
+    {
+      inputPlaceholder: "Leave blank to keep current…",
+      blankKeepsPrefill: true,
+    },
+  );
   if (descRes.cancelled) return;
-  const nextName = nameRes.value !== undefined && nameRes.value !== group.name ? nameRes.value : undefined;
+  const nextName =
+    nameRes.value !== undefined && nameRes.value !== group.name ? nameRes.value : undefined;
   const nextDescription = descRes.value !== group.description ? descRes.value : undefined;
   if (nextName === undefined && nextDescription === undefined) {
     ctx.ui?.notify?.("No changes specified.", "info");
@@ -828,14 +875,24 @@ export async function browseGroups(
       const desc = cleanOneLine(group.description, "", 80);
       return {
         label: cleanOneLine(group.name || group.groupId, group.groupId, MAX_LABEL_CHARS),
-        description: desc.length > 0 ? `id:${cleanOneLine(group.groupId)} · ${desc}` : `id:${cleanOneLine(group.groupId)}`,
+        description:
+          desc.length > 0
+            ? `id:${cleanOneLine(group.groupId)} · ${desc}`
+            : `id:${cleanOneLine(group.groupId)}`,
         searchText: `${group.name} ${group.groupId} ${group.description}`,
         value: { kind: "group", group },
       };
     }),
-    { label: "+ Create group", description: "Create a new Cosmos Group", value: { kind: "create" } },
+    {
+      label: "+ Create group",
+      description: "Create a new Cosmos Group",
+      value: { kind: "create" },
+    },
   ];
-  const choice = await pickFromList(ctx, "Cosmos Groups", items, { noun: "groups", signal: opSignal });
+  const choice = await pickFromList(ctx, "Cosmos Groups", items, {
+    noun: "groups",
+    signal: opSignal,
+  });
   if (!choice || opSignal.aborted) return;
   if (choice.kind === "create") {
     await createGroupFlow(deps, ctx, transport, opSignal);
@@ -865,7 +922,9 @@ export function inspectCosmosProject(
     const projectIdValue = asRawString(project.projectId) ?? validId;
     const projectName = asRawString(project.name) ?? "";
     const projectAgents = Array.isArray(project.agents)
-      ? project.agents.filter(isPlainObject).map((agent) => ({ agentId: asRawString(agent.agentId) ?? "" }))
+      ? project.agents
+          .filter(isPlainObject)
+          .map((agent) => ({ agentId: asRawString(agent.agentId) ?? "" }))
       : [];
     const rawLines = [
       `ID: ${cleanOneLine(projectIdValue)}`,
@@ -883,16 +942,14 @@ export function inspectCosmosProject(
   });
 }
 
-function appendInspectedGroupMembers(
-  rawLines: string[],
-  rawMembersRes: unknown,
-): void {
+function appendInspectedGroupMembers(rawLines: string[], rawMembersRes: unknown): void {
   const redactedMembers = redactSecretLeaves(rawMembersRes);
   const membersRes = isPlainObject(redactedMembers) ? redactedMembers : {};
   const members = Array.isArray(membersRes.members) ? membersRes.members.filter(isPlainObject) : [];
-  const countLabel = membersRes.truncated === true
-    ? `at least ${members.length}; list truncated`
-    : String(members.length);
+  const countLabel =
+    membersRes.truncated === true
+      ? `at least ${members.length}; list truncated`
+      : String(members.length);
   rawLines.push("", `Members (${countLabel}):`);
   if (members.length === 0) {
     rawLines.push("  (none)");

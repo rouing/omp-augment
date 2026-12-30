@@ -39,10 +39,7 @@ import {
   neutralizeUntrustedMarkers,
   type ApprovalPromptField,
 } from "../format.ts";
-import {
-  isInteractiveTuiMainSession,
-  requestOneShotApproval,
-} from "../guards.ts";
+import { isInteractiveTuiMainSession, requestOneShotApproval } from "../guards.ts";
 import {
   deleteSessionMutationSpec,
   sendMessageMutationSpec,
@@ -50,10 +47,7 @@ import {
 } from "../mutations/core.ts";
 import { pollAgentUntilSettled } from "../poller.ts";
 import type { CosmosSettings } from "../settings.ts";
-import {
-  startCosmosSubagent,
-  type StartCosmosSubagentResult,
-} from "../subagent.ts";
+import { startCosmosSubagent, type StartCosmosSubagentResult } from "../subagent.ts";
 import {
   MAX_AGENT_NAME_CHARS,
   resolveRuntimeHelpers,
@@ -117,7 +111,8 @@ import {
 } from "../uploads.ts";
 
 /** Notice shown after attaching to a Cosmos session explaining prompt routing and `/cosmos detach`. */
-export const ATTACHED_HINT = "Plain prompts now route to this attached Cosmos session (use /cosmos detach to return to the local model).";
+export const ATTACHED_HINT =
+  "Plain prompts now route to this attached Cosmos session (use /cosmos detach to return to the local model).";
 /** Upper bound on recent messages rendered in session detail transcripts. */
 export const MAX_DETAIL_TRANSCRIPT_MESSAGES = 20;
 const TRUNCATED_WORKERS_NOTE = "(showing first 20 pages — results truncated)";
@@ -151,7 +146,10 @@ function buildUploadApprovalPrompt(
     { label: "Target Session ID", value: cleanOneLine(targetAgentId, "unknown") },
   ];
   if (agentName) {
-    fields.push({ label: "Session Name", value: cleanOneLine(agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+    fields.push({
+      label: "Session Name",
+      value: cleanOneLine(agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+    });
   }
   if (items.length === 0) {
     fields.push({ label: "Files", value: "(none)" });
@@ -159,20 +157,22 @@ function buildUploadApprovalPrompt(
     const lines = items.map((item) => {
       const name = cleanOneLine(item.filename, "(unnamed)", MAX_AGENT_NAME_CHARS);
       const mime = cleanOneLine(item.mediaType, "application/octet-stream", MAX_AGENT_NAME_CHARS);
-      const sizeLabel = !Number.isFinite(item.sizeBytes) || item.sizeBytes < 0
-        ? "unknown size"
-        : item.sizeBytes < 1024
-          ? `${item.sizeBytes} B`
-          : item.sizeBytes < 1024 * 1024
-            ? `${(item.sizeBytes / 1024).toFixed(1)} KiB`
-            : `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MiB`;
+      const sizeLabel =
+        !Number.isFinite(item.sizeBytes) || item.sizeBytes < 0
+          ? "unknown size"
+          : item.sizeBytes < 1024
+            ? `${item.sizeBytes} B`
+            : item.sizeBytes < 1024 * 1024
+              ? `${(item.sizeBytes / 1024).toFixed(1)} KiB`
+              : `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MiB`;
       return `${name} (${mime}, ${sizeLabel})`;
     });
     fields.push({ label: `Files (${items.length})`, value: lines.join("\n"), kind: "payload" });
   }
   fields.push({
     label: "Disclosure",
-    value: "Anyone with the link may be able to open these files. Tenant-only links are not supported.",
+    value:
+      "Anyone with the link may be able to open these files. Tenant-only links are not supported.",
   });
   return buildActionApprovalPrompt("Upload Local Files to Cosmos", fields);
 }
@@ -254,10 +254,14 @@ async function handleUploadFailure(opts: {
     );
     return;
   }
-  const cleanupNote = failedIds.length > 0 && !errFailed
-    ? " Cleanup of uploaded artifact(s) failed; link(s) may still be live."
-    : "";
-  opts.ctx.ui?.notify?.(`${opts.failLabel}: ${sanitizeCosmosErrorMessage(opts.err)}${cleanupNote}`, "error");
+  const cleanupNote =
+    failedIds.length > 0 && !errFailed
+      ? " Cleanup of uploaded artifact(s) failed; link(s) may still be live."
+      : "";
+  opts.ctx.ui?.notify?.(
+    `${opts.failLabel}: ${sanitizeCosmosErrorMessage(opts.err)}${cleanupNote}`,
+    "error",
+  );
 }
 
 function echoCosmosUserMessage(pi: CosmosCommandApiLike, content: string): void {
@@ -273,18 +277,18 @@ function echoCosmosUserMessage(pi: CosmosCommandApiLike, content: string): void 
   );
 }
 
-function hasEditorPaste(
-  ui: CosmosCommandContextLike["ui"],
-): ui is NonNullable<CosmosCommandContextLike["ui"]> & {
+function hasEditorPaste(ui: CosmosCommandContextLike["ui"]): ui is NonNullable<
+  CosmosCommandContextLike["ui"]
+> & {
   supportsEditor: true;
   pasteToEditor: (text: string) => void;
 } {
   return Boolean(
-    ui
-    && "supportsEditor" in ui
-    && ui.supportsEditor === true
-    && "pasteToEditor" in ui
-    && typeof ui.pasteToEditor === "function",
+    ui &&
+    "supportsEditor" in ui &&
+    ui.supportsEditor === true &&
+    "pasteToEditor" in ui &&
+    typeof ui.pasteToEditor === "function",
   );
 }
 
@@ -297,7 +301,8 @@ export function formatSessionListItem(
   const descParts: string[] = [];
   if (isPinned) descParts.push("pinned");
   if (agent.updatedAt) descParts.push(`updated:${cleanOneLine(agent.updatedAt, "", 32)}`);
-  if (messageCount !== undefined) descParts.push(`${messageCount} ${messageCount === 1 ? "msg" : "msgs"}`);
+  if (messageCount !== undefined)
+    descParts.push(`${messageCount} ${messageCount === 1 ? "msg" : "msgs"}`);
   if (agent.archived) descParts.push("archived");
   descParts.push(`id:${cleanOneLine(agent.agentId)}`);
   if (agent.expertId) descParts.push(`expert:${cleanOneLine(agent.expertId)}`);
@@ -316,7 +321,9 @@ export async function promptMessage(
   title: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const raw = await promptTextContent(ctx, title, "", signal, { inputPlaceholder: "Enter message…" });
+  const raw = await promptTextContent(ctx, title, "", signal, {
+    inputPlaceholder: "Enter message…",
+  });
   if (signal.aborted || raw === undefined) return undefined;
   if (raw.trim().length === 0) {
     ctx.ui?.notify?.("Cancelled (empty message).", "info");
@@ -340,7 +347,10 @@ export function summarizeTranscriptForUi(
 }
 
 /** Formats a message's content blocks for display, clipping text blocks to `maxPerBlock` chars. */
-export function formatMessageBlocks(msg: CosmosMessage, maxPerBlock: number): { text: string; hasText: boolean } {
+export function formatMessageBlocks(
+  msg: CosmosMessage,
+  maxPerBlock: number,
+): { text: string; hasText: boolean } {
   const lines: string[] = [];
   let hasText = false;
   for (const block of msg.blocks) {
@@ -371,7 +381,9 @@ export function formatMessageBlocks(msg: CosmosMessage, maxPerBlock: number): { 
     if (block.kind === "external_event") {
       const cleaned = sanitizeForDisplay(block.summary).trim();
       const body = cleaned.length > 0 ? ` ${clipTextToBudget(cleaned, maxPerBlock).text}` : "";
-      lines.push(`[event: ${cleanOneLine(block.source, "source", 40)}/${cleanOneLine(block.eventType, "event", 40)}]${body}`);
+      lines.push(
+        `[event: ${cleanOneLine(block.source, "source", 40)}/${cleanOneLine(block.eventType, "event", 40)}]${body}`,
+      );
     }
   }
   if (lines.length === 0) {
@@ -434,11 +446,15 @@ export function setPollingFooter(
 function formatUnknownCutoffDetail(pollResult: CosmosPollResult): string {
   const parts: string[] = [];
   if (pollResult.vmStatus) {
-    const cleaned = neutralizeUntrustedMarkers(cleanOneLine(scrubSecretStrings(pollResult.vmStatus), "", 120));
+    const cleaned = neutralizeUntrustedMarkers(
+      cleanOneLine(scrubSecretStrings(pollResult.vmStatus), "", 120),
+    );
     if (cleaned) parts.push(`vmStatus: ${cleaned}`);
   }
   if (pollResult.vmErrorMessage) {
-    const cleaned = neutralizeUntrustedMarkers(cleanOneLine(scrubSecretStrings(pollResult.vmErrorMessage), "", 240));
+    const cleaned = neutralizeUntrustedMarkers(
+      cleanOneLine(scrubSecretStrings(pollResult.vmErrorMessage), "", 240),
+    );
     if (cleaned) parts.push(`vmError: ${cleaned}`);
   }
   return parts.length > 0 ? ` (${parts.join("; ")})` : "";
@@ -456,14 +472,20 @@ export function postCosmosPollOutcome(
   const displayId = cleanOneLine(agentId);
   if (pollResult.newMessages.length > 0 && typeof pi.sendMessage === "function") {
     const body = formatCosmosReplyBody(pollResult.newMessages, settings);
-    const content = pollResult.newMessagesTruncated ? `${body}\n\n(some messages were omitted)` : body;
+    const content = pollResult.newMessagesTruncated
+      ? `${body}\n\n(some messages were omitted)`
+      : body;
     pi.sendMessage(
       {
         customType: "cosmos-reply",
         content,
         display: true,
         excludeFromContext: true,
-        details: { label: cleanOneLine(label || agentId, agentId, MAX_LABEL_CHARS), agentId, status: pollResult.status },
+        details: {
+          label: cleanOneLine(label || agentId, agentId, MAX_LABEL_CHARS),
+          agentId,
+          status: pollResult.status,
+        },
       },
       { triggerTurn: false },
     );
@@ -492,9 +514,10 @@ export function postCosmosPollOutcome(
   const emptySummary = pollResult.newMessagesTruncated
     ? "\nNo new reply observed (some messages were omitted)."
     : "\nNo new reply observed.";
-  const summary = pollResult.newMessages.length > 0
-    ? `\n${summarizeTranscriptForUi(pollResult.newMessages, settings, pollResult.newMessagesTruncated)}`
-    : emptySummary;
+  const summary =
+    pollResult.newMessages.length > 0
+      ? `\n${summarizeTranscriptForUi(pollResult.newMessages, settings, pollResult.newMessagesTruncated)}`
+      : emptySummary;
   ctx.ui?.notify?.(`${statusNote}${summary}`, isWarning ? "warning" : "info");
 }
 
@@ -537,10 +560,27 @@ async function approveUploadAndGetTransport(opts: {
   readonly signal: AbortSignal;
   readonly lease: AttachedTurnLease | undefined;
   readonly interactiveError: string;
-  readonly getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  readonly getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
 }): Promise<CosmosTransport | undefined> {
-  const { ctx, settings, targetAgentId, agentName, items, signal, lease, interactiveError, getTransport } = opts;
-  const approval = await requestOneShotApproval(ctx, buildUploadApprovalPrompt(targetAgentId, agentName, items), signal);
+  const {
+    ctx,
+    settings,
+    targetAgentId,
+    agentName,
+    items,
+    signal,
+    lease,
+    interactiveError,
+    getTransport,
+  } = opts;
+  const approval = await requestOneShotApproval(
+    ctx,
+    buildUploadApprovalPrompt(targetAgentId, agentName, items),
+    signal,
+  );
   if (!approval.approved) {
     ctx.ui?.notify?.(approval.reason, "info");
     return undefined;
@@ -573,9 +613,23 @@ async function executeAttachedImageTurn(opts: {
   readonly settings: CosmosSettings;
   readonly footerAdvisor: string;
   readonly lease: AttachedTurnLease;
-  readonly getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  readonly getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
 }): Promise<AttachedTurnExecResult | undefined> {
-  const { pi, runtime, ctx, attachment, message, decodedImages, settings, footerAdvisor, lease, getTransport } = opts;
+  const {
+    pi,
+    runtime,
+    ctx,
+    attachment,
+    message,
+    decodedImages,
+    settings,
+    footerAdvisor,
+    lease,
+    getTransport,
+  } = opts;
   const agentId = lease.agentId;
   const signal = lease.signal;
   const transport = await approveUploadAndGetTransport({
@@ -583,10 +637,15 @@ async function executeAttachedImageTurn(opts: {
     settings,
     targetAgentId: agentId,
     agentName: attachment.agentName,
-    items: decodedImages.map(({ filename, mediaType, sizeBytes }) => ({ filename, mediaType, sizeBytes })),
+    items: decodedImages.map(({ filename, mediaType, sizeBytes }) => ({
+      filename,
+      mediaType,
+      sizeBytes,
+    })),
     signal,
     lease,
-    interactiveError: "Image uploads to an attached Cosmos session require an interactive TUI main session.",
+    interactiveError:
+      "Image uploads to an attached Cosmos session require an interactive TUI main session.",
     getTransport,
   });
   if (!transport) return undefined;
@@ -614,17 +673,35 @@ async function executeAttachedImageTurn(opts: {
     });
     for (const item of uploaded) uploadedArtifactIds.push(item.artifact.hostedArtifactId);
     if (signal.aborted || !lease.isCurrent()) {
-      await cleanupUploadedArtifactsAndNotify({ ctx, transport, uploadedArtifactIds, signal, cancelLabel, driftPhase: "before send" });
+      await cleanupUploadedArtifactsAndNotify({
+        ctx,
+        transport,
+        uploadedArtifactIds,
+        signal,
+        cancelLabel,
+        driftPhase: "before send",
+      });
       return undefined;
     }
 
     let previousMessageIds = new Set<string>();
     if (settings.defaultWaitForCompletion) {
-      const baseline = await getMessages(transport, { agentId, limit: settings.defaultListLimit, signal });
+      const baseline = await getMessages(transport, {
+        agentId,
+        limit: settings.defaultListLimit,
+        signal,
+      });
       previousMessageIds = new Set(baseline.messages.map((msg) => msg.id));
     }
     if (signal.aborted || !lease.isCurrent()) {
-      await cleanupUploadedArtifactsAndNotify({ ctx, transport, uploadedArtifactIds, signal, cancelLabel, driftPhase: "before send" });
+      await cleanupUploadedArtifactsAndNotify({
+        ctx,
+        transport,
+        uploadedArtifactIds,
+        signal,
+        cancelLabel,
+        driftPhase: "before send",
+      });
       return undefined;
     }
 
@@ -632,7 +709,10 @@ async function executeAttachedImageTurn(opts: {
       formatMarkdownArtifactLink(item.filename, item.artifact.canonicalUrl, true),
     );
     const trimmedText = message.trim();
-    const messageToSend = trimmedText.length > 0 ? `${trimmedText}\n\n${markdownLinks.join("\n")}` : markdownLinks.join("\n");
+    const messageToSend =
+      trimmedText.length > 0
+        ? `${trimmedText}\n\n${markdownLinks.join("\n")}`
+        : markdownLinks.join("\n");
 
     setPollingFooter(ctx, settings, footerAdvisor, "SENDING", undefined, attachment.model);
     sendAttempted = true;
@@ -653,7 +733,8 @@ async function executeAttachedImageTurn(opts: {
       signal,
       cancelLabel,
       failLabel: "Cosmos image upload failed",
-      postUploadSendFailLabel: "Images uploaded, but Cosmos send-message failed; the uploaded link(s) may still be live",
+      postUploadSendFailLabel:
+        "Images uploaded, but Cosmos send-message failed; the uploaded link(s) may still be live",
     });
     return undefined;
   }
@@ -667,7 +748,10 @@ async function executeAttachedTextTurn(opts: {
   readonly settings: CosmosSettings;
   readonly footerAdvisor: string;
   readonly lease: AttachedTurnLease;
-  readonly getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  readonly getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
 }): Promise<AttachedTurnExecResult | undefined> {
   const { pi, ctx, attachment, message, settings, footerAdvisor, lease, getTransport } = opts;
   const agentId = lease.agentId;
@@ -680,7 +764,11 @@ async function executeAttachedTextTurn(opts: {
     transport = await getTransport(ctx, settings);
     if (signal.aborted || !lease.isCurrent()) return undefined;
     if (settings.defaultWaitForCompletion) {
-      const baseline = await getMessages(transport, { agentId, limit: settings.defaultListLimit, signal });
+      const baseline = await getMessages(transport, {
+        agentId,
+        limit: settings.defaultListLimit,
+        signal,
+      });
       previousMessageIds = new Set(baseline.messages.map((msg) => msg.id));
     }
     if (signal.aborted || !lease.isCurrent()) return undefined;
@@ -732,7 +820,8 @@ export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRunt
     const footerLabel = opts.footerAdvisor || opts.pollLabel;
     // Unattached polls must never overwrite an attached session's footer.
     const ownsFooter = () =>
-      !opts.signal.aborted && (opts.lease ? opts.lease.isCurrent() : !runtime.getAttachment()?.agentId);
+      !opts.signal.aborted &&
+      (opts.lease ? opts.lease.isCurrent() : !runtime.getAttachment()?.agentId);
     const isCurrent = () => !opts.signal.aborted && (!opts.lease || opts.lease.isCurrent());
     if (ownsFooter()) {
       setPollingFooter(opts.ctx, opts.settings, footerLabel, "STARTING", 0, opts.model);
@@ -750,7 +839,14 @@ export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRunt
         messageLimit: opts.settings.defaultListLimit,
         onProgress: (event) => {
           if (!ownsFooter()) return;
-          setPollingFooter(opts.ctx, opts.settings, footerLabel, event.status, (Date.now() - startedAt) / 1000, opts.model);
+          setPollingFooter(
+            opts.ctx,
+            opts.settings,
+            footerLabel,
+            event.status,
+            (Date.now() - startedAt) / 1000,
+            opts.model,
+          );
         },
       });
     } finally {
@@ -758,7 +854,10 @@ export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRunt
     }
 
     if (opts.signal.aborted || pollResult.aborted) {
-      opts.ctx.ui?.notify?.(`Polling cancelled for Cosmos session ${cleanOneLine(opts.agentId)}.`, "info");
+      opts.ctx.ui?.notify?.(
+        `Polling cancelled for Cosmos session ${cleanOneLine(opts.agentId)}.`,
+        "info",
+      );
       return;
     }
     if (!isCurrent()) return;
@@ -766,7 +865,12 @@ export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRunt
     if (opts.syncAttachmentBase) {
       let refreshedName: string | undefined;
       let refreshedModel: string | undefined;
-      if (!pollResult.unknownStateCutoff && (opts.refreshMetadataOnSettle || !opts.syncAttachmentBase.agentName || !opts.syncAttachmentBase.model)) {
+      if (
+        !pollResult.unknownStateCutoff &&
+        (opts.refreshMetadataOnSettle ||
+          !opts.syncAttachmentBase.agentName ||
+          !opts.syncAttachmentBase.model)
+      ) {
         try {
           const latestAgent = await getAgent(opts.transport, opts.agentId, opts.signal);
           if (isCurrent()) {
@@ -791,7 +895,10 @@ export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRunt
       };
       const syncRes = trySaveAttachment(pi, syncedEntry, runtime.onAttachment);
       if (syncRes.error) {
-        opts.ctx.ui?.notify?.(`Warning: failed to persist session sync: ${syncRes.error}`, "warning");
+        opts.ctx.ui?.notify?.(
+          `Warning: failed to persist session sync: ${syncRes.error}`,
+          "warning",
+        );
       }
       if (ownsFooter()) setFooter(opts.ctx, opts.settings, runtime.getAttachment());
     }
@@ -814,7 +921,14 @@ export function createBackgroundPollStarter(runPoll: (opts: PollRunOptions) => P
       return;
     }
     try {
-      setPollingFooter(opts.ctx, opts.settings, opts.footerAdvisor || opts.pollLabel, "STARTING", 0, opts.model);
+      setPollingFooter(
+        opts.ctx,
+        opts.settings,
+        opts.footerAdvisor || opts.pollLabel,
+        "STARTING",
+        0,
+        opts.model,
+      );
     } catch (err) {
       lease.release();
       throw err;
@@ -837,7 +951,10 @@ export function createBackgroundPollStarter(runPoll: (opts: PollRunOptions) => P
         });
       } catch (err) {
         if (pollSignal.aborted) {
-          opts.ctx.ui?.notify?.(`Polling cancelled for Cosmos session ${cleanOneLine(opts.agentId)}.`, "info");
+          opts.ctx.ui?.notify?.(
+            `Polling cancelled for Cosmos session ${cleanOneLine(opts.agentId)}.`,
+            "info",
+          );
           return;
         }
         opts.ctx.ui?.notify?.(`Cosmos error: ${sanitizeCosmosErrorMessage(err)}`, "error");
@@ -874,7 +991,10 @@ export function createAttachedMessageDispatcher(
     if (!agentId) return undefined;
     const rawImages = Array.isArray(images) && images.length > 0 ? images : undefined;
     if (rawImages && !isInteractiveTuiMainSession(ctx)) {
-      ctx.ui?.notify?.("Image uploads to an attached Cosmos session require an interactive TUI main session.", "warning");
+      ctx.ui?.notify?.(
+        "Image uploads to an attached Cosmos session require an interactive TUI main session.",
+        "warning",
+      );
       return undefined;
     }
     if (turnLock.isInFlight()) {
@@ -899,10 +1019,26 @@ export function createAttachedMessageDispatcher(
       try {
         const execResult = rawImages
           ? await executeAttachedImageTurn({
-              pi, runtime, ctx, attachment, message, decodedImages, settings, footerAdvisor, lease, getTransport,
+              pi,
+              runtime,
+              ctx,
+              attachment,
+              message,
+              decodedImages,
+              settings,
+              footerAdvisor,
+              lease,
+              getTransport,
             })
           : await executeAttachedTextTurn({
-              pi, ctx, attachment, message, settings, footerAdvisor, lease, getTransport,
+              pi,
+              ctx,
+              attachment,
+              message,
+              settings,
+              footerAdvisor,
+              lease,
+              getTransport,
             });
         if (!execResult) return;
         if (!settings.defaultWaitForCompletion || lease.signal.aborted || !lease.isCurrent()) {
@@ -956,7 +1092,10 @@ function handleBusyInteractivePrompt(
   if (hasEditorPaste(ctx.ui)) {
     if (!hasImages) {
       ctx.ui.pasteToEditor(text);
-      ctx.ui.notify?.("Cosmos reply still in progress — restored your message to the editor.", "info");
+      ctx.ui.notify?.(
+        "Cosmos reply still in progress — restored your message to the editor.",
+        "info",
+      );
       return { handled: true };
     }
     if (text.length > 0) {
@@ -999,7 +1138,11 @@ export function createCosmosInputHandlerCore(
   defaultTransportFactory: CosmosDefaultTransportFactory,
 ): (event: CosmosInputEventLike, ctx: CosmosCommandContextLike) => CosmosInputResultLike {
   const turnLock = runtime.turnLock;
-  const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultTransportFactory);
+  const dispatchAttachedMessage = createAttachedMessageDispatcher(
+    pi,
+    runtime,
+    defaultTransportFactory,
+  );
 
   const drainQueuedPrompt = (releasedAgentId: string): void => {
     const queued = turnLock.takeQueuedPrompt(releasedAgentId);
@@ -1022,7 +1165,10 @@ export function createCosmosInputHandlerCore(
     if (text.startsWith("/") || (text.length === 0 && !hasImages)) return undefined;
     if (!isInteractiveTuiMainSession(ctx)) {
       if (hasImages) {
-        ctx.ui?.notify?.("Image uploads to an attached Cosmos session require an interactive TUI main session.", "warning");
+        ctx.ui?.notify?.(
+          "Image uploads to an attached Cosmos session require an interactive TUI main session.",
+          "warning",
+        );
         return { handled: true };
       }
       return undefined;
@@ -1048,8 +1194,7 @@ export interface OpenAsSubagentOptions {
 }
 
 export type OpenAsSubagentResult =
-  | StartCosmosSubagentResult
-  | { supported: true; reused: true; id: string };
+  StartCosmosSubagentResult | { supported: true; reused: true; id: string };
 
 /**
  * Opens a Cosmos session as an OMP subagent, reusing an active tracked subagent when present.
@@ -1060,7 +1205,8 @@ export async function runOpenAsSubagent(
   opts: OpenAsSubagentOptions,
 ): Promise<OpenAsSubagentResult> {
   if (!isInteractiveTuiMainSession(opts.ctx)) {
-    const reason = "Opening a Cosmos session as an OMP subagent requires an interactive TUI main session.";
+    const reason =
+      "Opening a Cosmos session as an OMP subagent requires an interactive TUI main session.";
     opts.ctx.ui?.notify?.(reason, "warning");
     return { supported: false, reason };
   }
@@ -1072,7 +1218,11 @@ export async function runOpenAsSubagent(
   if (existing) {
     const existingUri = `agent://${cleanOneLine(existing.info.id)}`;
     if (typeof opts.ctx.ui?.select !== "function") {
-      postCosmosNotice(opts.deps.pi, opts.ctx, `Cosmos session ${displayName} (${sessionLink}) is already active as OMP subagent ${existingUri}.`);
+      postCosmosNotice(
+        opts.deps.pi,
+        opts.ctx,
+        `Cosmos session ${displayName} (${sessionLink}) is already active as OMP subagent ${existingUri}.`,
+      );
       return { supported: true, reused: true, id: existing.info.id };
     }
     const reopenLabel = "Open new subagent handle";
@@ -1086,7 +1236,11 @@ export async function runOpenAsSubagent(
     );
     if (opts.opSignal.aborted) return { supported: false, reason: "Operation cancelled." };
     if (choice !== reopenLabel) {
-      postCosmosNotice(opts.deps.pi, opts.ctx, `Cosmos session ${displayName} (${sessionLink}) is already active as OMP subagent ${existingUri}.`);
+      postCosmosNotice(
+        opts.deps.pi,
+        opts.ctx,
+        `Cosmos session ${displayName} (${sessionLink}) is already active as OMP subagent ${existingUri}.`,
+      );
       return { supported: true, reused: true, id: existing.info.id };
     }
     opts.deps.runtime.subagentTracker?.remove(existing.info.id);
@@ -1094,7 +1248,7 @@ export async function runOpenAsSubagent(
   }
 
   const settings = opts.settings ?? opts.deps.loadSettings(opts.ctx);
-  const transport = opts.transport ?? await opts.deps.getTransport(opts.ctx, settings);
+  const transport = opts.transport ?? (await opts.deps.getTransport(opts.ctx, settings));
   if (opts.opSignal.aborted) return { supported: false, reason: "Operation cancelled." };
 
   const result = await startCosmosSubagent({
@@ -1110,7 +1264,10 @@ export async function runOpenAsSubagent(
   });
 
   if (!result.supported) {
-    opts.ctx.ui?.notify?.(`Could not open ${sessionLink} as an OMP subagent: ${result.reason}`, "warning");
+    opts.ctx.ui?.notify?.(
+      `Could not open ${sessionLink} as an OMP subagent: ${result.reason}`,
+      "warning",
+    );
     if (result.sessionChanged) return result;
     if (typeof opts.ctx.ui?.select === "function" && !opts.opSignal.aborted) {
       const choice = await showDetailCard(opts.ctx, {
@@ -1165,23 +1322,28 @@ export async function inspectCosmosSession(
       `Link: cosmos:session/${cleanOneLine(agent.agentId)}`,
       `ID: ${cleanOneLine(agent.agentId)}`,
       `Status: ${cleanOneLine(agent.status, "UNKNOWN", 24)}`,
-      ...(agent.expertId ? [`Expert: ${cleanOneLine(agent.expertId)} (cosmos:expert/${cleanOneLine(agent.expertId)})`] : []),
+      ...(agent.expertId
+        ? [
+            `Expert: ${cleanOneLine(agent.expertId)} (cosmos:expert/${cleanOneLine(agent.expertId)})`,
+          ]
+        : []),
       ...(agent.model ? [`Model: ${cleanOneLine(agent.model, "", 48)}`] : []),
       ...(agent.spaceId ? [`Space: ${cleanOneLine(agent.spaceId)}`] : []),
       ...(agent.archived ? ["Archived: yes"] : []),
       ...(agent.updatedAt ? [`Updated: ${cleanOneLine(agent.updatedAt, "", 40)}`] : []),
     ];
     const recent = messagesRes?.messages ?? [];
-    const transcriptLines = recent.length > 0
-      ? [
-          "",
-          "Recent messages:",
-          ...formatSessionTranscript(recent, {
-            maxMessages: 5,
-            maxCharsPerBlock: Math.min(400, settings.transcriptMaxCharsPerBlock),
-          }).formatted.split("\n"),
-        ]
-      : [];
+    const transcriptLines =
+      recent.length > 0
+        ? [
+            "",
+            "Recent messages:",
+            ...formatSessionTranscript(recent, {
+              maxMessages: 5,
+              maxCharsPerBlock: Math.min(400, settings.transcriptMaxCharsPerBlock),
+            }).formatted.split("\n"),
+          ]
+        : [];
     return {
       title: `Session: ${cleanOneLine(agent.agentName || agent.agentId, agent.agentId, 50)}`,
       lines: [
@@ -1231,7 +1393,9 @@ export async function runViewWorkerSessions(
     ctx.ui?.notify?.(`Worker sessions for ${shortParent} ${TRUNCATED_WORKERS_NOTE}.`, "warning");
   }
 
-  const title = res.truncated ? `Workers: ${shortParent} ${TRUNCATED_WORKERS_NOTE}` : `Workers: ${shortParent}`;
+  const title = res.truncated
+    ? `Workers: ${shortParent} ${TRUNCATED_WORKERS_NOTE}`
+    : `Workers: ${shortParent}`;
   const items: CosmosListItem<CosmosAgent>[] = res.workers.map((worker) => {
     const descParts: string[] = [];
     if (worker.model) descParts.push(`model:${cleanOneLine(worker.model, "", 48)}`);
@@ -1246,14 +1410,19 @@ export async function runViewWorkerSessions(
     };
   });
 
-  const picked = await pickFromList(ctx, title, items, { noun: "worker sessions", signal: opSignal });
+  const picked = await pickFromList(ctx, title, items, {
+    noun: "worker sessions",
+    signal: opSignal,
+  });
   if (!picked || opSignal.aborted) return;
 
   const canSubagent = isInteractiveTuiMainSession(ctx);
   const actions: Array<CosmosListItem<"transcript" | "attach" | "subagent">> = [
     { label: "View transcript", value: "transcript" },
     { label: "Attach to this OMP branch", value: "attach" },
-    ...(canSubagent ? [{ label: "Open as OMP subagent (agent://)", value: "subagent" as const }] : []),
+    ...(canSubagent
+      ? [{ label: "Open as OMP subagent (agent://)", value: "subagent" as const }]
+      : []),
   ];
   const action = await pickFromList(
     ctx,
@@ -1285,33 +1454,44 @@ export async function runRenameSession(
   currentName?: string,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Renaming a Cosmos session requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Renaming a Cosmos session requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
   const settings = deps.loadSettings(ctx);
   const transport = await deps.getTransport(ctx, settings);
 
-  const validNewName = explicitNewName === undefined
-    ? await promptSingleLineInput(ctx, `Rename session ${cleanOneLine(currentName || validAgentId, validAgentId, 50)}`, {
-        placeholder: currentName ? cleanOneLine(currentName, "", MAX_AGENT_NAME_CHARS) : "New session name…",
-        signal: opSignal,
-        treatBlankAsCancel: true,
-        required: true,
-        maxLength: MAX_AGENT_NAME_CHARS,
-        displayName: true,
-        fieldName: "newName",
-      })
-    : validateSingleLineInput(explicitNewName, "newName", {
-        required: true,
-        maxLength: MAX_AGENT_NAME_CHARS,
-        displayName: true,
-      });
+  const validNewName =
+    explicitNewName === undefined
+      ? await promptSingleLineInput(
+          ctx,
+          `Rename session ${cleanOneLine(currentName || validAgentId, validAgentId, 50)}`,
+          {
+            placeholder: currentName
+              ? cleanOneLine(currentName, "", MAX_AGENT_NAME_CHARS)
+              : "New session name…",
+            signal: opSignal,
+            treatBlankAsCancel: true,
+            required: true,
+            maxLength: MAX_AGENT_NAME_CHARS,
+            displayName: true,
+            fieldName: "newName",
+          },
+        )
+      : validateSingleLineInput(explicitNewName, "newName", {
+          required: true,
+          maxLength: MAX_AGENT_NAME_CHARS,
+          displayName: true,
+        });
   if (!validNewName || opSignal.aborted) return;
 
   const renameRes = await runDirectUiAction({
     actionLabel: "Rename Cosmos session",
-    ambiguousNote: "the remote rename may already have taken effect; check /cosmos sessions before retrying",
+    ambiguousNote:
+      "the remote rename may already have taken effect; check /cosmos sessions before retrying",
     ctx,
     opSignal,
     run: () => renameAgent(transport, validAgentId, validNewName, opSignal),
@@ -1331,7 +1511,10 @@ export async function runRenameSession(
     const syncRes = trySaveAttachment(deps.pi, syncedEntry, deps.runtime.onAttachment);
     if (syncRes.error) {
       if (!syncRes.saved) deps.runtime.onAttachment(syncedEntry);
-      ctx.ui?.notify?.(`Warning: failed to persist session rename sync: ${syncRes.error}`, "warning");
+      ctx.ui?.notify?.(
+        `Warning: failed to persist session rename sync: ${syncRes.error}`,
+        "warning",
+      );
     }
     const latestAttachment = deps.runtime.getAttachment() ?? syncedEntry;
     deps.setFooter(ctx, settings, latestAttachment);
@@ -1354,7 +1537,10 @@ export async function runArchiveSession(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.(`${archive ? "Archiving" : "Unarchiving"} a Cosmos session requires an interactive TUI main session.`, "warning");
+    ctx.ui?.notify?.(
+      `${archive ? "Archiving" : "Unarchiving"} a Cosmos session requires an interactive TUI main session.`,
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
@@ -1369,7 +1555,10 @@ export async function runArchiveSession(
     run: () => (archive ? archiveAgent : unarchiveAgent)(transport, validAgentId, opSignal),
   });
   if (!archiveRes.ok || opSignal.aborted) return;
-  ctx.ui?.notify?.(`${archive ? "Archived" : "Unarchived"} Cosmos session ${cleanOneLine(validAgentId)}.`, "info");
+  ctx.ui?.notify?.(
+    `${archive ? "Archived" : "Unarchived"} Cosmos session ${cleanOneLine(validAgentId)}.`,
+    "info",
+  );
 }
 
 /**
@@ -1383,7 +1572,10 @@ export async function runPinSession(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.(`${pin ? "Pinning" : "Unpinning"} a Cosmos session requires an interactive TUI main session.`, "warning");
+    ctx.ui?.notify?.(
+      `${pin ? "Pinning" : "Unpinning"} a Cosmos session requires an interactive TUI main session.`,
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
@@ -1398,7 +1590,10 @@ export async function runPinSession(
     run: () => (pin ? pinSession : unpinSession)(transport, validAgentId, opSignal),
   });
   if (!pinRes.ok || opSignal.aborted) return;
-  ctx.ui?.notify?.(`${pin ? "Pinned" : "Unpinned"} Cosmos session ${cleanOneLine(validAgentId)}.`, "info");
+  ctx.ui?.notify?.(
+    `${pin ? "Pinned" : "Unpinned"} Cosmos session ${cleanOneLine(validAgentId)}.`,
+    "info",
+  );
 }
 
 /**
@@ -1413,7 +1608,10 @@ export async function runDeleteSession(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Deleting a Cosmos session requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Deleting a Cosmos session requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(agentId, "agentId");
@@ -1453,7 +1651,9 @@ async function pickOptionalLaunchModel(
   const modelOptions: CosmosListItem<string>[] = [
     {
       label: "Default model",
-      description: modelsRes.defaultModel ? cleanOneLine(modelsRes.defaultModel) : "Use tenant default",
+      description: modelsRes.defaultModel
+        ? cleanOneLine(modelsRes.defaultModel)
+        : "Use tenant default",
       value: "",
     },
     ...modelsRes.models.map((m) => ({
@@ -1482,7 +1682,17 @@ function attachAndStartStandalonePoll(opts: {
   readonly initialMessage?: string;
   readonly opSignal: AbortSignal;
 }): void {
-  const { deps, ctx, transport, settings, created, agentName, chosenModel, initialMessage, opSignal } = opts;
+  const {
+    deps,
+    ctx,
+    transport,
+    settings,
+    created,
+    agentName,
+    chosenModel,
+    initialMessage,
+    opSignal,
+  } = opts;
   const resolvedName = created.agentName || agentName;
   const resolvedModel = created.model || chosenModel;
   const attachEntry: CosmosAttachmentEntry = {
@@ -1499,7 +1709,10 @@ function attachAndStartStandalonePoll(opts: {
     deps.runtime.onAttachment?.(attachEntry);
   }
   if (attachRes.error) {
-    ctx.ui?.notify?.(`Created standalone Cosmos session ${cleanOneLine(created.agentId)} (Attach warning: ${attachRes.error}).`, "warning");
+    ctx.ui?.notify?.(
+      `Created standalone Cosmos session ${cleanOneLine(created.agentId)} (Attach warning: ${attachRes.error}).`,
+      "warning",
+    );
   }
   const latestAttachment = deps.runtime.getAttachment() ?? attachEntry;
   deps.setFooter(ctx, settings, latestAttachment);
@@ -1513,7 +1726,12 @@ function attachAndStartStandalonePoll(opts: {
   if (initialMessage) {
     echoCosmosUserMessage(deps.pi, initialMessage);
   }
-  if (!initialMessage || !settings.defaultWaitForCompletion || opSignal.aborted || !deps.startBackgroundPoll) {
+  if (
+    !initialMessage ||
+    !settings.defaultWaitForCompletion ||
+    opSignal.aborted ||
+    !deps.startBackgroundPoll
+  ) {
     return;
   }
 
@@ -1549,7 +1767,10 @@ export async function runStandaloneLaunch(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Launching a standalone Cosmos session requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Launching a standalone Cosmos session requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -1583,19 +1804,25 @@ export async function runStandaloneLaunch(
   if (rawInitial === undefined || opSignal.aborted) return;
   const initialMessage = rawInitial.trim().length > 0 ? rawInitial : undefined;
 
-  postCosmosNotice(deps.pi, ctx, `Creating standalone Cosmos session "${cleanOneLine(agentName, "session", 60)}". ${DEFAULT_ENV_DISCLOSURE}`);
+  postCosmosNotice(
+    deps.pi,
+    ctx,
+    `Creating standalone Cosmos session "${cleanOneLine(agentName, "session", 60)}". ${DEFAULT_ENV_DISCLOSURE}`,
+  );
 
   const createRes = await runDirectUiAction({
     actionLabel: "Cosmos standalone session creation",
-    ambiguousNote: "the remote session may still have been created; check /cosmos sessions before retrying",
+    ambiguousNote:
+      "the remote session may still have been created; check /cosmos sessions before retrying",
     ctx,
     opSignal,
-    run: () => createStandaloneAgent(transport, {
-      agentName,
-      ...(chosenModel ? { model: chosenModel } : {}),
-      ...(initialMessage ? { initialMessage } : {}),
-      signal: opSignal,
-    }),
+    run: () =>
+      createStandaloneAgent(transport, {
+        agentName,
+        ...(chosenModel ? { model: chosenModel } : {}),
+        ...(initialMessage ? { initialMessage } : {}),
+        signal: opSignal,
+      }),
   });
   if (!createRes.ok) return;
   const created = createRes.value;
@@ -1651,27 +1878,53 @@ async function uploadAndSendSingleFile(opts: {
     uploadedArtifactIds.push(artifact.hostedArtifactId);
 
     const isImageMime = ALLOWED_IMAGE_MIME_TYPES.has(file.mediaType);
-    const markdownLink = formatMarkdownArtifactLink(file.filename, artifact.canonicalUrl, isImageMime);
+    const markdownLink = formatMarkdownArtifactLink(
+      file.filename,
+      artifact.canonicalUrl,
+      isImageMime,
+    );
     if (!attached?.agentId || !lease) {
       ctx.ui?.notify?.(`Uploaded: ${markdownLink}`, "info");
       return false;
     }
     if (!isTargetCurrent()) {
-      await cleanupUploadedArtifactsAndNotify({ ctx, transport, uploadedArtifactIds, signal: turnSignal, cancelLabel: "Cosmos file upload cancelled", driftPhase: "during upload" });
+      await cleanupUploadedArtifactsAndNotify({
+        ctx,
+        transport,
+        uploadedArtifactIds,
+        signal: turnSignal,
+        cancelLabel: "Cosmos file upload cancelled",
+        driftPhase: "during upload",
+      });
       return false;
     }
     let previousMessageIds = new Set<string>();
     if (settings.defaultWaitForCompletion) {
-      const baseline = await getMessages(transport, { agentId: attached.agentId, limit: settings.defaultListLimit, signal: turnSignal });
+      const baseline = await getMessages(transport, {
+        agentId: attached.agentId,
+        limit: settings.defaultListLimit,
+        signal: turnSignal,
+      });
       previousMessageIds = new Set(baseline.messages.map((msg) => msg.id));
     }
     if (!isTargetCurrent()) {
-      await cleanupUploadedArtifactsAndNotify({ ctx, transport, uploadedArtifactIds, signal: turnSignal, cancelLabel: "Cosmos file upload cancelled", driftPhase: "before send" });
+      await cleanupUploadedArtifactsAndNotify({
+        ctx,
+        transport,
+        uploadedArtifactIds,
+        signal: turnSignal,
+        cancelLabel: "Cosmos file upload cancelled",
+        driftPhase: "before send",
+      });
       return false;
     }
     ctx.ui?.notify?.(`Uploaded: ${markdownLink}`, "info");
     sendAttempted = true;
-    await sendMessage(transport, { agentId: attached.agentId, message: markdownLink, signal: turnSignal });
+    await sendMessage(transport, {
+      agentId: attached.agentId,
+      message: markdownLink,
+      signal: turnSignal,
+    });
     if (isTargetCurrent()) {
       postCosmosNotice(deps.pi, ctx, isImageMime ? "1 image link(s) sent" : "1 file link sent");
       echoCosmosUserMessage(deps.pi, markdownLink);
@@ -1703,7 +1956,8 @@ async function uploadAndSendSingleFile(opts: {
       signal: turnSignal,
       cancelLabel: "Cosmos file upload cancelled",
       failLabel: "Cosmos file upload failed",
-      postUploadSendFailLabel: "Upload succeeded, but sending the link failed; the uploaded link may still be live",
+      postUploadSendFailLabel:
+        "Upload succeeded, but sending the link failed; the uploaded link may still be live",
     });
     return false;
   }
@@ -1721,7 +1975,10 @@ export async function runUploadFile(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Uploading files to Cosmos requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Uploading files to Cosmos requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const trimmedPath = filePath.trim();
@@ -1776,14 +2033,31 @@ export async function runUploadFile(
     const footerAdvisor = attached?.agentId ? resolveCosmosAdvisorLabel(attached) : "Upload";
     if (settings.showStatusBar) {
       statusShown = true;
-      ctx.ui?.setStatus?.("cosmos", formatCosmosPollingStatus(footerAdvisor, "UPLOADING", undefined, attached?.model));
+      ctx.ui?.setStatus?.(
+        "cosmos",
+        formatCosmosPollingStatus(footerAdvisor, "UPLOADING", undefined, attached?.model),
+      );
     }
     handedOffLease = await uploadAndSendSingleFile({
-      ctx, deps, transport, settings, file, attached, lease, turnSignal, footerAdvisor,
+      ctx,
+      deps,
+      transport,
+      settings,
+      file,
+      attached,
+      lease,
+      turnSignal,
+      footerAdvisor,
     });
   } finally {
     try {
-      if (statusShown && settings && !handedOffLease && !turnSignal.aborted && (!lease || lease.isCurrent())) {
+      if (
+        statusShown &&
+        settings &&
+        !handedOffLease &&
+        !turnSignal.aborted &&
+        (!lease || lease.isCurrent())
+      ) {
         deps.setFooter(ctx, settings, deps.runtime.getAttachment());
       }
     } finally {
@@ -1796,7 +2070,10 @@ export interface SessionFlowsDeps {
   pi: CosmosCommandApiLike;
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
   runPoll: (opts: PollRunOptions) => Promise<void>;
   startBackgroundPoll: NonNullable<CosmosUiFlowDeps["startBackgroundPoll"]>;
   loadAllExperts: (
@@ -1837,7 +2114,8 @@ async function pickCosmosModel(
   const items: CosmosListItem<string>[] = modelsRes.models.map((m) => {
     const descParts = [m.id];
     if (currentModel === m.id) descParts.push("(current)");
-    if (m.effortLevels && m.effortLevels.length > 0) descParts.push(`effort: ${m.effortLevels.join("/")}`);
+    if (m.effortLevels && m.effortLevels.length > 0)
+      descParts.push(`effort: ${m.effortLevels.join("/")}`);
     return {
       label: cleanOneLine(m.displayName || m.id, m.id, MAX_LABEL_CHARS),
       description: descParts.join(" · "),
@@ -1853,10 +2131,13 @@ async function promptTagMutationInput(
   validAgentId: string,
   existingTags: readonly string[],
   opSignal: AbortSignal,
-): Promise<{ mode: "set"; key: string; value: string } | { mode: "delete"; key: string } | undefined> {
-  const tagHint = existingTags.length > 0
-    ? `Current tags: ${existingTags.map((t) => cleanOneLine(t, "", 60)).join(", ")}`
-    : "No tags currently set";
+): Promise<
+  { mode: "set"; key: string; value: string } | { mode: "delete"; key: string } | undefined
+> {
+  const tagHint =
+    existingTags.length > 0
+      ? `Current tags: ${existingTags.map((t) => cleanOneLine(t, "", 60)).join(", ")}`
+      : "No tags currently set";
   const mode = await pickFromList(
     ctx,
     `Session Tags · ${cleanOneLine(validAgentId, validAgentId, 40)}`,
@@ -1940,7 +2221,11 @@ async function pickSessionFromFallbackList(
   ctx: CosmosCommandContextLike,
   title: string,
   opSignal: AbortSignal,
-  fetchPage: (query: string | undefined, cursor: string | undefined, signal: AbortSignal) => Promise<{
+  fetchPage: (
+    query: string | undefined,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<{
     items: CosmosListItem<CosmosAgent>[];
     next?: string;
   }>,
@@ -1990,7 +2275,11 @@ async function runSendFollowUpImpl(
     ctx.ui?.notify?.(BUSY_TURN_MESSAGE, "info");
     return;
   }
-  const message = await promptMessage(ctx, `Message for ${cleanOneLine(initialLabel || agentId, agentId, 60)}`, opSignal);
+  const message = await promptMessage(
+    ctx,
+    `Message for ${cleanOneLine(initialLabel || agentId, agentId, 60)}`,
+    opSignal,
+  );
   if (!message || opSignal.aborted) return;
 
   let lease: AttachedTurnLease | undefined;
@@ -2022,7 +2311,12 @@ async function runSendFollowUpImpl(
   try {
     await runUiMutation({
       spec: sendMessageMutationSpec,
-      input: { agentId, message, pollTimeoutSeconds: loadSettings(ctx).pollTimeoutSeconds, beforeSend: ensureAttachedTurnLease },
+      input: {
+        agentId,
+        message,
+        pollTimeoutSeconds: loadSettings(ctx).pollTimeoutSeconds,
+        beforeSend: ensureAttachedTurnLease,
+      },
       deps: flowDeps,
       ctx,
       opSignal: turnSignal,
@@ -2030,12 +2324,15 @@ async function runSendFollowUpImpl(
       presentResult: async ({ result, settings, transport }) => {
         if (turnSignal.aborted || (lease && !lease.isCurrent())) return;
         if (lease) echoCosmosUserMessage(pi, message);
-        ctx.ui?.notify?.(`Message sent to Cosmos session ${cleanOneLine(result.agent.agentId)}.`, "info");
+        ctx.ui?.notify?.(
+          `Message sent to Cosmos session ${cleanOneLine(result.agent.agentId)}.`,
+          "info",
+        );
         if (!result.shouldWait) return;
         const attached = runtime.getAttachment();
         const advisor = lease
-          ? (attached?.expertName || result.expertName || result.agent.expertId || "Cloud")
-          : (result.expertName || result.agent.expertId || "Cloud");
+          ? attached?.expertName || result.expertName || result.agent.expertId || "Cloud"
+          : result.expertName || result.agent.expertId || "Cloud";
         if (lease) {
           handedOffLease = true;
           startBackgroundPoll({
@@ -2083,12 +2380,17 @@ async function attachSessionImpl(
   const agent = await getAgent(transport, agentId, opSignal);
   if (opSignal.aborted) return;
 
-  const expertPromise = agent.expertId && agent.expertId.trim().length > 0
-    ? getExpert(transport, agent.expertId, opSignal).catch(() => undefined)
-    : Promise.resolve(undefined);
+  const expertPromise =
+    agent.expertId && agent.expertId.trim().length > 0
+      ? getExpert(transport, agent.expertId, opSignal).catch(() => undefined)
+      : Promise.resolve(undefined);
   const [expertRes, msgOutcome] = await Promise.all([
     expertPromise,
-    getMessages(transport, { agentId: agent.agentId, limit: settings.defaultListLimit, signal: opSignal }).then(
+    getMessages(transport, {
+      agentId: agent.agentId,
+      limit: settings.defaultListLimit,
+      signal: opSignal,
+    }).then(
       (res) => ({ ok: true as const, res }),
       (err: unknown) => ({ ok: false as const, err }),
     ),
@@ -2109,7 +2411,10 @@ async function attachSessionImpl(
   };
   const saveRes = trySaveAttachment(pi, entry, runtime.onAttachment);
   if (saveRes.error) {
-    ctx.ui?.notify?.(`Failed to attach to ${cleanOneLine(agent.agentId)}: ${saveRes.error}`, "warning");
+    ctx.ui?.notify?.(
+      `Failed to attach to ${cleanOneLine(agent.agentId)}: ${saveRes.error}`,
+      "warning",
+    );
     return;
   }
 
@@ -2117,22 +2422,35 @@ async function attachSessionImpl(
   const fetchWarning = msgOutcome.ok ? undefined : sanitizeCosmosErrorMessage(msgOutcome.err);
   const sessionId = cleanOneLine(agent.agentId);
   const cleanModel = agent.model ? cleanOneLine(agent.model, "", MAX_FOOTER_MODEL_CHARS) : "";
-  const countLabel = replayedMessages.length === 0
-    ? "no messages yet"
-    : `${replayedMessages.length} ${replayedMessages.length === 1 ? "message" : "messages"} loaded`;
+  const countLabel =
+    replayedMessages.length === 0
+      ? "no messages yet"
+      : `${replayedMessages.length} ${replayedMessages.length === 1 ? "message" : "messages"} loaded`;
   const header = `Attached to Cosmos · ${cleanOneLine(agent.agentName || agent.agentId, agent.agentId, 60)} (${sessionId})${cleanModel ? ` · ${cleanModel}` : ""} [${agent.status}] · cosmos:session/${sessionId} — ${countLabel}. Plain prompts route here; /cosmos detach to exit.`;
 
-  const transcriptItems = buildAttachTranscriptItems(replayedMessages, Math.max(1, settings.transcriptMaxCharsPerBlock));
+  const transcriptItems = buildAttachTranscriptItems(
+    replayedMessages,
+    Math.max(1, settings.transcriptMaxCharsPerBlock),
+  );
   if (transcriptItems.length === 0 || typeof pi.sendMessage !== "function") {
     postCosmosNotice(pi, ctx, header);
   } else {
     pi.sendMessage(
-      { customType: "cosmos-transcript", content: header, display: true, excludeFromContext: true, details: { header, messages: transcriptItems } },
+      {
+        customType: "cosmos-transcript",
+        content: header,
+        display: true,
+        excludeFromContext: true,
+        details: { header, messages: transcriptItems },
+      },
       { triggerTurn: false },
     );
   }
   if (fetchWarning) {
-    ctx.ui?.notify?.(`Warning: attached to ${sessionId}, but failed to load recent messages: ${fetchWarning}`, "warning");
+    ctx.ui?.notify?.(
+      `Warning: attached to ${sessionId}, but failed to load recent messages: ${fetchWarning}`,
+      "warning",
+    );
   }
 }
 
@@ -2146,7 +2464,10 @@ async function runChangeModelImpl(
 ): Promise<void> {
   const { pi, runtime, loadSettings, getTransport } = deps;
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Changing a Cosmos session model requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Changing a Cosmos session model requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = loadSettings(ctx);
@@ -2163,16 +2484,23 @@ async function runChangeModelImpl(
   }
   if (opSignal.aborted) return;
 
-  const chosenModelId = explicitModelId ?? await pickCosmosModel(ctx, modelsRes, agent.model, opSignal);
+  const chosenModelId =
+    explicitModelId ?? (await pickCosmosModel(ctx, modelsRes, agent.model, opSignal));
   if (!chosenModelId || opSignal.aborted) return;
 
   const validModelId = validateRequiredId(chosenModelId, "modelId");
   const modelRes = await runDirectUiAction({
     actionLabel: "Change Cosmos session model",
-    ambiguousNote: "the remote model change may already have taken effect; check /cosmos status or session details before retrying",
+    ambiguousNote:
+      "the remote model change may already have taken effect; check /cosmos status or session details before retrying",
     ctx,
     opSignal,
-    run: () => updateSessionConfig(transport, { agentId: agent.agentId, model: validModelId, signal: opSignal }),
+    run: () =>
+      updateSessionConfig(transport, {
+        agentId: agent.agentId,
+        model: validModelId,
+        signal: opSignal,
+      }),
   });
   if (!modelRes.ok || opSignal.aborted) return;
 
@@ -2183,13 +2511,22 @@ async function runChangeModelImpl(
       { ...attached, action: "sync", model: validModelId, updatedAt: new Date().toISOString() },
       runtime.onAttachment,
     );
-    if (syncRes.error) ctx.ui?.notify?.(`Warning: failed to persist model sync: ${syncRes.error}`, "warning");
+    if (syncRes.error)
+      ctx.ui?.notify?.(`Warning: failed to persist model sync: ${syncRes.error}`, "warning");
     setFooter(ctx, settings, runtime.getAttachment());
   }
   const matched = modelsRes.models.find((m) => m.id === validModelId);
-  const displayName = cleanOneLine(matched?.displayName || validModelId, validModelId, MAX_LABEL_CHARS);
+  const displayName = cleanOneLine(
+    matched?.displayName || validModelId,
+    validModelId,
+    MAX_LABEL_CHARS,
+  );
   const label = cleanOneLine(sessionLabel || agent.agentName || agent.agentId, agent.agentId, 60);
-  postCosmosNotice(pi, ctx, `Cosmos model for ${label} set to ${displayName} (${cleanOneLine(validModelId)}).`);
+  postCosmosNotice(
+    pi,
+    ctx,
+    `Cosmos model for ${label} set to ${displayName} (${cleanOneLine(validModelId)}).`,
+  );
 }
 
 async function refreshAttachedSessionImpl(
@@ -2225,7 +2562,10 @@ async function refreshAttachedSessionImpl(
   };
   const saveRes = trySaveAttachment(pi, syncEntry, runtime.onAttachment);
   if (saveRes.error) {
-    ctx.ui?.notify?.(`Refreshed Cosmos session ${cleanOneLine(agent.agentId)} [${agent.status}] (warning: ${saveRes.error}).`, "warning");
+    ctx.ui?.notify?.(
+      `Refreshed Cosmos session ${cleanOneLine(agent.agentId)} [${agent.status}] (warning: ${saveRes.error}).`,
+      "warning",
+    );
     return;
   }
   ctx.ui?.notify?.(
@@ -2242,7 +2582,12 @@ function detachSessionImpl(
   turnLock.abortCurrent("detach");
   turnLock.clearQueuedPrompt();
   deps.runtime.abortAndRotateLifecycle("detach");
-  const detachEntry: CosmosAttachmentEntry = { version: 1, action: "detach", agentId: null, updatedAt: new Date().toISOString() };
+  const detachEntry: CosmosAttachmentEntry = {
+    version: 1,
+    action: "detach",
+    agentId: null,
+    updatedAt: new Date().toISOString(),
+  };
   const saveRes = trySaveAttachment(deps.pi, detachEntry, deps.runtime.onAttachment);
   if (saveRes.error && !saveRes.saved) deps.runtime.onAttachment(detachEntry);
   if (saveRes.error) {
@@ -2286,7 +2631,10 @@ async function runSessionTagsImpl(
   }
   const rawAgentId = args?.trim() || flowDeps.runtime.getAttachment()?.agentId || "";
   if (!rawAgentId) {
-    ctx.ui?.notify?.("No Cosmos session specified or attached. Usage: /cosmos tags [agentId]", "warning");
+    ctx.ui?.notify?.(
+      "No Cosmos session specified or attached. Usage: /cosmos tags [agentId]",
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(rawAgentId, "agentId");
@@ -2294,22 +2642,29 @@ async function runSessionTagsImpl(
   const transport = await flowDeps.getTransport(ctx, settings);
   const currentAgent = await getAgent(transport, validAgentId, opSignal).catch(() => undefined);
   if (opSignal.aborted) return;
-  const tagInput = await promptTagMutationInput(ctx, validAgentId, currentAgent?.tags ?? [], opSignal);
+  const tagInput = await promptTagMutationInput(
+    ctx,
+    validAgentId,
+    currentAgent?.tags ?? [],
+    opSignal,
+  );
   if (!tagInput || opSignal.aborted) return;
 
   await runUiMutation({
     spec: sessionOpsMutationSpec,
-    input: tagInput.mode === "delete"
-      ? { action: "delete_tag", agentId: validAgentId, key: tagInput.key }
-      : { action: "set_tag", agentId: validAgentId, key: tagInput.key, value: tagInput.value },
+    input:
+      tagInput.mode === "delete"
+        ? { action: "delete_tag", agentId: validAgentId, key: tagInput.key }
+        : { action: "set_tag", agentId: validAgentId, key: tagInput.key, value: tagInput.value },
     deps: flowDeps,
     ctx,
     opSignal,
     transport,
     settings,
-    notifyMessage: () => tagInput.mode === "delete"
-      ? `Deleted tag "${cleanOneLine(tagInput.key)}" on Cosmos session ${cleanOneLine(validAgentId)}.`
-      : `Set tag "${cleanOneLine(tagInput.key)}=${cleanOneLine(tagInput.value, "", 80)}" on Cosmos session ${cleanOneLine(validAgentId)}.`,
+    notifyMessage: () =>
+      tagInput.mode === "delete"
+        ? `Deleted tag "${cleanOneLine(tagInput.key)}" on Cosmos session ${cleanOneLine(validAgentId)}.`
+        : `Set tag "${cleanOneLine(tagInput.key)}=${cleanOneLine(tagInput.value, "", 80)}" on Cosmos session ${cleanOneLine(validAgentId)}.`,
   });
 }
 
@@ -2321,20 +2676,28 @@ async function runRequestMcpImpl(
 ): Promise<void> {
   const opSignal = signal ?? flowDeps.runtime.getLifecycleSignal();
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Requesting an MCP server requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Requesting an MCP server requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const rawAgentId = args?.agentId?.trim() || flowDeps.runtime.getAttachment()?.agentId || "";
   if (!rawAgentId) {
-    ctx.ui?.notify?.("No Cosmos session specified or attached. Usage: /cosmos mcp-request [agentId] [mcpConfigId]", "warning");
+    ctx.ui?.notify?.(
+      "No Cosmos session specified or attached. Usage: /cosmos mcp-request [agentId] [mcpConfigId]",
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(rawAgentId, "agentId");
-  const rawMcpConfigId = args?.mcpConfigId?.trim() || await promptSingleLineInput(ctx, "MCP Config ID", {
-    placeholder: "Enter mcpConfigId…",
-    signal: opSignal,
-    treatBlankAsCancel: true,
-  });
+  const rawMcpConfigId =
+    args?.mcpConfigId?.trim() ||
+    (await promptSingleLineInput(ctx, "MCP Config ID", {
+      placeholder: "Enter mcpConfigId…",
+      signal: opSignal,
+      treatBlankAsCancel: true,
+    }));
   if (!rawMcpConfigId || opSignal.aborted) return;
   const validMcpConfigId = validateRequiredId(rawMcpConfigId, "mcpConfigId");
 
@@ -2344,9 +2707,10 @@ async function runRequestMcpImpl(
     deps: flowDeps,
     ctx,
     opSignal,
-    notifyMessage: (res) => res.action === "request_mcp_server"
-      ? `Requested MCP server ${cleanOneLine(validMcpConfigId)} for session ${cleanOneLine(validAgentId)} (status=${cleanOneLine(res.response.status, "unknown")}).`
-      : undefined,
+    notifyMessage: (res) =>
+      res.action === "request_mcp_server"
+        ? `Requested MCP server ${cleanOneLine(validMcpConfigId)} for session ${cleanOneLine(validAgentId)} (status=${cleanOneLine(res.response.status, "unknown")}).`
+        : undefined,
   });
 }
 
@@ -2358,12 +2722,19 @@ async function runRefreshGitImpl(
 ): Promise<void> {
   const opSignal = signal ?? flowDeps.runtime.getLifecycleSignal();
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Refreshing git credentials requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Refreshing git credentials requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const target = args?.trim()
     ? { agentId: validateRequiredId(args.trim(), "agentId") }
-    : await promptRefreshGitTarget(ctx, flowDeps.runtime.getAttachment()?.agentId ?? undefined, opSignal);
+    : await promptRefreshGitTarget(
+        ctx,
+        flowDeps.runtime.getAttachment()?.agentId ?? undefined,
+        opSignal,
+      );
   if (!target || opSignal.aborted) return;
   if (Boolean(target.agentId) === Boolean(target.daemonVmId)) {
     ctx.ui?.notify?.("Must specify exactly one target: agentId or daemonVmId.", "warning");
@@ -2388,7 +2759,9 @@ async function runRefreshGitImpl(
     { noun: "options", signal: opSignal },
   );
   if (skipCache === undefined || opSignal.aborted) return;
-  const targetLabel = target.agentId ? `agentId=${cleanOneLine(target.agentId)}` : `daemonVmId=${cleanOneLine(target.daemonVmId)}`;
+  const targetLabel = target.agentId
+    ? `agentId=${cleanOneLine(target.agentId)}`
+    : `daemonVmId=${cleanOneLine(target.daemonVmId)}`;
   await runUiMutation({
     spec: sessionOpsMutationSpec,
     input: {
@@ -2413,28 +2786,54 @@ async function showSessionActionsImpl(
   opSignal: AbortSignal,
   isPinned = false,
 ): Promise<void> {
-  const agent = typeof agentOrId === "string"
-    ? { agentId: agentOrId, agentName: "", archived: undefined }
-    : agentOrId;
+  const agent =
+    typeof agentOrId === "string"
+      ? { agentId: agentOrId, agentName: "", archived: undefined }
+      : agentOrId;
   const agentId = agent.agentId;
   const initialLabel = agent.agentName || agentId;
   const canMutate = isInteractiveTuiMainSession(ctx);
-  const options: Array<CosmosListItem<"transcript" | "workers" | "attach" | "subagent" | "send" | "model" | "rename" | "tags" | "mcp_request" | "refresh_git" | "archive_toggle" | "pin_toggle" | "delete">> = [
+  const options: Array<
+    CosmosListItem<
+      | "transcript"
+      | "workers"
+      | "attach"
+      | "subagent"
+      | "send"
+      | "model"
+      | "rename"
+      | "tags"
+      | "mcp_request"
+      | "refresh_git"
+      | "archive_toggle"
+      | "pin_toggle"
+      | "delete"
+    >
+  > = [
     { label: "View transcript", value: "transcript" },
     { label: "View worker sessions", value: "workers" },
     { label: "Attach to this OMP branch", value: "attach" },
-    ...(canMutate ? [
-      { label: "Open as OMP subagent (agent://)", value: "subagent" as const },
-      { label: "Send follow-up message", value: "send" as const },
-      { label: "Change model", value: "model" as const },
-      { label: "Rename session", value: "rename" as const },
-      { label: "Manage tags", value: "tags" as const },
-      { label: "Request MCP server", value: "mcp_request" as const },
-      { label: "Refresh git credentials", value: "refresh_git" as const },
-      { label: agent.archived ? "Unarchive session" : "Archive session", value: "archive_toggle" as const },
-      { label: isPinned ? "Unpin session" : "Pin session", value: "pin_toggle" as const },
-      { label: "Delete session", description: "DESTRUCTIVE — requires one-shot approval", value: "delete" as const },
-    ] : []),
+    ...(canMutate
+      ? [
+          { label: "Open as OMP subagent (agent://)", value: "subagent" as const },
+          { label: "Send follow-up message", value: "send" as const },
+          { label: "Change model", value: "model" as const },
+          { label: "Rename session", value: "rename" as const },
+          { label: "Manage tags", value: "tags" as const },
+          { label: "Request MCP server", value: "mcp_request" as const },
+          { label: "Refresh git credentials", value: "refresh_git" as const },
+          {
+            label: agent.archived ? "Unarchive session" : "Archive session",
+            value: "archive_toggle" as const,
+          },
+          { label: isPinned ? "Unpin session" : "Pin session", value: "pin_toggle" as const },
+          {
+            label: "Delete session",
+            description: "DESTRUCTIVE — requires one-shot approval",
+            value: "delete" as const,
+          },
+        ]
+      : []),
   ];
   const action = await pickFromList(
     ctx,
@@ -2444,24 +2843,36 @@ async function showSessionActionsImpl(
   );
   if (!action || opSignal.aborted) return;
   if (action === "transcript") return viewTranscriptImpl(deps, ctx, agentId, opSignal);
-  if (action === "workers") return runViewWorkerSessions(flowDeps, ctx, agentId, opSignal, initialLabel);
+  if (action === "workers")
+    return runViewWorkerSessions(flowDeps, ctx, agentId, opSignal, initialLabel);
   if (action === "attach") return attachSessionImpl(deps, ctx, agentId, opSignal);
   if (action === "subagent") {
     const settings = deps.loadSettings(ctx);
     const transport = await deps.getTransport(ctx, settings);
-    const fullAgent = typeof agentOrId !== "string" && "status" in agentOrId
-      ? agentOrId
-      : await getAgent(transport, agentId, opSignal);
+    const fullAgent =
+      typeof agentOrId !== "string" && "status" in agentOrId
+        ? agentOrId
+        : await getAgent(transport, agentId, opSignal);
     if (opSignal.aborted) return;
     await runOpenAsSubagent(fullAgent, { deps: flowDeps, ctx, opSignal, transport, settings });
     return;
   }
-  if (action === "model") return runChangeModelImpl(deps, ctx, agentId, undefined, opSignal, initialLabel);
-  if (action === "rename") return runRenameSession(flowDeps, ctx, agentId, undefined, opSignal, agent.agentName || undefined);
+  if (action === "model")
+    return runChangeModelImpl(deps, ctx, agentId, undefined, opSignal, initialLabel);
+  if (action === "rename")
+    return runRenameSession(
+      flowDeps,
+      ctx,
+      agentId,
+      undefined,
+      opSignal,
+      agent.agentName || undefined,
+    );
   if (action === "tags") return runSessionTagsImpl(flowDeps, agentId, ctx, opSignal);
   if (action === "mcp_request") return runRequestMcpImpl(flowDeps, { agentId }, ctx, opSignal);
   if (action === "refresh_git") return runRefreshGitImpl(flowDeps, agentId, ctx, opSignal);
-  if (action === "archive_toggle") return runArchiveSession(flowDeps, ctx, agentId, !agent.archived, opSignal);
+  if (action === "archive_toggle")
+    return runArchiveSession(flowDeps, ctx, agentId, !agent.archived, opSignal);
   if (action === "pin_toggle") return runPinSession(flowDeps, ctx, agentId, !isPinned, opSignal);
   if (action === "delete") return runDeleteSession(flowDeps, ctx, agentId, opSignal);
   return runSendFollowUpImpl(deps, flowDeps, turnLock, ctx, agentId, opSignal, initialLabel);
@@ -2496,7 +2907,11 @@ async function browseSessionsImpl(
     }
   }
 
-  const fetchPage = async (query: string | undefined, cursor: string | undefined, signal: AbortSignal) => {
+  const fetchPage = async (
+    query: string | undefined,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ) => {
     const res = await listAgents(transport, {
       spaceId,
       expertId,
@@ -2509,15 +2924,23 @@ async function browseSessionsImpl(
     let counts: Record<string, number> = {};
     if (res.agents.length > 0) {
       try {
-        counts = await batchGetMessageCounts(transport, res.agents.map((agent) => agent.agentId), signal);
+        counts = await batchGetMessageCounts(
+          transport,
+          res.agents.map((agent) => agent.agentId),
+          signal,
+        );
       } catch {
         counts = {};
       }
     }
-    const ordered = [...res.agents].sort((a, b) => (pinnedIds.has(a.agentId) ? 0 : 1) - (pinnedIds.has(b.agentId) ? 0 : 1));
+    const ordered = [...res.agents].sort(
+      (a, b) => (pinnedIds.has(a.agentId) ? 0 : 1) - (pinnedIds.has(b.agentId) ? 0 : 1),
+    );
     const next = res.hasMore && res.nextPageToken ? res.nextPageToken : undefined;
     return {
-      items: ordered.map((agent) => formatSessionListItem(agent, counts[agent.agentId], pinnedIds.has(agent.agentId))),
+      items: ordered.map((agent) =>
+        formatSessionListItem(agent, counts[agent.agentId], pinnedIds.has(agent.agentId)),
+      ),
       ...(next ? { next } : {}),
     };
   };
@@ -2528,23 +2951,35 @@ async function browseSessionsImpl(
     ...(includeArchived ? ["incl. archived"] : []),
   ].join(" · ");
 
-  const picked = typeof ctx.ui?.searchSelect === "function"
-    ? await ctx.ui.searchSelect<CosmosAgent>(
-        cleanOneLine(title, "Cosmos Sessions", MAX_LABEL_CHARS),
-        {
-          noun: "sessions",
-          placeholder: "Search sessions…",
-          minQueryLength: 0,
-          search: async (query, cursor, signal) => {
-            const page = await fetchPage(query.trim(), cursor, signal);
-            return { items: page.items.map(toPickerItem), ...(page.next ? { next: page.next } : {}) };
+  const picked =
+    typeof ctx.ui?.searchSelect === "function"
+      ? await ctx.ui.searchSelect<CosmosAgent>(
+          cleanOneLine(title, "Cosmos Sessions", MAX_LABEL_CHARS),
+          {
+            noun: "sessions",
+            placeholder: "Search sessions…",
+            minQueryLength: 0,
+            search: async (query, cursor, signal) => {
+              const page = await fetchPage(query.trim(), cursor, signal);
+              return {
+                items: page.items.map(toPickerItem),
+                ...(page.next ? { next: page.next } : {}),
+              };
+            },
           },
-        },
-        { signal: opSignal },
-      )
-    : await pickSessionFromFallbackList(ctx, title, opSignal, fetchPage);
+          { signal: opSignal },
+        )
+      : await pickSessionFromFallbackList(ctx, title, opSignal, fetchPage);
   if (!picked || opSignal.aborted) return;
-  await showSessionActionsImpl(deps, flowDeps, turnLock, ctx, picked, opSignal, pinnedIds.has(picked.agentId));
+  await showSessionActionsImpl(
+    deps,
+    flowDeps,
+    turnLock,
+    ctx,
+    picked,
+    opSignal,
+    pinnedIds.has(picked.agentId),
+  );
 }
 
 async function promptSessionFiltersImpl(
@@ -2558,15 +2993,29 @@ async function promptSessionFiltersImpl(
     ctx,
     "Filter Cloud Sessions",
     [
-      { label: "Include archived sessions", description: "Browse active and archived sessions", value: "archived" as const },
-      { label: "Filter by Expert", description: "Pick an Expert to filter its sessions", value: "expert" as const },
-      { label: "Filter by Expert (include archived)", description: "Pick an Expert including archived sessions", value: "expert_archived" as const },
+      {
+        label: "Include archived sessions",
+        description: "Browse active and archived sessions",
+        value: "archived" as const,
+      },
+      {
+        label: "Filter by Expert",
+        description: "Pick an Expert to filter its sessions",
+        value: "expert" as const,
+      },
+      {
+        label: "Filter by Expert (include archived)",
+        description: "Pick an Expert including archived sessions",
+        value: "expert_archived" as const,
+      },
     ],
     { noun: "filters", signal: opSignal },
   );
   if (!mode || opSignal.aborted) return;
   if (mode === "archived") {
-    await browseSessionsImpl(deps, flowDeps, turnLock, ctx, undefined, opSignal, { includeArchived: true });
+    await browseSessionsImpl(deps, flowDeps, turnLock, ctx, undefined, opSignal, {
+      includeArchived: true,
+    });
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -2577,10 +3026,15 @@ async function promptSessionFiltersImpl(
   if (loaded.truncated) {
     ctx.ui?.notify?.("Expert list truncated to first 20 pages.", "warning");
   }
-  const pickedExpert = await pickFromList(ctx, "Filter Sessions by Expert", loaded.experts.map(deps.formatExpertListItem), {
-    noun: "experts",
-    signal: opSignal,
-  });
+  const pickedExpert = await pickFromList(
+    ctx,
+    "Filter Sessions by Expert",
+    loaded.experts.map(deps.formatExpertListItem),
+    {
+      noun: "experts",
+      signal: opSignal,
+    },
+  );
   if (!pickedExpert || opSignal.aborted) return;
   await browseSessionsImpl(deps, flowDeps, turnLock, ctx, undefined, opSignal, {
     includeArchived: mode === "expert_archived",
@@ -2594,8 +3048,11 @@ async function promptSessionFiltersImpl(
  */
 export function createSessionFlows(deps: SessionFlowsDeps) {
   const turnLock = deps.runtime.turnLock;
-  const attachSession = (ctx: CosmosCommandContextLike, rawAgentId: string, opSignal: AbortSignal) =>
-    attachSessionImpl(deps, ctx, rawAgentId, opSignal);
+  const attachSession = (
+    ctx: CosmosCommandContextLike,
+    rawAgentId: string,
+    opSignal: AbortSignal,
+  ) => attachSessionImpl(deps, ctx, rawAgentId, opSignal);
   const viewTranscript = (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) =>
     viewTranscriptImpl(deps, ctx, agentId, opSignal);
   const detachSession = (ctx: CosmosCommandContextLike) => detachSessionImpl(deps, turnLock, ctx);
@@ -2612,26 +3069,55 @@ export function createSessionFlows(deps: SessionFlowsDeps) {
   };
   return {
     flowDeps,
-    runSendFollowUp: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal, initialLabel?: string) =>
-      runSendFollowUpImpl(deps, flowDeps, turnLock, ctx, agentId, opSignal, initialLabel),
+    runSendFollowUp: (
+      ctx: CosmosCommandContextLike,
+      agentId: string,
+      opSignal: AbortSignal,
+      initialLabel?: string,
+    ) => runSendFollowUpImpl(deps, flowDeps, turnLock, ctx, agentId, opSignal, initialLabel),
     attachSession,
-    runChangeModel: (ctx: CosmosCommandContextLike, agentId: string, explicitModelId: string | undefined, opSignal: AbortSignal, sessionLabel?: string) =>
-      runChangeModelImpl(deps, ctx, agentId, explicitModelId, opSignal, sessionLabel),
-    refreshAttachedSession: (ctx: CosmosCommandContextLike, attached: CosmosAttachmentState, opSignal: AbortSignal) =>
-      refreshAttachedSessionImpl(deps, ctx, attached, opSignal),
+    runChangeModel: (
+      ctx: CosmosCommandContextLike,
+      agentId: string,
+      explicitModelId: string | undefined,
+      opSignal: AbortSignal,
+      sessionLabel?: string,
+    ) => runChangeModelImpl(deps, ctx, agentId, explicitModelId, opSignal, sessionLabel),
+    refreshAttachedSession: (
+      ctx: CosmosCommandContextLike,
+      attached: CosmosAttachmentState,
+      opSignal: AbortSignal,
+    ) => refreshAttachedSessionImpl(deps, ctx, attached, opSignal),
     detachSession,
     viewTranscript,
-    showSessionActions: (ctx: CosmosCommandContextLike, agentOrId: string | CosmosAgent | Pick<CosmosAgent, "agentId" | "agentName" | "archived">, opSignal: AbortSignal, isPinned = false) =>
-      showSessionActionsImpl(deps, flowDeps, turnLock, ctx, agentOrId, opSignal, isPinned),
-    browseSessions: (ctx: CosmosCommandContextLike, filter: string | undefined, opSignal: AbortSignal, opts: BrowseSessionsOptions = {}) =>
-      browseSessionsImpl(deps, flowDeps, turnLock, ctx, filter, opSignal, opts),
+    showSessionActions: (
+      ctx: CosmosCommandContextLike,
+      agentOrId: string | CosmosAgent | Pick<CosmosAgent, "agentId" | "agentName" | "archived">,
+      opSignal: AbortSignal,
+      isPinned = false,
+    ) => showSessionActionsImpl(deps, flowDeps, turnLock, ctx, agentOrId, opSignal, isPinned),
+    browseSessions: (
+      ctx: CosmosCommandContextLike,
+      filter: string | undefined,
+      opSignal: AbortSignal,
+      opts: BrowseSessionsOptions = {},
+    ) => browseSessionsImpl(deps, flowDeps, turnLock, ctx, filter, opSignal, opts),
     promptSessionFilters: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) =>
       promptSessionFiltersImpl(deps, flowDeps, turnLock, ctx, opSignal),
-    runSessionTagsCommand: (args: string | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) =>
-      runSessionTagsImpl(flowDeps, args, ctx, signal),
-    runRequestMcpCommand: (args: RequestMcpArgs | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) =>
-      runRequestMcpImpl(flowDeps, args, ctx, signal),
-    runRefreshGitCommand: (args: string | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) =>
-      runRefreshGitImpl(flowDeps, args, ctx, signal),
+    runSessionTagsCommand: (
+      args: string | undefined,
+      ctx: CosmosCommandContextLike,
+      signal?: AbortSignal,
+    ) => runSessionTagsImpl(flowDeps, args, ctx, signal),
+    runRequestMcpCommand: (
+      args: RequestMcpArgs | undefined,
+      ctx: CosmosCommandContextLike,
+      signal?: AbortSignal,
+    ) => runRequestMcpImpl(flowDeps, args, ctx, signal),
+    runRefreshGitCommand: (
+      args: string | undefined,
+      ctx: CosmosCommandContextLike,
+      signal?: AbortSignal,
+    ) => runRefreshGitImpl(flowDeps, args, ctx, signal),
   };
 }

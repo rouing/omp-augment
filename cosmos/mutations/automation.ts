@@ -87,7 +87,11 @@ export interface ManageSkillsInput {
 
 /** Discriminated result union returned by `manageSkillsMutationSpec`. */
 export type ManageSkillsResult =
-  | { readonly action: "create"; readonly skill: CosmosSkill; readonly version?: CosmosSkillVersion }
+  | {
+      readonly action: "create";
+      readonly skill: CosmosSkill;
+      readonly version?: CosmosSkillVersion;
+    }
   | { readonly action: "preview_import"; readonly preview: CosmosSkillImportPreview }
   | { readonly action: "import"; readonly result: CosmosSkillImportResult }
   | {
@@ -276,8 +280,13 @@ function validateEventSourceConfig(
   fieldName: string,
   mode: "create" | "patch",
 ): Record<string, unknown> {
-  if (eventSourceType === "unknown" || !Object.hasOwn(EVENT_SOURCE_CONFIG_ALLOWLIST, eventSourceType)) {
-    throw new Error(`Unsupported eventSourceType "${cleanOneLine(eventSourceType, "unknown", 40)}" for ${fieldName}.`);
+  if (
+    eventSourceType === "unknown" ||
+    !Object.hasOwn(EVENT_SOURCE_CONFIG_ALLOWLIST, eventSourceType)
+  ) {
+    throw new Error(
+      `Unsupported eventSourceType "${cleanOneLine(eventSourceType, "unknown", 40)}" for ${fieldName}.`,
+    );
   }
   if (mode === "create" && eventSourceType === "pagerduty") {
     throw new Error(
@@ -328,11 +337,15 @@ function validateEventSourceSection(
   if (rule.requiredField === undefined) return;
   const hasRequired = Object.hasOwn(section, rule.requiredField);
   if (mode === "create" && !hasRequired) {
-    throw new Error(`Invalid ${fieldName}.${rule.topKey}.${rule.requiredField}: required non-blank string.`);
+    throw new Error(
+      `Invalid ${fieldName}.${rule.topKey}.${rule.requiredField}: required non-blank string.`,
+    );
   }
   const reqVal = section[rule.requiredField];
   if (hasRequired && (typeof reqVal !== "string" || reqVal.trim().length === 0)) {
-    throw new Error(`Invalid ${fieldName}.${rule.topKey}.${rule.requiredField}: must be a non-blank string.`);
+    throw new Error(
+      `Invalid ${fieldName}.${rule.topKey}.${rule.requiredField}: must be a non-blank string.`,
+    );
   }
 }
 
@@ -341,7 +354,9 @@ function validateEventFilter(raw: unknown): Record<string, unknown> | undefined 
   const record = assertCleanTriggerObject(raw, "eventFilter");
   for (const key of Object.keys(record)) {
     if (RESERVED_WORKFLOW_KEYS.has(canonicalizeKey(key))) {
-      throw new Error(`Invalid eventFilter: forbidden top-level key "${cleanOneLine(key, key, 80)}".`);
+      throw new Error(
+        `Invalid eventFilter: forbidden top-level key "${cleanOneLine(key, key, 80)}".`,
+      );
     }
   }
   return record;
@@ -364,9 +379,10 @@ function validateSkillFiles(raw: unknown): CosmosSkillFile[] {
   });
 }
 
-function validateSpaceScope(
-  params: Record<string, unknown>,
-): { spaceIds?: string[]; allSpaces?: boolean } {
+function validateSpaceScope(params: Record<string, unknown>): {
+  spaceIds?: string[];
+  allSpaces?: boolean;
+} {
   const allSpaces = readOptionalBoolean(params, "allSpaces");
   let spaceIds: string[] | undefined;
   if (params.spaceIds !== undefined) {
@@ -397,7 +413,9 @@ function validateStringArray(raw: unknown, fieldName: string, maxItemChars?: num
 
 function validateEventSourceType(raw: unknown): Exclude<CosmosEventSourceType, "unknown"> {
   if (typeof raw !== "string" || !KNOWN_EVENT_SOURCE_TYPE_SET.has(raw)) {
-    throw new Error(`Invalid eventSourceType: expected one of ${KNOWN_EVENT_SOURCE_TYPES.join(", ")}.`);
+    throw new Error(
+      `Invalid eventSourceType: expected one of ${KNOWN_EVENT_SOURCE_TYPES.join(", ")}.`,
+    );
   }
   return raw as Exclude<CosmosEventSourceType, "unknown">;
 }
@@ -420,13 +438,11 @@ export function validateWebhookType(raw: unknown, requireCreatable: boolean): Co
 function buildSkillFileDisclosureFields(files: readonly CosmosSkillFile[]): ApprovalPromptField[] {
   return [
     { label: "File Paths", value: "", kind: "json", json: files.map((file) => file.path) },
-    ...files.map(
-      (file): ApprovalPromptField => ({
-        label: `File Content: ${cleanOneLine(file.path, "(unnamed)", 120)}`,
-        value: file.content,
-        kind: "payload",
-      }),
-    ),
+    ...files.map((file): ApprovalPromptField => ({
+      label: `File Content: ${cleanOneLine(file.path, "(unnamed)", 120)}`,
+      value: file.content,
+      kind: "payload",
+    })),
   ];
 }
 
@@ -434,7 +450,10 @@ function formatBooleanTransition(current: boolean | undefined, next: boolean): s
   return `${current === undefined ? "unknown" : String(current)} → ${String(next)}`;
 }
 
-function buildScopeFields(scope: { spaceIds?: string[]; allSpaces?: boolean }): ApprovalPromptField[] {
+function buildScopeFields(scope: {
+  spaceIds?: string[];
+  allSpaces?: boolean;
+}): ApprovalPromptField[] {
   return scope.allSpaces
     ? [{ label: "Scope", value: "ALL SPACES (org-wide visibility)" }]
     : [{ label: "Space IDs", value: "", kind: "json", json: scope.spaceIds }];
@@ -451,7 +470,9 @@ function prepareCreateSkill(
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "create", exact: true },
     ...buildScopeFields(scope),
-    ...(changeNote !== undefined ? [{ label: "Change Note", value: changeNote, kind: "payload" as const }] : []),
+    ...(changeNote !== undefined
+      ? [{ label: "Change Note", value: changeNote, kind: "payload" as const }]
+      : []),
     ...buildSkillFileDisclosureFields(files),
   ];
   return preparedMutation({
@@ -465,7 +486,11 @@ function prepareCreateSkill(
         allSpaces: scope.allSpaces,
         signal: opSignal,
       });
-      return { action: "create", skill: res.skill, ...(res.version ? { version: res.version } : {}) };
+      return {
+        action: "create",
+        skill: res.skill,
+        ...(res.version ? { version: res.version } : {}),
+      };
     },
   });
 }
@@ -550,7 +575,10 @@ async function prepareImportSkills(
       actionLabel: "Import Cosmos Skills",
       fields,
       ...(overwrites.length > 0
-        ? { header: "OVERWRITE WARNING: One or more selected skill paths match existing Cosmos skills and may overwrite them." }
+        ? {
+            header:
+              "OVERWRITE WARNING: One or more selected skill paths match existing Cosmos skills and may overwrite them.",
+          }
         : {}),
     },
     ambiguousNote: "some skills may already have been imported",
@@ -576,9 +604,14 @@ async function prepareProposeSkillVersion(
   const skillId = validateRequiredId(params.skillId, "skillId");
   const files = validateSkillFiles(params.files);
   const changeNote = readOptionalString(params, "changeNote");
-  const expectedResourceVersion = params.expectedResourceVersion !== undefined
-    ? requireNonNegativeSafeInt(params.expectedResourceVersion, "expectedResourceVersion", "cosmos_manage_skills")
-    : undefined;
+  const expectedResourceVersion =
+    params.expectedResourceVersion !== undefined
+      ? requireNonNegativeSafeInt(
+          params.expectedResourceVersion,
+          "expectedResourceVersion",
+          "cosmos_manage_skills",
+        )
+      : undefined;
   const detail = await getSkill(transport, skillId, signal);
   if (
     expectedResourceVersion !== undefined &&
@@ -596,10 +629,14 @@ async function prepareProposeSkillVersion(
       if (!latestVersion || v.number > latestVersion.number) latestVersion = v;
     }
   }
-  const existingByPath = new Map((latestVersion?.files ?? []).map((file) => [file.path, file.content]));
+  const existingByPath = new Map(
+    (latestVersion?.files ?? []).map((file) => [file.path, file.content]),
+  );
   const changedPaths = files
     .filter((file) => existingByPath.get(file.path) !== file.content)
-    .map((file) => (existingByPath.has(file.path) ? `[edited] ${file.path}` : `[added] ${file.path}`));
+    .map((file) =>
+      existingByPath.has(file.path) ? `[edited] ${file.path}` : `[added] ${file.path}`,
+    );
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "propose_version", exact: true },
     { label: "Skill ID", value: detail.skill.skillId, exact: true },
@@ -607,7 +644,9 @@ async function prepareProposeSkillVersion(
     ...(lockedResourceVersion !== undefined
       ? [{ label: "Expected Resource Version", value: String(lockedResourceVersion) }]
       : []),
-    ...(changeNote !== undefined ? [{ label: "Change Note", value: changeNote, kind: "payload" as const }] : []),
+    ...(changeNote !== undefined
+      ? [{ label: "Change Note", value: changeNote, kind: "payload" as const }]
+      : []),
     ...(changedPaths.length > 0
       ? [{ label: "Changed Files", value: "", kind: "json" as const, json: changedPaths }]
       : []),
@@ -624,7 +663,11 @@ async function prepareProposeSkillVersion(
         expectedResourceVersion: lockedResourceVersion,
         signal: opSignal,
       });
-      return { action: "propose_version", skill: res.skill, ...(res.version ? { version: res.version } : {}) };
+      return {
+        action: "propose_version",
+        skill: res.skill,
+        ...(res.version ? { version: res.version } : {}),
+      };
     },
   });
 }
@@ -640,7 +683,9 @@ export const manageSkillsMutationSpec: CosmosMutationSpec<ManageSkillsInput, Man
     if (action === "preview_import") return preparePreviewSkillImport(params, transport);
     if (action === "import") return prepareImportSkills(params, transport, signal);
     if (action === "propose_version") return prepareProposeSkillVersion(params, transport, signal);
-    throw new Error('Invalid action: expected "create", "preview_import", "import", or "propose_version".');
+    throw new Error(
+      'Invalid action: expected "create", "preview_import", "import", or "propose_version".',
+    );
   },
 };
 
@@ -661,7 +706,9 @@ function prepareCreateEventSource(
     { label: "Action", value: "create_event_source", exact: true },
     { label: "Name", value: name, exact: true },
     { label: "Event Source Type", value: eventSourceType, exact: true },
-    ...(desiredSlug !== undefined ? [{ label: "Desired Slug", value: desiredSlug, exact: true }] : []),
+    ...(desiredSlug !== undefined
+      ? [{ label: "Desired Slug", value: desiredSlug, exact: true }]
+      : []),
     { label: "Config", value: "", kind: "json", json: config },
   ];
   return preparedMutation({
@@ -699,10 +746,15 @@ async function preparePatchEventSource(
   const active = readOptionalBoolean(params, "active");
   const hasConfigPatch = params.configPatch !== undefined;
   if (name === undefined && active === undefined && !hasConfigPatch) {
-    throw new Error("Invalid patch_event_source: specify at least one of name, active, or configPatch.");
+    throw new Error(
+      "Invalid patch_event_source: specify at least one of name, active, or configPatch.",
+    );
   }
   const current = await getEventSource(transport, eventSourceId, signal);
-  if (current.resourceVersion === undefined || current.resourceVersion !== expectedResourceVersion) {
+  if (
+    current.resourceVersion === undefined ||
+    current.resourceVersion !== expectedResourceVersion
+  ) {
     return cancelledMutation(
       `Event source ${eventSourceId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion ?? "missing"}).`,
     );
@@ -720,7 +772,10 @@ async function preparePatchEventSource(
     { label: "Event Source ID", value: current.eventSourceId, exact: true },
     { label: "Event Source Type", value: current.eventSourceType, exact: true },
     { label: "Current Name", value: current.name, exact: true },
-    { label: "Current Active", value: current.active === undefined ? "unknown" : String(current.active) },
+    {
+      label: "Current Active",
+      value: current.active === undefined ? "unknown" : String(current.active),
+    },
     { label: "Expected Resource Version", value: String(expectedResourceVersion) },
     ...(name !== undefined ? [{ label: "New Name", value: name, exact: true }] : []),
     ...(active !== undefined
@@ -770,9 +825,14 @@ async function prepareCreateWorkflow(
   const overrideAutoCleanupOnIdle = readOptionalBoolean(params, "overrideAutoCleanupOnIdle");
   const initialInstructions = readOptionalString(params, "initialInstructions");
   const actorUserId = validateOptionalId(params.actorUserId, "actorUserId");
-  const perMinuteCreateAgentLimit = params.perMinuteCreateAgentLimit !== undefined
-    ? requireNonNegativeSafeInt(params.perMinuteCreateAgentLimit, "perMinuteCreateAgentLimit", "cosmos_manage_triggers")
-    : undefined;
+  const perMinuteCreateAgentLimit =
+    params.perMinuteCreateAgentLimit !== undefined
+      ? requireNonNegativeSafeInt(
+          params.perMinuteCreateAgentLimit,
+          "perMinuteCreateAgentLimit",
+          "cosmos_manage_triggers",
+        )
+      : undefined;
   const [expert, eventSource] = await Promise.all([
     getExpert(transport, expertId, signal),
     getEventSource(transport, eventSourceId, signal),
@@ -783,24 +843,38 @@ async function prepareCreateWorkflow(
     { label: "Event Source ID", value: eventSource.eventSourceId, exact: true },
     { label: "Event Source Name", value: eventSource.name, exact: true },
     { label: "Event Source Type", value: eventSource.eventSourceType, exact: true },
-    { label: "Event Source Active", value: eventSource.active === undefined ? "unknown" : String(eventSource.active) },
+    {
+      label: "Event Source Active",
+      value: eventSource.active === undefined ? "unknown" : String(eventSource.active),
+    },
     ...buildExpertLaunchDisclosureFields(expert, { expertId }),
     { label: "Enabled", value: String(enabled) },
-    ...(desiredSlug !== undefined ? [{ label: "Desired Slug", value: desiredSlug, exact: true }] : []),
-    ...(actorUserId !== undefined ? [{ label: "Actor User ID", value: actorUserId, exact: true }] : []),
+    ...(desiredSlug !== undefined
+      ? [{ label: "Desired Slug", value: desiredSlug, exact: true }]
+      : []),
+    ...(actorUserId !== undefined
+      ? [{ label: "Actor User ID", value: actorUserId, exact: true }]
+      : []),
     ...(overrideAutoCleanupOnIdle !== undefined
       ? [{ label: "Override Auto Cleanup On Idle", value: String(overrideAutoCleanupOnIdle) }]
       : []),
     ...(perMinuteCreateAgentLimit !== undefined
-      ? [{
-          label: "Per-Minute Create Agent Limit",
-          value: perMinuteCreateAgentLimit === 0 ? "0 (clears limit)" : String(perMinuteCreateAgentLimit),
-        }]
+      ? [
+          {
+            label: "Per-Minute Create Agent Limit",
+            value:
+              perMinuteCreateAgentLimit === 0
+                ? "0 (clears limit)"
+                : String(perMinuteCreateAgentLimit),
+          },
+        ]
       : []),
     ...(eventFilter !== undefined
       ? [{ label: "Event Filter", value: "", kind: "json" as const, json: eventFilter }]
       : []),
-    ...(description !== undefined ? [{ label: "Description", value: description, kind: "payload" as const }] : []),
+    ...(description !== undefined
+      ? [{ label: "Description", value: description, kind: "payload" as const }]
+      : []),
     ...(initialInstructions !== undefined
       ? [{ label: "Initial Instructions", value: initialInstructions, kind: "payload" as const }]
       : []),
@@ -840,7 +914,14 @@ function buildUpdateWorkflowFields(
     perMinuteCreateAgentLimit?: number;
   },
 ): ApprovalPromptField[] {
-  const { name, enabled, overrideAutoCleanupOnIdle, initialInstructions, actorUserId, perMinuteCreateAgentLimit } = patch;
+  const {
+    name,
+    enabled,
+    overrideAutoCleanupOnIdle,
+    initialInstructions,
+    actorUserId,
+    perMinuteCreateAgentLimit,
+  } = patch;
   return [
     { label: "Action", value: "update_workflow", exact: true },
     { label: "Workflow ID", value: current.workflowId, exact: true },
@@ -851,10 +932,12 @@ function buildUpdateWorkflowFields(
       ? [{ label: "Enabled Change", value: formatBooleanTransition(current.enabled, enabled) }]
       : []),
     ...(overrideAutoCleanupOnIdle !== undefined
-      ? [{
-          label: "Override Auto Cleanup On Idle Change",
-          value: `${String(current.overrideAutoCleanupOnIdle ?? "unset")} → ${String(overrideAutoCleanupOnIdle)}`,
-        }]
+      ? [
+          {
+            label: "Override Auto Cleanup On Idle Change",
+            value: `${String(current.overrideAutoCleanupOnIdle ?? "unset")} → ${String(overrideAutoCleanupOnIdle)}`,
+          },
+        ]
       : []),
     ...(actorUserId !== undefined
       ? [
@@ -863,15 +946,26 @@ function buildUpdateWorkflowFields(
         ]
       : []),
     ...(perMinuteCreateAgentLimit !== undefined
-      ? [{
-          label: "Per-Minute Create Agent Limit Change",
-          value: `${String(current.perMinuteCreateAgentLimit ?? "unset")} → ${perMinuteCreateAgentLimit === 0 ? "0 (clears limit)" : String(perMinuteCreateAgentLimit)}`,
-        }]
+      ? [
+          {
+            label: "Per-Minute Create Agent Limit Change",
+            value: `${String(current.perMinuteCreateAgentLimit ?? "unset")} → ${perMinuteCreateAgentLimit === 0 ? "0 (clears limit)" : String(perMinuteCreateAgentLimit)}`,
+          },
+        ]
       : []),
     ...(initialInstructions !== undefined
       ? [
-          { label: "Current Initial Instructions", value: current.initialInstructions || "(none)", kind: "payload" as const, existingValue: true },
-          { label: "New Initial Instructions", value: initialInstructions, kind: "payload" as const },
+          {
+            label: "Current Initial Instructions",
+            value: current.initialInstructions || "(none)",
+            kind: "payload" as const,
+            existingValue: true,
+          },
+          {
+            label: "New Initial Instructions",
+            value: initialInstructions,
+            kind: "payload" as const,
+          },
         ]
       : []),
   ];
@@ -890,20 +984,31 @@ async function prepareUpdateWorkflow(
     "cosmos_manage_triggers",
   );
   const patch = {
-    name: validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true }),
+    name: validateSingleLineInput(params.name, "name", {
+      maxLength: MAX_AGENT_NAME_CHARS,
+      displayName: true,
+    }),
     enabled: readOptionalBoolean(params, "enabled"),
     overrideAutoCleanupOnIdle: readOptionalBoolean(params, "overrideAutoCleanupOnIdle"),
     initialInstructions: readOptionalString(params, "initialInstructions"),
     actorUserId: validateOptionalId(params.actorUserId, "actorUserId"),
-    perMinuteCreateAgentLimit: params.perMinuteCreateAgentLimit !== undefined
-      ? requireNonNegativeSafeInt(params.perMinuteCreateAgentLimit, "perMinuteCreateAgentLimit", "cosmos_manage_triggers")
-      : undefined,
+    perMinuteCreateAgentLimit:
+      params.perMinuteCreateAgentLimit !== undefined
+        ? requireNonNegativeSafeInt(
+            params.perMinuteCreateAgentLimit,
+            "perMinuteCreateAgentLimit",
+            "cosmos_manage_triggers",
+          )
+        : undefined,
   };
   if (Object.values(patch).every((value) => value === undefined)) {
     throw new Error("Invalid update_workflow: specify at least one field to update.");
   }
   const current = await getWorkflow(transport, workflowId, signal);
-  if (current.resourceVersion === undefined || current.resourceVersion !== expectedResourceVersion) {
+  if (
+    current.resourceVersion === undefined ||
+    current.resourceVersion !== expectedResourceVersion
+  ) {
     return cancelledMutation(
       `Workflow ${workflowId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion ?? "missing"}).`,
     );
@@ -916,7 +1021,12 @@ async function prepareUpdateWorkflow(
     ambiguousNote: "the workflow may already have been updated",
     dispatch: async (_freshSettings, opSignal) => ({
       action: "update_workflow",
-      workflow: await updateWorkflow(transport, { workflowId, expectedResourceVersion, ...patch, signal: opSignal }),
+      workflow: await updateWorkflow(transport, {
+        workflowId,
+        expectedResourceVersion,
+        ...patch,
+        signal: opSignal,
+      }),
     }),
   });
 }
@@ -926,7 +1036,10 @@ async function prepareUpdateWorkflow(
  * Enforces strict per-type non-secret config allowlists; rejects secret-like keys and
  * PagerDuty creation (which requires a TUI-only `routing_key`).
  */
-export const manageTriggersMutationSpec: CosmosMutationSpec<ManageTriggersInput, ManageTriggersResult> = {
+export const manageTriggersMutationSpec: CosmosMutationSpec<
+  ManageTriggersInput,
+  ManageTriggersResult
+> = {
   channel: "shared",
   actionLabel: "Cosmos trigger mutation",
   prepare: async ({ input, transport, signal }) => {
@@ -946,7 +1059,9 @@ function parseCapturedHeaders(raw: unknown): string[] | undefined {
   if (raw === undefined) return undefined;
   const headers = validateStringArray(raw, "capturedHeaders", MAX_WEBHOOK_HEADER_NAME_CHARS);
   if (headers.length > MAX_WEBHOOK_CAPTURED_HEADERS) {
-    throw new Error(`Invalid capturedHeaders: at most ${MAX_WEBHOOK_CAPTURED_HEADERS} headers are allowed.`);
+    throw new Error(
+      `Invalid capturedHeaders: at most ${MAX_WEBHOOK_CAPTURED_HEADERS} headers are allowed.`,
+    );
   }
   return headers;
 }
@@ -983,7 +1098,8 @@ function prepareCreateWebhook(
     dispatch: async (_freshSettings, opSignal) => {
       if (canShowSecret && !canShowSecret()) {
         throw new CosmosApiError({
-          message: "Blocked webhook creation: ephemeral secret display is no longer available; nothing was created.",
+          message:
+            "Blocked webhook creation: ephemeral secret display is no longer available; nothing was created.",
           status: 0,
           code: "NOT_DISPATCHED",
           retryable: false,
@@ -1024,14 +1140,29 @@ async function prepareUpdateWebhook(
     { label: "Type", value: current.type, exact: true },
     ...(description !== undefined
       ? [
-          { label: "Current Description", value: current.description ?? "(none)", kind: "payload" as const, existingValue: true },
+          {
+            label: "Current Description",
+            value: current.description ?? "(none)",
+            kind: "payload" as const,
+            existingValue: true,
+          },
           { label: "New Description", value: description, kind: "payload" as const },
         ]
       : []),
     ...(capturedHeaders !== undefined
       ? [
-          { label: "Current Captured Headers", value: "", kind: "json" as const, json: current.capturedHeaders },
-          { label: "New Captured Headers", value: "", kind: "json" as const, json: capturedHeaders },
+          {
+            label: "Current Captured Headers",
+            value: "",
+            kind: "json" as const,
+            json: current.capturedHeaders,
+          },
+          {
+            label: "New Captured Headers",
+            value: "",
+            kind: "json" as const,
+            json: capturedHeaders,
+          },
         ]
       : []),
   ];
@@ -1054,7 +1185,10 @@ async function prepareUpdateWebhook(
  * Shared mutation spec for webhook creation and updates.
  * Blocks `set_secret` here because webhook secrets are TUI-only via `/cosmos webhooks set-secret`.
  */
-export const manageWebhookMutationSpec: CosmosMutationSpec<ManageWebhookInput, ManageWebhookResult> = {
+export const manageWebhookMutationSpec: CosmosMutationSpec<
+  ManageWebhookInput,
+  ManageWebhookResult
+> = {
   channel: "shared",
   actionLabel: "Cosmos webhook mutation",
   prepare: async ({ input, transport, signal }) => {

@@ -7,17 +7,9 @@
  * `types`; never imports `cosmos/tools/*` or TUI/facade modules.
  */
 
-import {
-  CosmosApiError,
-  MAX_AGENT_NAME_CHARS,
-  isExplicitRejectionError,
-} from "../client-core.ts";
+import { CosmosApiError, MAX_AGENT_NAME_CHARS, isExplicitRejectionError } from "../client-core.ts";
 import type { CosmosTransport } from "../client-core.ts";
-import {
-  buildActionApprovalPrompt,
-  cleanOneLine,
-  formatExpertTarget,
-} from "../format.ts";
+import { buildActionApprovalPrompt, cleanOneLine, formatExpertTarget } from "../format.ts";
 import type { ApprovalPromptField } from "../format.ts";
 import type { CosmosSettings } from "../settings.ts";
 import { formatErrorMessage } from "../tools-shared.ts";
@@ -59,7 +51,9 @@ export type MutationPrepareOutcome<TPrepared> =
   | { readonly ok: false; readonly cancelled: true; readonly reason: string };
 
 /** Wraps a prepared mutation for approval and dispatch. */
-export function preparedMutation<TPrepared>(prepared: TPrepared): MutationPrepareOutcome<TPrepared> {
+export function preparedMutation<TPrepared>(
+  prepared: TPrepared,
+): MutationPrepareOutcome<TPrepared> {
   return { ok: true, prepared };
 }
 
@@ -83,16 +77,17 @@ export type MutationStep<TIn extends readonly unknown[], TOut> = (
  * Discriminated union: omitting `afterApplied` is valid only when `dispatch` returns `TResult`;
  * whenever `TApplied !== TResult`, `afterApplied` is required at compile time.
  */
-export type PreparedCosmosMutation<TResult, TApplied = TResult> = PreparedMutationBase & (
-  | {
-      readonly dispatch: MutationStep<[], TResult>;
-      readonly afterApplied?: undefined;
-    }
-  | {
-      readonly dispatch: MutationStep<[], TApplied>;
-      readonly afterApplied: MutationStep<[applied: TApplied], TResult>;
-    }
-);
+export type PreparedCosmosMutation<TResult, TApplied = TResult> = PreparedMutationBase &
+  (
+    | {
+        readonly dispatch: MutationStep<[], TResult>;
+        readonly afterApplied?: undefined;
+      }
+    | {
+        readonly dispatch: MutationStep<[], TApplied>;
+        readonly afterApplied: MutationStep<[applied: TApplied], TResult>;
+      }
+  );
 
 interface MutationSpecBase<TInput, TResult, TApplied = TResult> {
   readonly actionLabel: string;
@@ -106,14 +101,20 @@ interface MutationSpecBase<TInput, TResult, TApplied = TResult> {
 }
 
 /** Mutation spec shared between LLM tools and interactive TUI commands. */
-export interface CosmosMutationSpec<TInput, TResult, TApplied = TResult>
-  extends MutationSpecBase<TInput, TResult, TApplied> {
+export interface CosmosMutationSpec<TInput, TResult, TApplied = TResult> extends MutationSpecBase<
+  TInput,
+  TResult,
+  TApplied
+> {
   readonly channel: "shared";
 }
 
 /** Mutation spec restricted to interactive TUI secret flows; never registered as an LLM tool. */
-export interface TuiOnlyMutationSpec<TInput, TResult, TApplied = TResult>
-  extends MutationSpecBase<TInput, TResult, TApplied> {
+export interface TuiOnlyMutationSpec<TInput, TResult, TApplied = TResult> extends MutationSpecBase<
+  TInput,
+  TResult,
+  TApplied
+> {
   readonly channel: "tui-secret";
 }
 
@@ -225,15 +226,16 @@ function formatExpertLaunchPosture(expert: CosmosExpert | undefined): {
     capabilityCount: String(capCount),
     capabilityInstanceCount: String(cfg.capabilityInstanceIds.length),
     mcpCount: String(cfg.mcpConfigIdsCount),
-    envVars: envNames.length > 0 ? `${envNames.length} (${envNames.map((n) => cleanOneLine(n)).join(", ")})` : "0",
+    envVars:
+      envNames.length > 0
+        ? `${envNames.length} (${envNames.map((n) => cleanOneLine(n)).join(", ")})`
+        : "0",
     workers,
   };
 }
 
 /** Builds approval-prompt identity fields (Expert name/slug/ID and scope) for an Expert-backed action. */
-export function buildExpertIdentityDisclosureFields(
-  expert: CosmosExpert,
-): ApprovalPromptField[] {
+export function buildExpertIdentityDisclosureFields(expert: CosmosExpert): ApprovalPromptField[] {
   const expName = cleanOneLine(expert.config?.name, "(unnamed)", MAX_AGENT_NAME_CHARS);
   const expSlug = cleanOneLine(expert.slug, "-");
   return [
@@ -304,9 +306,9 @@ export function buildExpertLaunchDisclosureFields(
   fields.push({ label: "Effective Space", value: effectiveSpace, kind: "json" });
 
   const effectiveTarget = opts.routingTarget
-    ? ("poolId" in opts.routingTarget && opts.routingTarget.poolId !== undefined
-        ? `pool:${cleanOneLine(opts.routingTarget.poolId)} (override)`
-        : `daemon:${cleanOneLine(opts.routingTarget.daemonVmId)} (override)`)
+    ? "poolId" in opts.routingTarget && opts.routingTarget.poolId !== undefined
+      ? `pool:${cleanOneLine(opts.routingTarget.poolId)} (override)`
+      : `daemon:${cleanOneLine(opts.routingTarget.daemonVmId)} (override)`
     : opts.environmentOverride
       ? formatResidentEnvironmentOverrideTarget(opts.environmentOverride)
       : formatExpertTarget(expert);

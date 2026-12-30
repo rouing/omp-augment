@@ -160,7 +160,11 @@ const VM_CONFIG_ALLOWED_KEYS: ReadonlySet<string> = new Set([
 
 const CLONE_REPO_ALLOWED_KEYS: ReadonlySet<string> = new Set(["owner", "name", "branch"]);
 const SKILL_PINS_ALLOWED_KEYS: ReadonlySet<string> = new Set(["skillIds", "onlyPinned"]);
-const OVERRIDES_ALLOWED_KEYS: ReadonlySet<string> = new Set(["model", "reasoningEffort", "environment"]);
+const OVERRIDES_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  "model",
+  "reasoningEffort",
+  "environment",
+]);
 const PRESENCE_ALLOWED_KEYS: ReadonlySet<string> = new Set(["slack"]);
 const SLACK_PRESENCE_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "mentionable",
@@ -169,7 +173,12 @@ const SLACK_PRESENCE_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "directMessagesEnabled",
 ]);
 
-const BASE_IMAGE_ENV_KEYS: ReadonlySet<string> = new Set(["type", "baseImageId", "cpuCores", "memoryMib"]);
+const BASE_IMAGE_ENV_KEYS: ReadonlySet<string> = new Set([
+  "type",
+  "baseImageId",
+  "cpuCores",
+  "memoryMib",
+]);
 const DAEMON_ENV_KEYS: ReadonlySet<string> = new Set(["type", "daemonVmId"]);
 const POOL_ENV_KEYS: ReadonlySet<string> = new Set(["type", "daemonPoolId"]);
 
@@ -209,7 +218,9 @@ function parseScope(raw: unknown, required: boolean): "TENANT" | "USER" | undefi
 function parseCapabilitySource(raw: unknown): CosmosCapabilitySource | undefined {
   if (raw === undefined) return undefined;
   if (raw === "unspecified" || raw === "builtin_capabilities" || raw === "names") return raw;
-  throw new Error('Invalid capabilitySource: expected "unspecified", "builtin_capabilities", or "names".');
+  throw new Error(
+    'Invalid capabilitySource: expected "unspecified", "builtin_capabilities", or "names".',
+  );
 }
 
 function parseSingleLineStringArray(raw: unknown, fieldName: string): string[] | undefined {
@@ -230,7 +241,9 @@ function parseBuiltinCapabilities(raw: unknown): Array<number | string> | undefi
   return raw.map((item, idx) => {
     if (typeof item === "number") {
       if (!Number.isSafeInteger(item) || item < 0) {
-        throw new Error(`Invalid builtinCapabilities[${idx}]: expected a non-negative safe integer.`);
+        throw new Error(
+          `Invalid builtinCapabilities[${idx}]: expected a non-negative safe integer.`,
+        );
       }
       return item;
     }
@@ -287,13 +300,25 @@ function parseVmConfigPatch(raw: unknown): CosmosExpertVmConfigPatch | undefined
   const imageSource = validateOptionalId(raw.imageSource, "vmConfig.imageSource");
   if (imageSource !== undefined) out.imageSource = imageSource;
   if (raw.cpuCores !== undefined) {
-    out.cpuCores = requirePositiveSafeInt(raw.cpuCores, "vmConfig.cpuCores", "cosmos_manage_expert");
+    out.cpuCores = requirePositiveSafeInt(
+      raw.cpuCores,
+      "vmConfig.cpuCores",
+      "cosmos_manage_expert",
+    );
   }
   if (raw.memoryMib !== undefined) {
-    out.memoryMib = requirePositiveSafeInt(raw.memoryMib, "vmConfig.memoryMib", "cosmos_manage_expert");
+    out.memoryMib = requirePositiveSafeInt(
+      raw.memoryMib,
+      "vmConfig.memoryMib",
+      "cosmos_manage_expert",
+    );
   }
   if (raw.timeoutSeconds !== undefined) {
-    out.timeoutSeconds = requirePositiveSafeInt(raw.timeoutSeconds, "vmConfig.timeoutSeconds", "cosmos_manage_expert");
+    out.timeoutSeconds = requirePositiveSafeInt(
+      raw.timeoutSeconds,
+      "vmConfig.timeoutSeconds",
+      "cosmos_manage_expert",
+    );
   }
   if (raw.idleTimeoutSeconds !== undefined) {
     out.idleTimeoutSeconds = requirePositiveSafeInt(
@@ -314,7 +339,9 @@ function parseVmConfigPatch(raw: unknown): CosmosExpertVmConfigPatch | undefined
 function parseExpertReasoningEffort(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw new Error("Invalid reasoningEffort: expected single-line text without control characters.");
+    throw new Error(
+      "Invalid reasoningEffort: expected single-line text without control characters.",
+    );
   }
   return raw;
 }
@@ -330,22 +357,38 @@ function parseResidentEnvironmentOverride(raw: unknown): CosmosResidentEnvironme
     const baseImageId = validateOptionalId(raw.baseImageId, "overrides.environment.baseImageId");
     if (baseImageId !== undefined) out.baseImageId = baseImageId;
     if (raw.cpuCores !== undefined) {
-      out.cpuCores = requirePositiveSafeInt(raw.cpuCores, "overrides.environment.cpuCores", "cosmos_manage_resident");
+      out.cpuCores = requirePositiveSafeInt(
+        raw.cpuCores,
+        "overrides.environment.cpuCores",
+        "cosmos_manage_resident",
+      );
     }
     if (raw.memoryMib !== undefined) {
-      out.memoryMib = requirePositiveSafeInt(raw.memoryMib, "overrides.environment.memoryMib", "cosmos_manage_resident");
+      out.memoryMib = requirePositiveSafeInt(
+        raw.memoryMib,
+        "overrides.environment.memoryMib",
+        "cosmos_manage_resident",
+      );
     }
     return out;
   }
   if (envType === "daemon") {
     assertAllowedKeys(raw, DAEMON_ENV_KEYS, "overrides.environment");
-    return { type: "daemon", daemonVmId: validateRequiredId(raw.daemonVmId, "overrides.environment.daemonVmId") };
+    return {
+      type: "daemon",
+      daemonVmId: validateRequiredId(raw.daemonVmId, "overrides.environment.daemonVmId"),
+    };
   }
   if (envType === "pool") {
     assertAllowedKeys(raw, POOL_ENV_KEYS, "overrides.environment");
-    return { type: "pool", daemonPoolId: validateRequiredId(raw.daemonPoolId, "overrides.environment.daemonPoolId") };
+    return {
+      type: "pool",
+      daemonPoolId: validateRequiredId(raw.daemonPoolId, "overrides.environment.daemonPoolId"),
+    };
   }
-  throw new Error('Invalid overrides.environment.type: expected "base_image", "daemon", or "pool".');
+  throw new Error(
+    'Invalid overrides.environment.type: expected "base_image", "daemon", or "pool".',
+  );
 }
 
 function parseResidentOverridesCreate(raw: unknown): CosmosResidentOverrides | undefined {
@@ -358,7 +401,11 @@ function parseResidentOverridesCreate(raw: unknown): CosmosResidentOverrides | u
   const model = validateOptionalId(raw.model, "overrides.model");
   if (model !== undefined) out.model = model;
   if (raw.reasoningEffort !== undefined) {
-    out.reasoningEffort = validateSingleLineInput(raw.reasoningEffort, "overrides.reasoningEffort", { required: true });
+    out.reasoningEffort = validateSingleLineInput(
+      raw.reasoningEffort,
+      "overrides.reasoningEffort",
+      { required: true },
+    );
   }
   if (raw.environment !== undefined) {
     out.environment = parseResidentEnvironmentOverride(raw.environment);
@@ -366,7 +413,9 @@ function parseResidentOverridesCreate(raw: unknown): CosmosResidentOverrides | u
   return out;
 }
 
-function parseResidentOverridesPatch(raw: unknown): CosmosResidentOverridesPatch | null | undefined {
+function parseResidentOverridesPatch(
+  raw: unknown,
+): CosmosResidentOverridesPatch | null | undefined {
   if (raw === undefined) return undefined;
   if (raw === null) return null;
   if (!isRecord(raw)) {
@@ -378,10 +427,15 @@ function parseResidentOverridesPatch(raw: unknown): CosmosResidentOverridesPatch
   else if (raw.model !== undefined) out.model = validateRequiredId(raw.model, "overrides.model");
   if (raw.reasoningEffort === null) out.reasoningEffort = null;
   else if (raw.reasoningEffort !== undefined) {
-    out.reasoningEffort = validateSingleLineInput(raw.reasoningEffort, "overrides.reasoningEffort", { required: true });
+    out.reasoningEffort = validateSingleLineInput(
+      raw.reasoningEffort,
+      "overrides.reasoningEffort",
+      { required: true },
+    );
   }
   if (raw.environment === null) out.environment = null;
-  else if (raw.environment !== undefined) out.environment = parseResidentEnvironmentOverride(raw.environment);
+  else if (raw.environment !== undefined)
+    out.environment = parseResidentEnvironmentOverride(raw.environment);
   if (Object.keys(out).length === 0) {
     throw new Error("Invalid overrides: specify at least one field to update or clear.");
   }
@@ -401,10 +455,18 @@ function parseResidentPresenceCreate(raw: unknown): CosmosResidentPresence | und
     if (typeof raw.slack.mentionable !== "boolean") {
       throw new Error("Invalid presence.slack.mentionable: expected a boolean.");
     }
-    const slack: NonNullable<CosmosResidentPresence["slack"]> = { mentionable: raw.slack.mentionable };
-    const usergroupHandle = validateOptionalId(raw.slack.usergroupHandle, "presence.slack.usergroupHandle");
+    const slack: NonNullable<CosmosResidentPresence["slack"]> = {
+      mentionable: raw.slack.mentionable,
+    };
+    const usergroupHandle = validateOptionalId(
+      raw.slack.usergroupHandle,
+      "presence.slack.usergroupHandle",
+    );
     if (usergroupHandle !== undefined) slack.usergroupHandle = usergroupHandle;
-    const homeChannelId = validateOptionalId(raw.slack.homeChannelId, "presence.slack.homeChannelId");
+    const homeChannelId = validateOptionalId(
+      raw.slack.homeChannelId,
+      "presence.slack.homeChannelId",
+    );
     if (homeChannelId !== undefined) slack.homeChannelId = homeChannelId;
     const directMessagesEnabled = readOptionalBoolean(raw.slack, "directMessagesEnabled");
     if (directMessagesEnabled !== undefined) slack.directMessagesEnabled = directMessagesEnabled;
@@ -422,7 +484,10 @@ function parseSlackPresencePatch(raw: unknown): CosmosResidentSlackPresencePatch
   if (mentionable !== undefined) slack.mentionable = mentionable;
   if (raw.usergroupHandle === null) slack.usergroupHandle = null;
   else if (raw.usergroupHandle !== undefined) {
-    slack.usergroupHandle = validateRequiredId(raw.usergroupHandle, "presence.slack.usergroupHandle");
+    slack.usergroupHandle = validateRequiredId(
+      raw.usergroupHandle,
+      "presence.slack.usergroupHandle",
+    );
   }
   if (raw.homeChannelId === null) slack.homeChannelId = null;
   else if (raw.homeChannelId !== undefined) {
@@ -498,7 +563,8 @@ function parseExpertCreateInput(params: Record<string, unknown>): ExpertMutation
   const desiredSlug = validateOptionalId(params.desiredSlug, "desiredSlug");
   const builtinCapabilities = parseBuiltinCapabilities(params.builtinCapabilities);
   const capabilityNames = parseSingleLineStringArray(params.capabilityNames, "capabilityNames");
-  const capabilitySource = common.capabilitySource ??
+  const capabilitySource =
+    common.capabilitySource ??
     (builtinCapabilities !== undefined || capabilityNames !== undefined ? "names" : undefined);
   const routingTarget = validateRoutingTarget(params.routingTarget);
   const hidden = readOptionalBoolean(params, "hidden");
@@ -533,12 +599,18 @@ function parseExpertPatchInput(params: Record<string, unknown>): ExpertMutationI
     "expectedResourceVersion",
     "cosmos_manage_expert",
   );
-  const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
+  const name = validateSingleLineInput(params.name, "name", {
+    maxLength: MAX_AGENT_NAME_CHARS,
+    displayName: true,
+  });
   const common = parseExpertCommonFields(params);
   const envVarDeletes = parseEnvVarDeletes(params.envVarDeletes);
   const changedFields: string[] = [];
   const patch: CosmosExpertPatch = { expertId, expectedResourceVersion };
-  const recordField = <K extends keyof CosmosExpertPatch>(key: K, value: CosmosExpertPatch[K]): void => {
+  const recordField = <K extends keyof CosmosExpertPatch>(
+    key: K,
+    value: CosmosExpertPatch[K],
+  ): void => {
     if (value !== undefined) {
       patch[key] = value;
       changedFields.push(String(key));
@@ -607,7 +679,8 @@ function prepareExpertCreate(
   return preparedMutation({
     prompt: { actionLabel: "Create Cosmos Expert", fields },
     ambiguousNote: "the remote expert may already have been created",
-    dispatch: (_freshSettings, opSignal) => createExpert(transport, { ...payload, signal: opSignal }),
+    dispatch: (_freshSettings, opSignal) =>
+      createExpert(transport, { ...payload, signal: opSignal }),
   });
 }
 
@@ -618,7 +691,10 @@ async function prepareExpertPatch(
 ): Promise<MutationPrepareOutcome<PreparedCosmosMutation<CosmosExpert>>> {
   const { patch, changedFields, expectedResourceVersion } = input;
   const current = await getExpert(transport, patch.expertId, signal);
-  if (current.resourceVersion !== undefined && current.resourceVersion !== expectedResourceVersion) {
+  if (
+    current.resourceVersion !== undefined &&
+    current.resourceVersion !== expectedResourceVersion
+  ) {
     throw new Error(
       `Expert ${patch.expertId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion}).`,
     );
@@ -646,7 +722,8 @@ async function prepareExpertPatch(
     tags: patch.tags,
     vmConfig: patch.vmConfig,
     envVarDeletes: patch.envVarDeletes,
-    existingEnvVarNames: patch.envVarDeletes !== undefined ? current.config?.vmConfig?.envVarNames : undefined,
+    existingEnvVarNames:
+      patch.envVarDeletes !== undefined ? current.config?.vmConfig?.envVarNames : undefined,
     description: patch.description,
     userInstructions: patch.userInstructions,
   });
@@ -675,9 +752,13 @@ async function prepareExpertRestore(
     ? [
         { label: "Expert ID", value: expert.expertId, exact: true },
         ...(expert.slug !== undefined ? [{ label: "Slug", value: expert.slug, exact: true }] : []),
-        ...(expert.config?.name !== undefined ? [{ label: "Name", value: expert.config.name, exact: true }] : []),
+        ...(expert.config?.name !== undefined
+          ? [{ label: "Name", value: expert.config.name, exact: true }]
+          : []),
         { label: "Scope", value: expert.scope, exact: true },
-        ...(expert.deletedAt !== undefined ? [{ label: "Deleted At", value: expert.deletedAt, exact: true }] : []),
+        ...(expert.deletedAt !== undefined
+          ? [{ label: "Deleted At", value: expert.deletedAt, exact: true }]
+          : []),
       ]
     : [
         { label: "Expert ID", value: input.expertId, exact: true },
@@ -740,12 +821,16 @@ function parseResidentUpdateInput(params: Record<string, unknown>): ResidentMuta
     "cosmos_manage_resident",
   );
   const scope = parseScope(params.scope, false);
-  const name = validateSingleLineInput(params.name, "name", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true });
+  const name = validateSingleLineInput(params.name, "name", {
+    maxLength: MAX_AGENT_NAME_CHARS,
+    displayName: true,
+  });
   const expertId = validateOptionalId(params.expertId, "expertId");
   const description = readOptionalString(params, "description");
   const initialMessage = readOptionalString(params, "initialMessage");
   const overrides = parseResidentOverridesPatch(params.overrides);
-  const runAsUserId = params.runAsUserId === null ? null : validateOptionalId(params.runAsUserId, "runAsUserId");
+  const runAsUserId =
+    params.runAsUserId === null ? null : validateOptionalId(params.runAsUserId, "runAsUserId");
   const presence = parseResidentPresencePatch(params.presence);
   const icon = params.icon === null ? null : validateOptionalId(params.icon, "icon");
   const tags = parseTagMap(params.tags);
@@ -813,7 +898,8 @@ function prepareResidentCreate(
   return preparedMutation({
     prompt: { actionLabel: "Create Cosmos Resident", fields },
     ambiguousNote: "the remote resident may already have been created",
-    dispatch: (_freshSettings, opSignal) => createResident(transport, { ...payload, signal: opSignal }),
+    dispatch: (_freshSettings, opSignal) =>
+      createResident(transport, { ...payload, signal: opSignal }),
   });
 }
 
@@ -824,12 +910,18 @@ async function prepareResidentUpdate(
 ): Promise<MutationPrepareOutcome<PreparedCosmosMutation<CosmosResident>>> {
   const { update, changedFields, expectedResourceVersion } = input;
   const current = await getResident(transport, update.residentId, signal);
-  if (current.resourceVersion !== undefined && current.resourceVersion !== expectedResourceVersion) {
+  if (
+    current.resourceVersion !== undefined &&
+    current.resourceVersion !== expectedResourceVersion
+  ) {
     throw new Error(
       `Resident ${update.residentId} resource_version mismatch (expected ${expectedResourceVersion}, actual ${current.resourceVersion}).`,
     );
   }
-  const nextOverrides = mergeResidentOverridesForDisplay(current.config?.overrides, update.overrides);
+  const nextOverrides = mergeResidentOverridesForDisplay(
+    current.config?.overrides,
+    update.overrides,
+  );
   const fields = buildResidentDisclosureFields({
     mode: "update",
     residentId: current.residentId,
@@ -856,7 +948,8 @@ async function prepareResidentUpdate(
   return preparedMutation({
     prompt: { actionLabel: "Update Cosmos Resident", fields },
     ambiguousNote: "the remote resident may already have been updated",
-    dispatch: (_freshSettings, opSignal) => updateResident(transport, { ...update, signal: opSignal }),
+    dispatch: (_freshSettings, opSignal) =>
+      updateResident(transport, { ...update, signal: opSignal }),
   });
 }
 
@@ -872,7 +965,9 @@ async function prepareResidentRestore(
   const fields: ApprovalPromptField[] = resident
     ? [
         { label: "Resident ID", value: resident.residentId, exact: true },
-        ...(resident.config?.name !== undefined ? [{ label: "Name", value: resident.config.name, exact: true }] : []),
+        ...(resident.config?.name !== undefined
+          ? [{ label: "Name", value: resident.config.name, exact: true }]
+          : []),
         { label: "Scope", value: resident.scope, exact: true },
         ...(resident.config?.expertId !== undefined
           ? [{ label: "Bound Expert", value: resident.config.expertId, exact: true }]
@@ -893,12 +988,14 @@ async function prepareResidentRestore(
 }
 
 /** Shared mutation spec for creating, updating, or restoring a Cosmos cloud Resident. */
-export const manageResidentMutationSpec: CosmosMutationSpec<ResidentMutationInput, CosmosResident> = {
-  channel: "shared",
-  actionLabel: "Manage Cosmos Resident",
-  prepare({ input, transport, signal }) {
-    if (input.action === "create") return Promise.resolve(prepareResidentCreate(input, transport));
-    if (input.action === "update") return prepareResidentUpdate(input, transport, signal);
-    return prepareResidentRestore(input, transport, signal);
-  },
-};
+export const manageResidentMutationSpec: CosmosMutationSpec<ResidentMutationInput, CosmosResident> =
+  {
+    channel: "shared",
+    actionLabel: "Manage Cosmos Resident",
+    prepare({ input, transport, signal }) {
+      if (input.action === "create")
+        return Promise.resolve(prepareResidentCreate(input, transport));
+      if (input.action === "update") return prepareResidentUpdate(input, transport, signal);
+      return prepareResidentRestore(input, transport, signal);
+    },
+  };

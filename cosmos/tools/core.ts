@@ -9,7 +9,13 @@
  */
 
 import { CosmosApiError, type CosmosTransport } from "../client-core.ts";
-import { batchGetMessageCounts, getAgent, getMessages, listAgents, listWorkerSessions } from "../client/agents.ts";
+import {
+  batchGetMessageCounts,
+  getAgent,
+  getMessages,
+  listAgents,
+  listWorkerSessions,
+} from "../client/agents.ts";
 import { getExpert, listExperts, listExpertsWithUsage } from "../client/experts.ts";
 import { listSpaces } from "../client/org.ts";
 import { getResident, listResidentSessions, listResidents } from "../client/residents.ts";
@@ -102,7 +108,11 @@ import {
   type CosmosExpert,
   type CosmosPollResult,
 } from "../types.ts";
-import { clearCosmosWorkingMessage, setCosmosWorkingMessage, type CosmosUxContextLike } from "../ux.ts";
+import {
+  clearCosmosWorkingMessage,
+  setCosmosWorkingMessage,
+  type CosmosUxContextLike,
+} from "../ux.ts";
 import { registerCosmosAutomationTools } from "./automation.ts";
 import { registerCosmosDestructiveTools } from "./destructive.ts";
 import { registerCosmosEnvNetTools } from "./env-net.ts";
@@ -128,10 +138,15 @@ function matchesExpertQuery(expert: CosmosExpert, normalizedQuery: string): bool
  */
 export function createCosmosToolCallGuard(
   runtime: Pick<CosmosToolsRuntime, "loadSettings"> = {},
-): (event: CosmosToolCallEventLike, ctx: CosmosExtensionContextLike | undefined) => CosmosToolCallBlockResult {
+): (
+  event: CosmosToolCallEventLike,
+  ctx: CosmosExtensionContextLike | undefined,
+) => CosmosToolCallBlockResult {
   return (event, ctx) => {
     if (!isCosmosToolName(event.toolName)) return undefined;
-    const settings = (runtime.loadSettings ? runtime.loadSettings(ctx) : loadCosmosSettings({ cwd: ctx?.cwd })).settings;
+    const settings = (
+      runtime.loadSettings ? runtime.loadSettings(ctx) : loadCosmosSettings({ cwd: ctx?.cwd })
+    ).settings;
     return checkCosmosToolCall(event.toolName, ctx, settings);
   };
 }
@@ -282,7 +297,8 @@ function createFinishCreatedSession<TSchema, TObject extends TSchema>(
     }
     let turnLease: AttachedTurnLease | undefined;
     if (input.attach && attached && input.shouldWait) {
-      turnLease = runtime.turnLock.tryAcquire(input.agentId, runtime.getLifecycleSignal()) ?? undefined;
+      turnLease =
+        runtime.turnLock.tryAcquire(input.agentId, runtime.getLifecycleSignal()) ?? undefined;
       if (!turnLease) {
         return makeJsonResult({
           agentId: displayAgentId,
@@ -323,7 +339,8 @@ function createFinishCreatedSession<TSchema, TObject extends TSchema>(
         },
         onPollSettled: (pollResult) => {
           const isCurrent = turnLease ? turnLease.isCurrent() : true;
-          if (!attached || !isCurrent || pollSignal?.aborted || pollResult.aborted) return undefined;
+          if (!attached || !isCurrent || pollSignal?.aborted || pollResult.aborted)
+            return undefined;
           const newestMessageId = pollResult.messages.at(-1)?.id;
           const syncRes = trySaveAttachment(
             pi,
@@ -351,13 +368,20 @@ async function executePreparedMutation<TResult, TApplied>(
   actionLabel: string,
   freshSettings: CosmosSettings,
   opSignal: AbortSignal,
-): Promise<{ readonly ok: true; readonly result: TResult } | { readonly ok: false; readonly error: CosmosToolResult }> {
+): Promise<
+  | { readonly ok: true; readonly result: TResult }
+  | { readonly ok: false; readonly error: CosmosToolResult }
+> {
   let dispatched:
     | { readonly hasFollowUp: false; readonly value: TResult }
     | {
         readonly hasFollowUp: true;
         readonly value: TApplied;
-        readonly afterApplied: (applied: TApplied, settings: CosmosSettings, signal: AbortSignal) => Promise<TResult>;
+        readonly afterApplied: (
+          applied: TApplied,
+          settings: CosmosSettings,
+          signal: AbortSignal,
+        ) => Promise<TResult>;
       };
   try {
     dispatched = prepared.afterApplied
@@ -368,11 +392,17 @@ async function executePreparedMutation<TResult, TApplied>(
         }
       : { hasFollowUp: false, value: await prepared.dispatch(freshSettings, opSignal) };
   } catch (err) {
-    return { ok: false, error: makeErrorResult(formatMutationError(err, actionLabel, prepared.ambiguousNote)) };
+    return {
+      ok: false,
+      error: makeErrorResult(formatMutationError(err, actionLabel, prepared.ambiguousNote)),
+    };
   }
   if (!dispatched.hasFollowUp) return { ok: true, result: dispatched.value };
   try {
-    return { ok: true, result: await dispatched.afterApplied(dispatched.value, freshSettings, opSignal) };
+    return {
+      ok: true,
+      result: await dispatched.afterApplied(dispatched.value, freshSettings, opSignal),
+    };
   } catch (err) {
     return { ok: false, error: makeErrorResult(formatFollowUpError(err, actionLabel)) };
   }
@@ -381,7 +411,10 @@ async function executePreparedMutation<TResult, TApplied>(
 function createReadToolRegistrar<TSchema, TObject extends TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   loadSettings: (ctx?: CosmosExtensionContextLike) => CosmosSettings,
-  getTransport: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>,
+  getTransport: (
+    ctx: CosmosExtensionContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>,
 ): CosmosReadToolRegistrar<TObject> {
   return (spec) => {
     pi.registerTool({
@@ -418,7 +451,10 @@ function createReadToolRegistrar<TSchema, TObject extends TSchema>(
 const ATTACHED_TURN_BUSY_MESSAGE =
   "Cannot send message to attached Cosmos session while another turn is already in flight.";
 
-function isTargetingAttached(targetAgentId: string | undefined, runtime: CosmosToolsRuntime): targetAgentId is string {
+function isTargetingAttached(
+  targetAgentId: string | undefined,
+  runtime: CosmosToolsRuntime,
+): targetAgentId is string {
   return targetAgentId !== undefined && runtime.getAttachment?.()?.agentId === targetAgentId;
 }
 
@@ -430,7 +466,10 @@ async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
   ctx: CosmosExtensionContextLike;
   runtime: CosmosToolsRuntime;
   loadSettings: (ctx?: CosmosExtensionContextLike) => CosmosSettings;
-  getTransport: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  getTransport: (
+    ctx: CosmosExtensionContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
 }): Promise<CosmosToolResult> {
   const { tool, rawParams, signal, onUpdate, ctx, runtime, loadSettings, getTransport } = args;
   const lifecycleSignal = runtime.getLifecycleSignal();
@@ -480,7 +519,13 @@ async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
     if (isTargetingAttached(targetAgentId, runtime) && runtime.turnLock.isInFlight()) {
       return makeErrorResult(ATTACHED_TURN_BUSY_MESSAGE);
     }
-    const outcome = await tool.spec.prepare({ input, transport, settings, signal: opSignal, onProgress });
+    const outcome = await tool.spec.prepare({
+      input,
+      transport,
+      settings,
+      signal: opSignal,
+      onProgress,
+    });
     if (!outcome.ok) return makeErrorResult(outcome.reason);
     prepared = outcome.prepared;
     builtPrompt = renderActionApprovalPromptInput(prepared.prompt);
@@ -498,17 +543,32 @@ async function executeMutatingTool<TObject, TInput, TResult, TApplied>(args: {
   const recheckBlock = checkCosmosToolCall(tool.name, ctx, freshSettings);
   if (recheckBlock) return makeErrorResult(recheckBlock.reason);
   if (opSignal.aborted) {
-    return makeErrorResult(`${tool.name} cancelled (session changed or signal aborted during approval).`);
+    return makeErrorResult(
+      `${tool.name} cancelled (session changed or signal aborted during approval).`,
+    );
   }
   try {
     if (targetAgentId) {
       const gate = ensureAttachedTurnLock(targetAgentId);
       if (!gate.ok) return makeErrorResult(gate.reason);
     }
-    const executed = await executePreparedMutation(prepared, tool.spec.actionLabel, freshSettings, execSignal);
+    const executed = await executePreparedMutation(
+      prepared,
+      tool.spec.actionLabel,
+      freshSettings,
+      execSignal,
+    );
     if (!executed.ok) return executed.error;
     try {
-      return await tool.presentResult({ input, result: executed.result, ctx, settings: freshSettings, transport, signal: execSignal, onUpdate });
+      return await tool.presentResult({
+        input,
+        result: executed.result,
+        ctx,
+        settings: freshSettings,
+        transport,
+        signal: execSignal,
+        onUpdate,
+      });
     } catch (err) {
       return makeErrorResult(formatFollowUpError(err, tool.spec.actionLabel));
     }
@@ -521,7 +581,10 @@ function createMutatingToolRegistrar<TSchema, TObject extends TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime,
   loadSettings: (ctx?: CosmosExtensionContextLike) => CosmosSettings,
-  getTransport: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>,
+  getTransport: (
+    ctx: CosmosExtensionContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>,
 ): CosmosMutatingToolRegistrar<TObject> {
   return (tool) => {
     pi.registerTool({
@@ -533,7 +596,16 @@ function createMutatingToolRegistrar<TSchema, TObject extends TSchema>(
       defaultInactive: true,
       loadMode: "essential",
       execute: (_toolCallId, rawParams, signal, onUpdate, ctx) =>
-        executeMutatingTool({ tool, rawParams, signal, onUpdate, ctx, runtime, loadSettings, getTransport }),
+        executeMutatingTool({
+          tool,
+          rawParams,
+          signal,
+          onUpdate,
+          ctx,
+          runtime,
+          loadSettings,
+          getTransport,
+        }),
     });
   };
 }
@@ -550,7 +622,10 @@ function registerListSpacesTool<TSchema, TObject extends TSchema>(
     handler: async ({ signal, transport }) => {
       const res = await listSpaces(transport, signal);
       return budgetedListPayload(
-        { untrustedContentLabel: UNTRUSTED_SPACE_LABEL, ...(res.unavailable ? { unavailable: true } : {}) },
+        {
+          untrustedContentLabel: UNTRUSTED_SPACE_LABEL,
+          ...(res.unavailable ? { unavailable: true } : {}),
+        },
         "spaces",
         res.spaces,
         (space, remaining) => summarizeSpace(space, remaining),
@@ -571,10 +646,19 @@ function registerListExpertsTool<TSchema, TObject extends TSchema>(
     parameters: Type.Object(
       {
         spaceId: Type.Optional(singleLineIdSchema(Type, "Filter by Space ID.")),
-        query: Type.Optional(Type.String({ description: "Case-insensitive filter over name, slug, ID, or description (filters only the current page)." })),
-        includeUsage: Type.Optional(Type.Boolean({ description: "Group Experts by usage sections." })),
+        query: Type.Optional(
+          Type.String({
+            description:
+              "Case-insensitive filter over name, slug, ID, or description (filters only the current page).",
+          }),
+        ),
+        includeUsage: Type.Optional(
+          Type.Boolean({ description: "Group Experts by usage sections." }),
+        ),
         includeDeleted: Type.Optional(Type.Boolean({ description: "Include deleted Experts." })),
-        pageToken: Type.Optional(Type.String({ description: "Pagination token from a previous response." })),
+        pageToken: Type.Optional(
+          Type.String({ description: "Pagination token from a previous response." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -597,12 +681,16 @@ function registerListExpertsTool<TSchema, TObject extends TSchema>(
           ...usage.popular.map((entry) => ({ entry, usageSection: "popular" as const })),
           ...usage.other.map((entry) => ({ entry, usageSection: "other" as const })),
         ].filter(({ entry }) => matchesExpertQuery(entry.expert, query));
-        return budgetedListPayload({}, "experts", usageItems, ({ entry, usageSection }, remaining) =>
-          summarizeExpert(entry.expert, remaining, {
-            usageSection,
-            lastUsedAt: entry.lastUsedAt,
-            weeklyActiveUsers: entry.weeklyActiveUsers,
-          }),
+        return budgetedListPayload(
+          {},
+          "experts",
+          usageItems,
+          ({ entry, usageSection }, remaining) =>
+            summarizeExpert(entry.expert, remaining, {
+              usageSection,
+              lastUsedAt: entry.lastUsedAt,
+              weeklyActiveUsers: entry.weeklyActiveUsers,
+            }),
         );
       }
       const res = await listExperts(transport, { spaceId, includeDeleted, pageToken, signal });
@@ -627,11 +715,16 @@ function registerGetExpertTool<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_get_expert",
     label: "Cosmos: Get Expert",
-    description: "Inspect an Augment Cosmos Expert's configuration and security posture. Omits systemPrompt unless includePrompt is true.",
+    description:
+      "Inspect an Augment Cosmos Expert's configuration and security posture. Omits systemPrompt unless includePrompt is true.",
     parameters: Type.Object(
       {
         expertId: singleLineIdSchema(Type, "Expert ID to inspect."),
-        includePrompt: Type.Optional(Type.Boolean({ description: "Include bounded, sanitized systemPrompt and userInstructions." })),
+        includePrompt: Type.Optional(
+          Type.Boolean({
+            description: "Include bounded, sanitized systemPrompt and userInstructions.",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -664,13 +757,25 @@ function registerListSessionsTool<TSchema, TObject extends TSchema>(
       {
         spaceId: Type.Optional(singleLineIdSchema(Type, "Filter by Space ID.")),
         expertId: Type.Optional(singleLineIdSchema(Type, "Filter by Expert ID.")),
-        parentAgentId: Type.Optional(singleLineIdSchema(Type, "Filter by parent session agent ID.")),
+        parentAgentId: Type.Optional(
+          singleLineIdSchema(Type, "Filter by parent session agent ID."),
+        ),
         searchQuery: Type.Optional(Type.String({ description: "Search query for session names." })),
         includeArchived: Type.Optional(Type.Boolean({ description: "Include archived sessions." })),
         includeShared: Type.Optional(Type.Boolean({ description: "Include shared sessions." })),
-        limit: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max sessions to return (1-100)." })),
-        pageToken: Type.Optional(Type.String({ description: "Pagination token from a previous response." })),
-        includeMessageCounts: Type.Optional(Type.Boolean({ description: "Fetch message counts for returned sessions." })),
+        limit: Type.Optional(
+          Type.Number({
+            minimum: 1,
+            maximum: MAX_LIST_LIMIT,
+            description: "Max sessions to return (1-100).",
+          }),
+        ),
+        pageToken: Type.Optional(
+          Type.String({ description: "Pagination token from a previous response." }),
+        ),
+        includeMessageCounts: Type.Optional(
+          Type.Boolean({ description: "Fetch message counts for returned sessions." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -681,7 +786,13 @@ function registerListSessionsTool<TSchema, TObject extends TSchema>(
       const searchQuery = readOptionalString(params, "searchQuery");
       const includeArchived = readOptionalBoolean(params, "includeArchived");
       const includeShared = readOptionalBoolean(params, "includeShared");
-      const limit = clampInteger(params.limit, settings.defaultListLimit, 1, MAX_LIST_LIMIT, "limit");
+      const limit = clampInteger(
+        params.limit,
+        settings.defaultListLimit,
+        1,
+        MAX_LIST_LIMIT,
+        "limit",
+      );
       const pageToken = readOptionalString(params, "pageToken");
       const includeMessageCounts = readOptionalBoolean(params, "includeMessageCounts") === true;
       const res = await listAgents(transport, {
@@ -695,9 +806,14 @@ function registerListSessionsTool<TSchema, TObject extends TSchema>(
         pageToken,
         signal,
       });
-      const counts = includeMessageCounts && res.agents.length > 0
-        ? await batchGetMessageCounts(transport, res.agents.map((agent) => agent.agentId), signal)
-        : {};
+      const counts =
+        includeMessageCounts && res.agents.length > 0
+          ? await batchGetMessageCounts(
+              transport,
+              res.agents.map((agent) => agent.agentId),
+              signal,
+            )
+          : {};
       return budgetedListPayload(
         { hasMore: res.hasMore, ...cleanNextPageTokenField(res.nextPageToken) },
         "sessions",
@@ -715,39 +831,65 @@ function registerGetSessionTool<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_get_session",
     label: "Cosmos: Get Session",
-    description: "Read metadata and a bounded, untrusted-labeled transcript for an Augment Cosmos cloud session.",
+    description:
+      "Read metadata and a bounded, untrusted-labeled transcript for an Augment Cosmos cloud session.",
     parameters: Type.Object(
       {
         agentId: singleLineIdSchema(Type, "Cloud session agent ID."),
-        messageLimit: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max recent messages to fetch (1-100)." })),
+        messageLimit: Type.Optional(
+          Type.Number({
+            minimum: 1,
+            maximum: MAX_LIST_LIMIT,
+            description: "Max recent messages to fetch (1-100).",
+          }),
+        ),
         includeThinking: Type.Optional(Type.Boolean({ description: "Include thinking blocks." })),
-        includeToolBlocks: Type.Optional(Type.Boolean({ description: "Include tool_use/tool_result blocks (default true)." })),
-        includeWorkers: Type.Optional(Type.Boolean({ description: "Include worker sub-sessions spawned by this session." })),
+        includeToolBlocks: Type.Optional(
+          Type.Boolean({ description: "Include tool_use/tool_result blocks (default true)." }),
+        ),
+        includeWorkers: Type.Optional(
+          Type.Boolean({ description: "Include worker sub-sessions spawned by this session." }),
+        ),
       },
       { additionalProperties: false },
     ),
     handler: async ({ params, signal, settings, transport }) => {
       const agentId = validateRequiredId(params.agentId, "agentId");
-      const messageLimit = clampInteger(params.messageLimit, settings.defaultListLimit, 1, MAX_LIST_LIMIT, "messageLimit");
+      const messageLimit = clampInteger(
+        params.messageLimit,
+        settings.defaultListLimit,
+        1,
+        MAX_LIST_LIMIT,
+        "messageLimit",
+      );
       const includeThinking = readOptionalBoolean(params, "includeThinking") === true;
       const includeToolBlocks = readOptionalBoolean(params, "includeToolBlocks") !== false;
       const includeWorkers = readOptionalBoolean(params, "includeWorkers") === true;
       const [agent, msgResult, workersResult] = await Promise.all([
         getAgent(transport, agentId, signal),
         getMessages(transport, { agentId, limit: messageLimit, signal }),
-        includeWorkers ? listWorkerSessions(transport, agentId, { signal }) : Promise.resolve(undefined),
+        includeWorkers
+          ? listWorkerSessions(transport, agentId, { signal })
+          : Promise.resolve(undefined),
       ]);
       const sessionSummary = summarizeSession(agent);
       const workerSummaries = workersResult?.workers.map((worker) => summarizeSession(worker));
       const workersBudget = workerSummaries
-        ? Math.min(Math.floor(MAX_TRANSCRIPT_TOTAL_CHARS / 2), Math.max(0, MAX_TRANSCRIPT_TOTAL_CHARS - 2_000))
+        ? Math.min(
+            Math.floor(MAX_TRANSCRIPT_TOTAL_CHARS / 2),
+            Math.max(0, MAX_TRANSCRIPT_TOTAL_CHARS - 2_000),
+          )
         : 0;
-      const cappedWorkers = workerSummaries ? capArrayByBudget(workerSummaries, workersBudget) : undefined;
+      const cappedWorkers = workerSummaries
+        ? capArrayByBudget(workerSummaries, workersBudget)
+        : undefined;
       const workersFields = cappedWorkers
         ? {
             workers: cappedWorkers.items,
             workersTruncated: Boolean(workersResult?.truncated || cappedWorkers.omittedCount > 0),
-            ...(cappedWorkers.omittedCount > 0 ? { workersOmittedCount: cappedWorkers.omittedCount } : {}),
+            ...(cappedWorkers.omittedCount > 0
+              ? { workersOmittedCount: cappedWorkers.omittedCount }
+              : {}),
           }
         : {};
       const overhead = JSON.stringify({
@@ -762,7 +904,10 @@ function registerGetSessionTool<TSchema, TObject extends TSchema>(
         const transcriptMax = Math.max(0, Math.min(budget, MAX_TRANSCRIPT_TOTAL_CHARS - overhead));
         const formatted = formatSessionTranscript(msgResult.messages, {
           maxMessages: messageLimit,
-          maxCharsPerBlock: Math.min(settings.transcriptMaxCharsPerBlock, Math.max(1, transcriptMax)),
+          maxCharsPerBlock: Math.min(
+            settings.transcriptMaxCharsPerBlock,
+            Math.max(1, transcriptMax),
+          ),
           maxTotalChars: transcriptMax,
           includeThinking,
           includeToolBlocks,
@@ -787,14 +932,17 @@ function registerListResidentsTool<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_residents",
     label: "Cosmos: List Residents",
-    description: "List Augment Cosmos Residents (returns unavailable: true when Residents are disabled on the tenant).",
+    description:
+      "List Augment Cosmos Residents (returns unavailable: true when Residents are disabled on the tenant).",
     parameters: Type.Object(
       {
         spaceId: Type.Optional(singleLineIdSchema(Type, "Filter by Space ID.")),
         scope: Type.Optional(Type.Union([Type.Literal("TENANT"), Type.Literal("USER")])),
         includeDeleted: Type.Optional(Type.Boolean({ description: "Include deleted Residents." })),
         residentId: Type.Optional(singleLineIdSchema(Type, "Inspect a single Resident ID.")),
-        includeSessions: Type.Optional(Type.Boolean({ description: "Include sessions for each Resident." })),
+        includeSessions: Type.Optional(
+          Type.Boolean({ description: "Include sessions for each Resident." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -818,10 +966,16 @@ function registerListResidentsTool<TSchema, TObject extends TSchema>(
           ENRICHMENT_LIMITS,
           async (resident): Promise<{ residentId: string; extra: SummarizeResidentExtra }> => {
             try {
-              const sessionsRes = await listResidentSessions(transport, resident.residentId, signal);
+              const sessionsRes = await listResidentSessions(
+                transport,
+                resident.residentId,
+                signal,
+              );
               return {
                 residentId: resident.residentId,
-                extra: sessionsRes.unavailable ? { sessionsUnavailable: true } : { sessions: sessionsRes.sessions },
+                extra: sessionsRes.unavailable
+                  ? { sessionsUnavailable: true }
+                  : { sessions: sessionsRes.sessions },
               };
             } catch (err) {
               if (!residentId && err instanceof CosmosApiError && err.status === 404) {
@@ -846,7 +1000,11 @@ function registerListResidentsTool<TSchema, TObject extends TSchema>(
         "residents",
         listRes.residents,
         (resident, remaining) =>
-          summarizeResident(resident, remaining, includeSessions ? extraByResidentId.get(resident.residentId) : undefined),
+          summarizeResident(
+            resident,
+            remaining,
+            includeSessions ? extraByResidentId.get(resident.residentId) : undefined,
+          ),
       );
     },
   });
@@ -870,7 +1028,17 @@ async function presentSubagentLaunchResult(
   resolvedExpertName: string,
   resolvedModel: string | undefined,
 ): Promise<CosmosToolResult> {
-  const { input, result, ctx, settings, transport, signal, onUpdate, runtime, finishCreatedSession } = args;
+  const {
+    input,
+    result,
+    ctx,
+    settings,
+    transport,
+    signal,
+    onUpdate,
+    runtime,
+    finishCreatedSession,
+  } = args;
   const agent: CosmosAgent = {
     agentId: result.created.agentId,
     agentName: resolvedAgentName,
@@ -958,7 +1126,8 @@ async function presentSubagentLaunchResult(
 async function presentRunExpertResult(args: RunExpertPresentArgs): Promise<CosmosToolResult> {
   const { input, result, ctx, settings, transport, signal, onUpdate, finishCreatedSession } = args;
   const resolvedAgentName = result.created.agentName || input.agentName || "";
-  const resolvedExpertName = result.expert.config?.name || result.expert.slug || result.expert.expertId;
+  const resolvedExpertName =
+    result.expert.config?.name || result.expert.slug || result.expert.expertId;
   const resolvedModel = result.expert.config?.sessionConfig?.model || undefined;
   if (input.asSubagent) {
     return presentSubagentLaunchResult(args, resolvedAgentName, resolvedExpertName, resolvedModel);
@@ -991,27 +1160,51 @@ function registerRunExpertTool<TSchema, TObject extends TSchema>(
     minLength: 1,
     maxLength: MAX_AGENT_NAME_CHARS,
     pattern: SINGLE_LINE_SCHEMA_PATTERN,
-    description: "Optional display name for the new cloud session (single-line printable, max 120 chars).",
+    description:
+      "Optional display name for the new cloud session (single-line printable, max 120 chars).",
   });
   const routingTargetSchema = Type.Union([
-    Type.Object({ poolId: singleLineIdSchema(Type, "Target daemon pool ID.") }, { additionalProperties: false }),
-    Type.Object({ daemonVmId: singleLineIdSchema(Type, "Target daemon VM ID.") }, { additionalProperties: false }),
+    Type.Object(
+      { poolId: singleLineIdSchema(Type, "Target daemon pool ID.") },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      { daemonVmId: singleLineIdSchema(Type, "Target daemon VM ID.") },
+      { additionalProperties: false },
+    ),
   ]);
   registerMutatingTool({
     name: "cosmos_run_expert",
     label: "Cosmos: Run Expert",
-    description: "Launch a new Augment Cosmos cloud Expert session (requires interactive TUI one-shot approval).",
+    description:
+      "Launch a new Augment Cosmos cloud Expert session (requires interactive TUI one-shot approval).",
     parameters: Type.Object(
       {
         expertId: singleLineIdSchema(Type, "Expert ID to launch."),
-        message: Type.String({ minLength: 1, description: "Initial message sent to the new cloud session." }),
+        message: Type.String({
+          minLength: 1,
+          description: "Initial message sent to the new cloud session.",
+        }),
         agentName: Type.Optional(agentNameSchema),
-        spaceId: Type.Optional(singleLineIdSchema(Type, "Optional Space ID (Expert pinned Space takes precedence).")),
+        spaceId: Type.Optional(
+          singleLineIdSchema(Type, "Optional Space ID (Expert pinned Space takes precedence)."),
+        ),
         routingTarget: Type.Optional(routingTargetSchema),
-        wait: Type.Optional(Type.Boolean({ description: "Wait and poll until the first turn settles." })),
-        pollTimeoutSeconds: Type.Optional(Type.Number({ minimum: MIN_POLL_TIMEOUT_SECONDS, maximum: MAX_POLL_TIMEOUT_SECONDS })),
-        attach: Type.Optional(Type.Boolean({ description: "Attach the launched session to this OMP branch." })),
-        asSubagent: Type.Optional(Type.Boolean({ description: "Run the launched session as an OMP agent:// subagent (cannot combine with attach: true or explicit wait: true)." })),
+        wait: Type.Optional(
+          Type.Boolean({ description: "Wait and poll until the first turn settles." }),
+        ),
+        pollTimeoutSeconds: Type.Optional(
+          Type.Number({ minimum: MIN_POLL_TIMEOUT_SECONDS, maximum: MAX_POLL_TIMEOUT_SECONDS }),
+        ),
+        attach: Type.Optional(
+          Type.Boolean({ description: "Attach the launched session to this OMP branch." }),
+        ),
+        asSubagent: Type.Optional(
+          Type.Boolean({
+            description:
+              "Run the launched session as an OMP agent:// subagent (cannot combine with attach: true or explicit wait: true).",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -1021,7 +1214,9 @@ function registerRunExpertTool<TSchema, TObject extends TSchema>(
       const asSubagent = readOptionalBoolean(params, "asSubagent") === true;
       const wait = readOptionalBoolean(params, "wait");
       if (asSubagent && (attach || wait === true)) {
-        throw new Error("Invalid arguments: asSubagent cannot be combined with attach: true or explicit wait: true.");
+        throw new Error(
+          "Invalid arguments: asSubagent cannot be combined with attach: true or explicit wait: true.",
+        );
       }
       return {
         expertId: validateRequiredId(params.expertId, "expertId"),
@@ -1052,13 +1247,19 @@ function registerSendMessageTool<TSchema, TObject extends TSchema>(
   registerMutatingTool({
     name: "cosmos_send_message",
     label: "Cosmos: Send Message",
-    description: "Send a follow-up message to an existing Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    description:
+      "Send a follow-up message to an existing Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
     parameters: Type.Object(
       {
         agentId: singleLineIdSchema(Type, "Target cloud session agent ID."),
-        message: Type.String({ minLength: 1, description: "Message text to send to the cloud session." }),
+        message: Type.String({
+          minLength: 1,
+          description: "Message text to send to the cloud session.",
+        }),
         wait: Type.Optional(Type.Boolean({ description: "Wait and poll until the turn settles." })),
-        pollTimeoutSeconds: Type.Optional(Type.Number({ minimum: MIN_POLL_TIMEOUT_SECONDS, maximum: MAX_POLL_TIMEOUT_SECONDS })),
+        pollTimeoutSeconds: Type.Optional(
+          Type.Number({ minimum: MIN_POLL_TIMEOUT_SECONDS, maximum: MAX_POLL_TIMEOUT_SECONDS }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -1103,11 +1304,14 @@ function registerResidentLifecycleTools<TSchema, TObject extends TSchema>(
   registerMutatingTool({
     name: "cosmos_start_resident",
     label: "Cosmos: Start Resident",
-    description: "Start an Augment Cosmos Resident (opt-in; requires enableResidentLifecycleTools and interactive TUI one-shot approval).",
+    description:
+      "Start an Augment Cosmos Resident (opt-in; requires enableResidentLifecycleTools and interactive TUI one-shot approval).",
     parameters: Type.Object(
       {
         residentId: singleLineIdSchema(Type, "Resident ID to start."),
-        initialMessage: Type.Optional(Type.String({ description: "Optional initial message overriding the Resident default." })),
+        initialMessage: Type.Optional(
+          Type.String({ description: "Optional initial message overriding the Resident default." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -1126,7 +1330,8 @@ function registerResidentLifecycleTools<TSchema, TObject extends TSchema>(
   registerMutatingTool({
     name: "cosmos_stop_resident",
     label: "Cosmos: Stop Resident",
-    description: "Stop an Augment Cosmos Resident (opt-in; requires enableResidentLifecycleTools and interactive TUI one-shot approval).",
+    description:
+      "Stop an Augment Cosmos Resident (opt-in; requires enableResidentLifecycleTools and interactive TUI one-shot approval).",
     parameters: Type.Object(
       { residentId: singleLineIdSchema(Type, "Resident ID to stop.") },
       { additionalProperties: false },

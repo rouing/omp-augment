@@ -109,12 +109,17 @@ const FORGED_HEADER_LINE_RE = /^ {0,3}### /gm;
 const VFS_SCRUB_SLACK_CHARS = 4_096;
 
 const FORMAT_CHARS_RE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
-const ESCAPE_FORMAT_CHARS_RE = /(?![\n\t])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+const ESCAPE_FORMAT_CHARS_RE =
+  /(?![\n\t])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 const EXACT_IDENTIFIER_ESCAPE_RE = /(?! )[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /** Collapses whitespace and strips control/format chars for single-line metadata; truncates with ellipsis only when `maxLen` is specified. */
-export function cleanOneLine(value: string | undefined, fallback = "none", maxLen?: number): string {
+export function cleanOneLine(
+  value: string | undefined,
+  fallback = "none",
+  maxLen?: number,
+): string {
   if (!value) return fallback;
   const normalized = stripControlChars(value)
     .replace(FORMAT_CHARS_RE, "")
@@ -129,9 +134,7 @@ export function cleanOneLine(value: string | undefined, fallback = "none", maxLe
 
 function toUnicodeEscape(ch: string): string {
   const cp = ch.codePointAt(0) ?? 0;
-  return cp <= 0xffff
-    ? `\\u${cp.toString(16).padStart(4, "0")}`
-    : `\\u{${cp.toString(16)}}`;
+  return cp <= 0xffff ? `\\u${cp.toString(16).padStart(4, "0")}` : `\\u{${cp.toString(16)}}`;
 }
 
 function escapeFormatChars(text: string): string {
@@ -161,7 +164,9 @@ function formatTransitionValue(current: string, next: string | null): string {
   return `${left} → ${right}`;
 }
 
-function formatEnvironmentOverrideForDisplay(env: CosmosResidentEnvironmentOverride | null | undefined): string {
+function formatEnvironmentOverrideForDisplay(
+  env: CosmosResidentEnvironmentOverride | null | undefined,
+): string {
   if (env === null) return "(cleared)";
   if (env === undefined) return "(none)";
   if (env.type === "base_image") {
@@ -264,16 +269,24 @@ function pushTextChangeField(
 }
 
 /** Converts defined VM configuration patch fields into approval-disclosure entries; returns `[]` when `vm` is omitted. */
-export function buildVmConfigDisclosureFields(vm: CosmosExpertVmConfigPatch | undefined): ApprovalPromptField[] {
+export function buildVmConfigDisclosureFields(
+  vm: CosmosExpertVmConfigPatch | undefined,
+): ApprovalPromptField[] {
   if (!vm) return [];
   const fields: ApprovalPromptField[] = [];
-  if (vm.baseImage !== undefined) fields.push({ label: "VM Base Image", value: vm.baseImage, exact: true });
-  if (vm.baseImageId !== undefined) fields.push({ label: "VM Base Image ID", value: vm.baseImageId, exact: true });
-  if (vm.snapshotId !== undefined) fields.push({ label: "VM Snapshot ID", value: vm.snapshotId, exact: true });
-  if (vm.imageSource !== undefined) fields.push({ label: "VM Image Source", value: vm.imageSource, exact: true });
+  if (vm.baseImage !== undefined)
+    fields.push({ label: "VM Base Image", value: vm.baseImage, exact: true });
+  if (vm.baseImageId !== undefined)
+    fields.push({ label: "VM Base Image ID", value: vm.baseImageId, exact: true });
+  if (vm.snapshotId !== undefined)
+    fields.push({ label: "VM Snapshot ID", value: vm.snapshotId, exact: true });
+  if (vm.imageSource !== undefined)
+    fields.push({ label: "VM Image Source", value: vm.imageSource, exact: true });
   if (vm.cpuCores !== undefined) fields.push({ label: "VM CPU Cores", value: String(vm.cpuCores) });
-  if (vm.memoryMib !== undefined) fields.push({ label: "VM Memory MiB", value: String(vm.memoryMib) });
-  if (vm.timeoutSeconds !== undefined) fields.push({ label: "VM Timeout Seconds", value: String(vm.timeoutSeconds) });
+  if (vm.memoryMib !== undefined)
+    fields.push({ label: "VM Memory MiB", value: String(vm.memoryMib) });
+  if (vm.timeoutSeconds !== undefined)
+    fields.push({ label: "VM Timeout Seconds", value: String(vm.timeoutSeconds) });
   if (vm.idleTimeoutSeconds !== undefined) {
     fields.push({ label: "VM Idle Timeout Seconds", value: String(vm.idleTimeoutSeconds) });
   }
@@ -292,10 +305,14 @@ export function buildVmConfigDisclosureFields(vm: CosmosExpertVmConfigPatch | un
 /** Builds ordered approval-disclosure fields for expert create/patch operations, highlighting field transitions. */
 export function buildExpertDisclosureFields(input: ExpertDisclosureInput): ApprovalPromptField[] {
   const fields: ApprovalPromptField[] = [];
-  if (input.expertId !== undefined) fields.push({ label: "Expert ID", value: input.expertId, exact: true });
+  if (input.expertId !== undefined)
+    fields.push({ label: "Expert ID", value: input.expertId, exact: true });
   if (input.slug !== undefined) fields.push({ label: "Slug", value: input.slug, exact: true });
   if (input.expectedResourceVersion !== undefined) {
-    fields.push({ label: "Expected Resource Version", value: String(input.expectedResourceVersion) });
+    fields.push({
+      label: "Expected Resource Version",
+      value: String(input.expectedResourceVersion),
+    });
   }
   if (input.changedFields !== undefined && input.changedFields.length > 0) {
     fields.push({ label: "Changed Fields", value: "", kind: "json", json: input.changedFields });
@@ -316,10 +333,20 @@ export function buildExpertDisclosureFields(input: ExpertDisclosureInput): Appro
     fields.push({ label: "Capability Source", value: input.capabilitySource, exact: true });
   }
   if (input.builtinCapabilities !== undefined) {
-    fields.push({ label: "Builtin Capabilities", value: "", kind: "json", json: input.builtinCapabilities });
+    fields.push({
+      label: "Builtin Capabilities",
+      value: "",
+      kind: "json",
+      json: input.builtinCapabilities,
+    });
   }
   if (input.capabilityNames !== undefined) {
-    fields.push({ label: "Capability Names", value: "", kind: "json", json: input.capabilityNames });
+    fields.push({
+      label: "Capability Names",
+      value: "",
+      kind: "json",
+      json: input.capabilityNames,
+    });
   }
   pushTextChangeField(fields, "Model", input.model, input.currentModel);
   pushTextChangeField(fields, "Reasoning", input.reasoningEffort, input.currentReasoningEffort);
@@ -327,9 +354,10 @@ export function buildExpertDisclosureFields(input: ExpertDisclosureInput): Appro
     fields.push({ label: "Hidden", value: input.hidden ? "YES" : "no" });
   }
   if (input.routingTarget !== undefined) {
-    const label = "poolId" in input.routingTarget && input.routingTarget.poolId !== undefined
-      ? `pool:${input.routingTarget.poolId}`
-      : `daemon:${input.routingTarget.daemonVmId}`;
+    const label =
+      "poolId" in input.routingTarget && input.routingTarget.poolId !== undefined
+        ? `pool:${input.routingTarget.poolId}`
+        : `daemon:${input.routingTarget.daemonVmId}`;
     fields.push({ label: "Routing Target", value: label, exact: true });
   }
   if (input.mcpConfigIds !== undefined) {
@@ -367,11 +395,17 @@ export function buildExpertDisclosureFields(input: ExpertDisclosureInput): Appro
 }
 
 /** Builds ordered approval-disclosure fields for resident create/update operations, highlighting field transitions. */
-export function buildResidentDisclosureFields(input: ResidentDisclosureInput): ApprovalPromptField[] {
+export function buildResidentDisclosureFields(
+  input: ResidentDisclosureInput,
+): ApprovalPromptField[] {
   const fields: ApprovalPromptField[] = [];
-  if (input.residentId !== undefined) fields.push({ label: "Resident ID", value: input.residentId, exact: true });
+  if (input.residentId !== undefined)
+    fields.push({ label: "Resident ID", value: input.residentId, exact: true });
   if (input.expectedResourceVersion !== undefined) {
-    fields.push({ label: "Expected Resource Version", value: String(input.expectedResourceVersion) });
+    fields.push({
+      label: "Expected Resource Version",
+      value: String(input.expectedResourceVersion),
+    });
   }
   if (input.changedFields !== undefined && input.changedFields.length > 0) {
     fields.push({ label: "Changed Fields", value: "", kind: "json", json: input.changedFields });
@@ -392,12 +426,21 @@ export function buildResidentDisclosureFields(input: ResidentDisclosureInput): A
     const cur = input.currentOverrides ?? undefined;
     const next = input.overrides;
     pushTextChangeField(fields, "Overrides Model", next.model, cur?.model ?? undefined);
-    pushTextChangeField(fields, "Overrides Reasoning", next.reasoningEffort, cur?.reasoningEffort ?? undefined);
+    pushTextChangeField(
+      fields,
+      "Overrides Reasoning",
+      next.reasoningEffort,
+      cur?.reasoningEffort ?? undefined,
+    );
     if (next.environment !== undefined) {
       const nextEnv = formatEnvironmentOverrideForDisplay(next.environment);
       if (cur?.environment !== undefined) {
         const curEnv = formatEnvironmentOverrideForDisplay(cur.environment);
-        fields.push({ label: "Overrides Environment", value: `${curEnv} → ${nextEnv}`, kind: "json" });
+        fields.push({
+          label: "Overrides Environment",
+          value: `${curEnv} → ${nextEnv}`,
+          kind: "json",
+        });
       } else {
         fields.push({ label: "Overrides Environment", value: nextEnv, kind: "json" });
       }
@@ -413,31 +456,54 @@ export function buildResidentDisclosureFields(input: ResidentDisclosureInput): A
     } else if (nextSlack !== undefined) {
       if (nextSlack.mentionable !== undefined) {
         const nextLabel = nextSlack.mentionable ? "YES" : "no";
-        const curLabel = curSlack?.mentionable !== undefined ? (curSlack.mentionable ? "YES" : "no") : undefined;
+        const curLabel =
+          curSlack?.mentionable !== undefined ? (curSlack.mentionable ? "YES" : "no") : undefined;
         fields.push({
           label: "Slack Mentionable",
-          value: curLabel !== undefined && curLabel !== nextLabel ? `${curLabel} → ${nextLabel}` : nextLabel,
+          value:
+            curLabel !== undefined && curLabel !== nextLabel
+              ? `${curLabel} → ${nextLabel}`
+              : nextLabel,
         });
       }
-      pushTextChangeField(fields, "Slack Usergroup", nextSlack.usergroupHandle, curSlack?.usergroupHandle ?? undefined);
-      pushTextChangeField(fields, "Slack Home Channel", nextSlack.homeChannelId, curSlack?.homeChannelId ?? undefined);
+      pushTextChangeField(
+        fields,
+        "Slack Usergroup",
+        nextSlack.usergroupHandle,
+        curSlack?.usergroupHandle ?? undefined,
+      );
+      pushTextChangeField(
+        fields,
+        "Slack Home Channel",
+        nextSlack.homeChannelId,
+        curSlack?.homeChannelId ?? undefined,
+      );
       if (nextSlack.directMessagesEnabled !== undefined) {
         if (nextSlack.directMessagesEnabled === null) {
-          const curLabel = curSlack?.directMessagesEnabled !== undefined
-            ? (curSlack.directMessagesEnabled ? "YES" : "no")
-            : undefined;
+          const curLabel =
+            curSlack?.directMessagesEnabled !== undefined
+              ? curSlack.directMessagesEnabled
+                ? "YES"
+                : "no"
+              : undefined;
           fields.push({
             label: "Slack DMs Enabled",
             value: curLabel !== undefined ? `${curLabel} → (cleared)` : "(cleared)",
           });
         } else {
           const nextLabel = nextSlack.directMessagesEnabled ? "YES" : "no";
-          const curLabel = curSlack?.directMessagesEnabled !== undefined
-            ? (curSlack.directMessagesEnabled ? "YES" : "no")
-            : undefined;
+          const curLabel =
+            curSlack?.directMessagesEnabled !== undefined
+              ? curSlack.directMessagesEnabled
+                ? "YES"
+                : "no"
+              : undefined;
           fields.push({
             label: "Slack DMs Enabled",
-            value: curLabel !== undefined && curLabel !== nextLabel ? `${curLabel} → ${nextLabel}` : nextLabel,
+            value:
+              curLabel !== undefined && curLabel !== nextLabel
+                ? `${curLabel} → ${nextLabel}`
+                : nextLabel,
           });
         }
       }
@@ -486,12 +552,15 @@ export function buildActionApprovalPrompt(
             );
           }
         }
-        return rendered.multiline ? `${rendered.label}:\n${rendered.value}` : `${rendered.label}: ${rendered.value}`;
+        return rendered.multiline
+          ? `${rendered.label}:\n${rendered.value}`
+          : `${rendered.label}: ${rendered.value}`;
       }
       if (kind === "json") {
-        const rendered = field.json !== undefined
-          ? (JSON.stringify(canonicalizeForDisplay(field.json)) ?? "null")
-          : field.value;
+        const rendered =
+          field.json !== undefined
+            ? (JSON.stringify(canonicalizeForDisplay(field.json)) ?? "null")
+            : field.value;
         return `${field.label}: ${rendered.replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape)}`;
       }
       if (kind === "exact") {
@@ -502,7 +571,9 @@ export function buildActionApprovalPrompt(
   };
   const renderedFull = formatFieldList(fields);
   const renderedCompact = opts?.compactFields ? formatFieldList(opts.compactFields) : renderedFull;
-  const header = opts?.header ? opts.header.replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape) : undefined;
+  const header = opts?.header
+    ? opts.header.replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape)
+    : undefined;
   const fullLines = [`Action: ${actionLabel}`];
   if (header) fullLines.push(header);
   fullLines.push(...renderedFull);
@@ -585,9 +656,13 @@ function formatPayloadField(
   const bytes = Buffer.byteLength(message, "utf8");
   const truncated = existingValue && safe.length > MAX_EXISTING_VALUE_PREVIEW_CHARS;
   const display = truncated ? clipEscapedDisplay(safe, MAX_EXISTING_VALUE_PREVIEW_CHARS) : safe;
-  const body = display.length === 0
-    ? "│ (empty)"
-    : display.split("\n").map((line) => `│ ${line}`).join("\n");
+  const body =
+    display.length === 0
+      ? "│ (empty)"
+      : display
+          .split("\n")
+          .map((line) => `│ ${line}`)
+          .join("\n");
   const prefixed = truncated ? `${body}\n│ ${EXISTING_VALUE_TRUNCATED_NOTICE}` : body;
   return {
     label: `${baseLabel} (${message.length} chars, ${bytes} bytes)`,
@@ -614,12 +689,14 @@ export function clipTextToBudget(
   maxTotal: number,
   omittedTail = 0,
 ): { text: string; truncated: boolean } {
-  const extraOmitted = omittedTail > 0 && Number.isFinite(omittedTail) ? Math.floor(omittedTail) : 0;
+  const extraOmitted =
+    omittedTail > 0 && Number.isFinite(omittedTail) ? Math.floor(omittedTail) : 0;
   if (text.length <= maxTotal && extraOmitted === 0) return { text, truncated: false };
   if (maxTotal <= 0) return { text: "", truncated: true };
   const maxOmitted = text.length + extraOmitted;
   const probeSuffix = `… [truncated ${maxOmitted} chars]`;
-  if (maxTotal <= probeSuffix.length) return { text: sliceSafeUtf16(text, maxTotal), truncated: true };
+  if (maxTotal <= probeSuffix.length)
+    return { text: sliceSafeUtf16(text, maxTotal), truncated: true };
   const keep = Math.max(0, Math.min(text.length, maxTotal - probeSuffix.length));
   const kept = sliceSafeUtf16(text, keep);
   const suffix = `… [truncated ${maxOmitted - kept.length} chars]`;
@@ -629,7 +706,8 @@ export function clipTextToBudget(
 function renderSanitizedBlock(block: CosmosContentBlock): string {
   if (block.kind === "text") return block.text;
   if (block.kind === "thinking") return `[thinking] ${block.content}`;
-  if (block.kind === "tool_use") return `[tool_use ${block.toolName} (${block.toolUseId})] ${block.inputJson}`;
+  if (block.kind === "tool_use")
+    return `[tool_use ${block.toolName} (${block.toolUseId})] ${block.inputJson}`;
   if (block.kind === "tool_result") {
     const label = block.isError ? "tool_result:error" : "tool_result";
     return `[${label} ${block.toolUseId}] ${block.content}`;
@@ -648,9 +726,26 @@ function getBlockBody(block: CosmosContentBlock): string {
 function withBlockBody(block: CosmosContentBlock, body: string): CosmosContentBlock {
   if (block.kind === "text") return { kind: "text", text: body };
   if (block.kind === "thinking") return { kind: "thinking", content: body };
-  if (block.kind === "tool_use") return { kind: "tool_use", toolUseId: block.toolUseId, toolName: block.toolName, inputJson: body };
-  if (block.kind === "tool_result") return { kind: "tool_result", toolUseId: block.toolUseId, content: body, isError: block.isError };
-  return { kind: "external_event", source: block.source, eventType: block.eventType, summary: body };
+  if (block.kind === "tool_use")
+    return {
+      kind: "tool_use",
+      toolUseId: block.toolUseId,
+      toolName: block.toolName,
+      inputJson: body,
+    };
+  if (block.kind === "tool_result")
+    return {
+      kind: "tool_result",
+      toolUseId: block.toolUseId,
+      content: body,
+      isError: block.isError,
+    };
+  return {
+    kind: "external_event",
+    source: block.source,
+    eventType: block.eventType,
+    summary: body,
+  };
 }
 
 /** Clips a sanitized content block's body so its rendered representation fits within `maxTotal` chars, or returns `null` if even its prefix exceeds `maxTotal`. */
@@ -676,26 +771,36 @@ export function sanitizeBlock(
   includeToolBlocks: boolean,
 ): CosmosContentBlock | null {
   if (block.kind === "thinking" && !includeThinking) return null;
-  if ((block.kind === "tool_use" || block.kind === "tool_result") && !includeToolBlocks) return null;
+  if ((block.kind === "tool_use" || block.kind === "tool_result") && !includeToolBlocks)
+    return null;
 
   if (block.kind === "text") {
     return { kind: "text", text: neutralizeUntrustedMarkers(stripControlChars(block.text)) };
   }
   if (block.kind === "thinking") {
-    return { kind: "thinking", content: neutralizeUntrustedMarkers(stripControlChars(block.content || block.summary || "")) };
+    return {
+      kind: "thinking",
+      content: neutralizeUntrustedMarkers(stripControlChars(block.content || block.summary || "")),
+    };
   }
   if (block.kind === "tool_use") {
     return {
       kind: "tool_use",
-      toolUseId: neutralizeUntrustedMarkers(cleanOneLine(block.toolUseId, "", MAX_DISPLAY_NAME_CHARS)),
-      toolName: neutralizeUntrustedMarkers(cleanOneLine(block.toolName, "", MAX_DISPLAY_NAME_CHARS)),
+      toolUseId: neutralizeUntrustedMarkers(
+        cleanOneLine(block.toolUseId, "", MAX_DISPLAY_NAME_CHARS),
+      ),
+      toolName: neutralizeUntrustedMarkers(
+        cleanOneLine(block.toolName, "", MAX_DISPLAY_NAME_CHARS),
+      ),
       inputJson: neutralizeUntrustedMarkers(stripControlChars(block.inputJson)),
     };
   }
   if (block.kind === "tool_result") {
     return {
       kind: "tool_result",
-      toolUseId: neutralizeUntrustedMarkers(cleanOneLine(block.toolUseId, "", MAX_DISPLAY_NAME_CHARS)),
+      toolUseId: neutralizeUntrustedMarkers(
+        cleanOneLine(block.toolUseId, "", MAX_DISPLAY_NAME_CHARS),
+      ),
       content: neutralizeUntrustedMarkers(stripControlChars(block.content)),
       isError: block.isError,
     };
@@ -703,14 +808,20 @@ export function sanitizeBlock(
   return {
     kind: "external_event",
     source: neutralizeUntrustedMarkers(cleanOneLine(block.source, "", MAX_DISPLAY_NAME_CHARS)),
-    eventType: neutralizeUntrustedMarkers(cleanOneLine(block.eventType, "", MAX_DISPLAY_NAME_CHARS)),
+    eventType: neutralizeUntrustedMarkers(
+      cleanOneLine(block.eventType, "", MAX_DISPLAY_NAME_CHARS),
+    ),
     summary: neutralizeUntrustedMarkers(stripControlChars(block.summary)),
   };
 }
 
 function packOversizedNewestMessage(
   header: string,
-  sanitizedBlocks: ReadonlyArray<{ block: CosmosContentBlock; rendered: string; truncated: boolean }>,
+  sanitizedBlocks: ReadonlyArray<{
+    block: CosmosContentBlock;
+    rendered: string;
+    truncated: boolean;
+  }>,
   bodyBudget: number,
 ): { entry: string; blocks: CosmosContentBlock[] } {
   let remaining = Math.max(0, bodyBudget - header.length - 1);
@@ -760,16 +871,18 @@ export function formatSessionTranscript(
   opts: FormatTranscriptOptions = {},
 ): CosmosTranscriptResult {
   const maxPerBlock = Math.max(1, opts.maxCharsPerBlock ?? DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK);
-  const maxTotalChars = opts.maxTotalChars !== undefined && Number.isFinite(opts.maxTotalChars)
-    ? Math.min(MAX_TRANSCRIPT_TOTAL_CHARS, Math.max(0, Math.floor(opts.maxTotalChars)))
-    : MAX_TRANSCRIPT_TOTAL_CHARS;
+  const maxTotalChars =
+    opts.maxTotalChars !== undefined && Number.isFinite(opts.maxTotalChars)
+      ? Math.min(MAX_TRANSCRIPT_TOTAL_CHARS, Math.max(0, Math.floor(opts.maxTotalChars)))
+      : MAX_TRANSCRIPT_TOTAL_CHARS;
   const includeThinking = opts.includeThinking === true;
   const includeToolBlocks = opts.includeToolBlocks !== false;
 
   const localNoticeText = "[older messages omitted to fit size/message cap]\n";
   const externalNoticeText = "[some messages omitted to fit size/message cap]\n";
   const maxNoticeLen = Math.max(localNoticeText.length, externalNoticeText.length);
-  const markerOverhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + 1;
+  const markerOverhead =
+    UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + 1;
   if (maxTotalChars < markerOverhead) {
     return {
       formatted: "",
@@ -778,12 +891,14 @@ export function formatSessionTranscript(
       totalTruncated: true,
     };
   }
-  const overhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + maxNoticeLen + 2;
+  const overhead =
+    UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + maxNoticeLen + 2;
   const bodyBudget = Math.max(0, maxTotalChars - overhead);
 
-  const maxMessages = opts.maxMessages !== undefined && Number.isFinite(opts.maxMessages)
-    ? Math.min(MAX_TRANSCRIPT_MESSAGES, Math.max(1, Math.floor(opts.maxMessages)))
-    : MAX_TRANSCRIPT_MESSAGES;
+  const maxMessages =
+    opts.maxMessages !== undefined && Number.isFinite(opts.maxMessages)
+      ? Math.min(MAX_TRANSCRIPT_MESSAGES, Math.max(1, Math.floor(opts.maxMessages)))
+      : MAX_TRANSCRIPT_MESSAGES;
   const slicedByCount = messages.length > maxMessages;
   const candidateMessages = slicedByCount ? messages.slice(-maxMessages) : messages;
 
@@ -797,7 +912,11 @@ export function formatSessionTranscript(
   for (let i = candidateMessages.length - 1; i >= 0; i--) {
     const msg = candidateMessages[i];
     if (!msg) continue;
-    const sanitizedBlocks: Array<{ block: CosmosContentBlock; rendered: string; truncated: boolean }> = [];
+    const sanitizedBlocks: Array<{
+      block: CosmosContentBlock;
+      rendered: string;
+      truncated: boolean;
+    }> = [];
     let msgTruncated = 0;
     for (const block of msg.blocks) {
       const sanitized = sanitizeBlock(block, includeThinking, includeToolBlocks);
@@ -914,11 +1033,12 @@ export function formatUntrustedSkillFiles(
       chunks.push(notice);
     }
   }
-  const body = chunks.length > 0
-    ? chunks.join("\n\n")
-    : omittedCount > 0
-      ? "(files omitted to fit size cap)"
-      : "(no files)";
+  const body =
+    chunks.length > 0
+      ? chunks.join("\n\n")
+      : omittedCount > 0
+        ? "(files omitted to fit size cap)"
+        : "(no files)";
   return assembleUntrustedFrame(UNTRUSTED_SKILL_HEADER, body, UNTRUSTED_SKILL_FOOTER);
 }
 
@@ -926,7 +1046,13 @@ function renderUntrustedEventPayload(payloadJson: string): string {
   if (payloadJson.trim().length === 0) return "";
   try {
     const parsed: unknown = JSON.parse(payloadJson);
-    return JSON.stringify(redactCosmosSecretObject(parsed, MAX_REDACT_DEPTH, isRedactedOutputKey), null, 2) ?? "";
+    return (
+      JSON.stringify(
+        redactCosmosSecretObject(parsed, MAX_REDACT_DEPTH, isRedactedOutputKey),
+        null,
+        2,
+      ) ?? ""
+    );
   } catch {
     return "[REDACTED: malformed payload_json]";
   }
@@ -937,7 +1063,9 @@ export function formatUntrustedEventPayload(
   payloadJson: string,
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
 ): string {
-  const safe = neutralizeUntrustedMarkers(stripControlChars(renderUntrustedEventPayload(payloadJson)));
+  const safe = neutralizeUntrustedMarkers(
+    stripControlChars(renderUntrustedEventPayload(payloadJson)),
+  );
   const overhead = UNTRUSTED_EVENT_HEADER.length + UNTRUSTED_EVENT_FOOTER.length + 2;
   const body = clipTextToBudget(safe, Math.max(0, maxChars - overhead)).text;
   return assembleUntrustedFrame(UNTRUSTED_EVENT_HEADER, body, UNTRUSTED_EVENT_FOOTER);
@@ -949,7 +1077,11 @@ export function formatUntrustedTriggerConfig(
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
 ): string {
   const rendered =
-    JSON.stringify(redactCosmosSecretObject(config, MAX_REDACT_DEPTH, isRedactedOutputKey), null, 2) ?? "{}";
+    JSON.stringify(
+      redactCosmosSecretObject(config, MAX_REDACT_DEPTH, isRedactedOutputKey),
+      null,
+      2,
+    ) ?? "{}";
   const safe = neutralizeUntrustedMarkers(stripControlChars(rendered));
   const overhead = UNTRUSTED_TRIGGER_HEADER.length + UNTRUSTED_TRIGGER_FOOTER.length + 2;
   const body = clipTextToBudget(safe, Math.max(0, maxChars - overhead)).text;
@@ -980,7 +1112,9 @@ export function formatUntrustedVfsText(
   } catch {
     const placeholder = `[binary content: ${content.byteLength} bytes]`;
     return {
-      text: [UNTRUSTED_VFS_TEXT_HEADER, `${header}${placeholder}`, UNTRUSTED_VFS_TEXT_FOOTER].join("\n"),
+      text: [UNTRUSTED_VFS_TEXT_HEADER, `${header}${placeholder}`, UNTRUSTED_VFS_TEXT_FOOTER].join(
+        "\n",
+      ),
       truncated: false,
       binary: true,
     };
@@ -990,12 +1124,17 @@ export function formatUntrustedVfsText(
   const preClipped = decoded.length > preClipLimit;
   const sourceText = preClipped ? sliceSafeUtf16(decoded, preClipLimit) : decoded;
   const omittedTail = preClipped ? decoded.length - sourceText.length : 0;
-  const scrubbed = meta.redactSecrets === true
-    ? scrubSecretStrings(sourceText, preClipped ? { truncatedTail: true } : undefined)
-    : sanitizeForDisplay(sourceText);
+  const scrubbed =
+    meta.redactSecrets === true
+      ? scrubSecretStrings(sourceText, preClipped ? { truncatedTail: true } : undefined)
+      : sanitizeForDisplay(sourceText);
   const clipped = clipTextToBudget(`${header}${scrubbed}`, maxBodyBudget, omittedTail);
   return {
-    text: assembleUntrustedFrame(UNTRUSTED_VFS_TEXT_HEADER, clipped.text, UNTRUSTED_VFS_TEXT_FOOTER),
+    text: assembleUntrustedFrame(
+      UNTRUSTED_VFS_TEXT_HEADER,
+      clipped.text,
+      UNTRUSTED_VFS_TEXT_FOOTER,
+    ),
     truncated: preClipped || clipped.truncated,
     binary: false,
   };
@@ -1004,13 +1143,20 @@ export function formatUntrustedVfsText(
 function formatUntrustedCommentMeta(event: CosmosVfsCommentEvent): string {
   const parts: string[] = [`kind=${event.kind}`];
   const author = event.authorDisplayName ?? event.authorId ?? event.agentId;
-  if (author) parts.push(`author=${neutralizeUntrustedMarkers(cleanOneLine(author, "unknown", 80))}`);
-  if (event.commentId) parts.push(`id=${neutralizeUntrustedMarkers(cleanOneLine(event.commentId, "", 80))}`);
-  if (event.parentId) parts.push(`parent=${neutralizeUntrustedMarkers(cleanOneLine(event.parentId, "", 80))}`);
-  if (event.path) parts.push(`path=${neutralizeUntrustedMarkers(cleanOneLine(event.path, "", 240))}`);
-  else if (event.fileId) parts.push(`fileId=${neutralizeUntrustedMarkers(cleanOneLine(event.fileId, "", 80))}`);
-  if (event.createdAt) parts.push(`at=${neutralizeUntrustedMarkers(cleanOneLine(event.createdAt, "", 64))}`);
-  if (event.reactionEmoji) parts.push(`reaction=${neutralizeUntrustedMarkers(cleanOneLine(event.reactionEmoji, "", 32))}`);
+  if (author)
+    parts.push(`author=${neutralizeUntrustedMarkers(cleanOneLine(author, "unknown", 80))}`);
+  if (event.commentId)
+    parts.push(`id=${neutralizeUntrustedMarkers(cleanOneLine(event.commentId, "", 80))}`);
+  if (event.parentId)
+    parts.push(`parent=${neutralizeUntrustedMarkers(cleanOneLine(event.parentId, "", 80))}`);
+  if (event.path)
+    parts.push(`path=${neutralizeUntrustedMarkers(cleanOneLine(event.path, "", 240))}`);
+  else if (event.fileId)
+    parts.push(`fileId=${neutralizeUntrustedMarkers(cleanOneLine(event.fileId, "", 80))}`);
+  if (event.createdAt)
+    parts.push(`at=${neutralizeUntrustedMarkers(cleanOneLine(event.createdAt, "", 64))}`);
+  if (event.reactionEmoji)
+    parts.push(`reaction=${neutralizeUntrustedMarkers(cleanOneLine(event.reactionEmoji, "", 32))}`);
   if (event.reactionOp !== undefined) parts.push(`reactionOp=${event.reactionOp}`);
   return `- ${parts.join(" ")}`;
 }
@@ -1030,7 +1176,10 @@ export function formatUntrustedVfsComments(
     const event = events[i];
     if (!event) continue;
     const meta = formatUntrustedCommentMeta(event);
-    const safeBody = event.body !== undefined ? neutralizeUntrustedMarkers(stripControlChars(event.body)) : undefined;
+    const safeBody =
+      event.body !== undefined
+        ? neutralizeUntrustedMarkers(stripControlChars(event.body))
+        : undefined;
     const entry = safeBody !== undefined && safeBody.length > 0 ? `${meta}\n  ${safeBody}` : meta;
     const sepLen = chunks.length > 0 ? 1 : 0;
 
@@ -1041,7 +1190,8 @@ export function formatUntrustedVfsComments(
     }
 
     const left = events.length - i;
-    const noticeReserve = left > 1 ? `\n[${left - 1} comment(s) omitted to fit size cap]`.length : 0;
+    const noticeReserve =
+      left > 1 ? `\n[${left - 1} comment(s) omitted to fit size cap]`.length : 0;
     const avail = remaining - sepLen - meta.length - 3 - noticeReserve;
     if (safeBody !== undefined && avail > 0) {
       chunks.push(`${meta}\n  ${clipTextToBudget(safeBody, avail).text}`);
@@ -1073,16 +1223,18 @@ export function formatUntrustedKbPreview(
   opts?: { readonly maxChars?: number; readonly maxItems?: number },
 ): { readonly text: string; readonly truncated: boolean; readonly omittedCount: number } {
   const maxChars = opts?.maxChars ?? MAX_VFS_LLM_READ_CHARS;
-  const itemCap = opts?.maxItems === undefined
-    ? snapshot.files.length
-    : Math.min(snapshot.files.length, Math.max(0, Math.floor(opts.maxItems)));
+  const itemCap =
+    opts?.maxItems === undefined
+      ? snapshot.files.length
+      : Math.min(snapshot.files.length, Math.max(0, Math.floor(opts.maxItems)));
   const overhead = UNTRUSTED_KB_PREVIEW_HEADER.length + UNTRUSTED_KB_PREVIEW_FOOTER.length + 2;
   const maxBodyBudget = Math.max(0, maxChars - overhead);
   let fieldClipped = false;
   const fullVersion = cleanOneLine(snapshot.version, "unknown");
-  const safeVersion = fullVersion.length > 120
-    ? ((fieldClipped = true), neutralizeUntrustedMarkers(`${sliceSafeUtf16(fullVersion, 119)}…`))
-    : neutralizeUntrustedMarkers(fullVersion);
+  const safeVersion =
+    fullVersion.length > 120
+      ? ((fieldClipped = true), neutralizeUntrustedMarkers(`${sliceSafeUtf16(fullVersion, 119)}…`))
+      : neutralizeUntrustedMarkers(fullVersion);
   const summary = `Version: ${safeVersion} | Files: ${snapshot.nonDeletedCount} | Bytes: ${snapshot.totalBytes}`;
   const chunks: string[] = [summary];
   let remaining = Math.max(0, maxBodyBudget - summary.length);
@@ -1121,7 +1273,11 @@ export function formatUntrustedKbPreview(
   }
   const clipped = clipTextToBudget(chunks.join("\n"), maxBodyBudget);
   return {
-    text: assembleUntrustedFrame(UNTRUSTED_KB_PREVIEW_HEADER, clipped.text, UNTRUSTED_KB_PREVIEW_FOOTER),
+    text: assembleUntrustedFrame(
+      UNTRUSTED_KB_PREVIEW_HEADER,
+      clipped.text,
+      UNTRUSTED_KB_PREVIEW_FOOTER,
+    ),
     truncated: omittedCount > 0 || clipped.truncated || fieldClipped,
     omittedCount,
   };
@@ -1135,12 +1291,12 @@ function extractAttachmentData(entry: unknown): CosmosAttachmentEntry | null {
   if (data.action !== "attach" && data.action !== "detach" && data.action !== "sync") return null;
   if (typeof data.updatedAt !== "string") return null;
   if (data.agentId !== null && typeof data.agentId !== "string") return null;
-  const lastStatus = typeof data.lastStatus === "string"
-    ? COSMOS_AGENT_STATUSES.find((status) => status === data.lastStatus)
-    : undefined;
-  const model = typeof data.model === "string" && data.model.trim().length > 0
-    ? data.model.trim()
-    : undefined;
+  const lastStatus =
+    typeof data.lastStatus === "string"
+      ? COSMOS_AGENT_STATUSES.find((status) => status === data.lastStatus)
+      : undefined;
+  const model =
+    typeof data.model === "string" && data.model.trim().length > 0 ? data.model.trim() : undefined;
   return {
     version: 1,
     action: data.action,
@@ -1157,7 +1313,9 @@ function extractAttachmentData(entry: unknown): CosmosAttachmentEntry | null {
 }
 
 /** Replays `"cosmos-attachment"` entries along the active branch so rewinds and switches never leak stale attachments. */
-export function reconstructAttachmentState(branchEntries: readonly unknown[]): CosmosAttachmentEntry | null {
+export function reconstructAttachmentState(
+  branchEntries: readonly unknown[],
+): CosmosAttachmentEntry | null {
   let current: CosmosAttachmentEntry | null = null;
   for (const rawEntry of branchEntries) {
     const entry = extractAttachmentData(rawEntry);

@@ -31,11 +31,7 @@ import {
   validateTagRecord,
   type CosmosTransport,
 } from "./client-core.ts";
-import {
-  cleanOneLine,
-  formatExpertTarget,
-  neutralizeUntrustedMarkers,
-} from "./format.ts";
+import { cleanOneLine, formatExpertTarget, neutralizeUntrustedMarkers } from "./format.ts";
 import {
   assertInteractiveTuiMainSession,
   checkCosmosToolCall,
@@ -118,9 +114,8 @@ const SAFE_FS_ERROR_CODES: ReadonlySet<string> = new Set([
 
 /** Returns an allowlisted safe filesystem error code (`EINVAL`/`EMFILE`/`ENFILE`/`EAGAIN`/`EWOULDBLOCK`), or `fallback`. */
 export function getSafeFsErrorCode(err: unknown, fallback = "read error"): string {
-  const code = err && typeof err === "object" && "code" in err && typeof err.code === "string"
-    ? err.code
-    : "";
+  const code =
+    err && typeof err === "object" && "code" in err && typeof err.code === "string" ? err.code : "";
   return SAFE_FS_ERROR_CODES.has(code) ? code : fallback;
 }
 
@@ -220,9 +215,7 @@ export type CosmosInteractiveUiLike = CosmosExtensionUiLike &
 
 export type CosmosMessageThemeLike = Partial<Pick<ExtensionTheme, "fg" | "bg">>;
 
-export type CosmosSessionManagerLike = Partial<
-  Pick<ReadonlySessionManager, "getBranch">
->;
+export type CosmosSessionManagerLike = Partial<Pick<ReadonlySessionManager, "getBranch">>;
 
 export interface CosmosCommandContextLike extends CosmosExtensionContextLike {
   ui?: CosmosInteractiveUiLike;
@@ -252,7 +245,10 @@ export interface CosmosUiRuntime {
     settings: CosmosSettings;
     sources: Record<keyof CosmosSettings, CosmosSettingSource>;
   };
-  transportFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  transportFactory?: (
+    ctx: CosmosExtensionContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
   checkAuth?: (ctx: CosmosExtensionContextLike) => Promise<boolean>;
   getAttachment: () => CosmosAttachmentState | null;
   onAttachment: (entry: CosmosAttachmentEntry) => void;
@@ -266,7 +262,11 @@ export interface CosmosUiRuntime {
   turnLock: AttachedTurnLock;
   registerQueuedPromptDrainer: (drain: (agentId: string) => void) => void;
   registeredShortcut?: string;
-  uploadTransportOptions?: { lookupImpl?: DnsLookupAll; requestImpl?: HttpsRequestFn; timeoutMs?: number };
+  uploadTransportOptions?: {
+    lookupImpl?: DnsLookupAll;
+    requestImpl?: HttpsRequestFn;
+    timeoutMs?: number;
+  };
 }
 
 export interface CosmosBackgroundPollOptions {
@@ -287,14 +287,25 @@ export interface CosmosUiFlowDeps {
   pi: CosmosCommandApiLike;
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
   setFooter: (
     ctx: CosmosCommandContextLike,
     settings: CosmosSettings,
     attachment: CosmosAttachmentEntry | null,
   ) => void;
-  attachSession: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
-  viewTranscript: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
+  attachSession: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
+  viewTranscript: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
   detachSession: (ctx: CosmosCommandContextLike) => void;
   startBackgroundPoll?: (opts: CosmosBackgroundPollOptions) => void;
 }
@@ -374,10 +385,15 @@ export function formatCosmosPollingStatus(
   const safeAdvisor = cleanOneLine(advisorLabel, "Cloud", MAX_FOOTER_NAME_CHARS);
   const safeModel = model ? cleanOneLine(model, "", MAX_FOOTER_MODEL_CHARS) : "";
   const safeStatus = cleanOneLine(status, "UNKNOWN", 24);
-  const elapsed = elapsedSeconds !== undefined && Number.isFinite(elapsedSeconds)
-    ? ` ${Math.max(0, Math.floor(elapsedSeconds))}s`
-    : "";
-  const parts = [safeAdvisor, ...(safeModel.length > 0 ? [safeModel] : []), `${safeStatus}${elapsed}`];
+  const elapsed =
+    elapsedSeconds !== undefined && Number.isFinite(elapsedSeconds)
+      ? ` ${Math.max(0, Math.floor(elapsedSeconds))}s`
+      : "";
+  const parts = [
+    safeAdvisor,
+    ...(safeModel.length > 0 ? [safeModel] : []),
+    `${safeStatus}${elapsed}`,
+  ];
   return `Cosmos: ${parts.join(" · ")}`;
 }
 
@@ -418,11 +434,12 @@ export function formatExpertDetailLines(expert: CosmosExpert): string[] {
     vmParts.push(`${cfg.vmConfig.memoryMib} MiB`);
   }
 
-  const workersLine = cfg?.useAllExpertsAsWorkers === true
-    ? "ALL Experts"
-    : cfg && cfg.workerExpertIds.length > 0
-      ? `${cfg.workerExpertIds.length} (${cfg.workerExpertIds.map((id) => cleanOneLine(id)).join(", ")})`
-      : "none";
+  const workersLine =
+    cfg?.useAllExpertsAsWorkers === true
+      ? "ALL Experts"
+      : cfg && cfg.workerExpertIds.length > 0
+        ? `${cfg.workerExpertIds.length} (${cfg.workerExpertIds.map((id) => cleanOneLine(id)).join(", ")})`
+        : "none";
 
   const mcpLine = !cfg
     ? "unknown"
@@ -467,7 +484,10 @@ export function formatExpertDetailLines(expert: CosmosExpert): string[] {
   return lines;
 }
 
-export function formatResidentDetailLines(resident: CosmosResident, expert?: CosmosExpert): string[] {
+export function formatResidentDetailLines(
+  resident: CosmosResident,
+  expert?: CosmosExpert,
+): string[] {
   const cfg = resident.config;
   const name = cleanOneLine(cfg?.name, "(unnamed)", MAX_LABEL_CHARS);
   const spaceLabel = resident.spaceSummary?.spaceId
@@ -476,7 +496,9 @@ export function formatResidentDetailLines(resident: CosmosResident, expert?: Cos
   const boundExpertId = cfg?.expertId;
   const expertLabel = expert
     ? `${cleanOneLine(expert.config?.name || expert.slug || expert.expertId, expert.expertId, 60)} (${cleanOneLine(expert.expertId)})`
-    : (boundExpertId ? cleanOneLine(boundExpertId) : "none");
+    : boundExpertId
+      ? cleanOneLine(boundExpertId)
+      : "none";
   const lines = [
     `Resident: ${name}`,
     `ID: ${cleanOneLine(resident.residentId)}`,
@@ -486,7 +508,10 @@ export function formatResidentDetailLines(resident: CosmosResident, expert?: Cos
     `Active Session: ${resident.currentAgentId ? cleanOneLine(resident.currentAgentId) : "idle"}`,
   ];
   if (resident.startedAt) lines.push(`Started At: ${cleanOneLine(resident.startedAt, "", 60)}`);
-  if (resident.presenceError) lines.push(`Presence Error: ${cleanOneLine(resident.presenceError, "", MAX_DESCRIPTION_CHARS)}`);
+  if (resident.presenceError)
+    lines.push(
+      `Presence Error: ${cleanOneLine(resident.presenceError, "", MAX_DESCRIPTION_CHARS)}`,
+    );
   const slack = cfg?.presence?.slack;
   if (slack) {
     const slackParts = [`mentionable=${slack.mentionable ? "yes" : "no"}`];
@@ -503,7 +528,8 @@ export function formatResidentDetailLines(resident: CosmosResident, expert?: Cos
   if (cfg?.runAsUserId) lines.push(`Run-As User: ${cleanOneLine(cfg.runAsUserId)}`);
   const overrides = cfg?.overrides;
   if (overrides?.model) lines.push(`Model Override: ${cleanOneLine(overrides.model)}`);
-  if (overrides?.reasoningEffort) lines.push(`Reasoning Override: ${cleanOneLine(overrides.reasoningEffort)}`);
+  if (overrides?.reasoningEffort)
+    lines.push(`Reasoning Override: ${cleanOneLine(overrides.reasoningEffort)}`);
   const env = overrides?.environment;
   if (env) {
     if (env.type === "pool") {
@@ -515,17 +541,23 @@ export function formatResidentDetailLines(resident: CosmosResident, expert?: Cos
     if (env.type === "base_image") {
       const cpu = env.cpuCores !== undefined && env.cpuCores > 0 ? ` ${env.cpuCores} vCPU` : "";
       const mem = env.memoryMib !== undefined && env.memoryMib > 0 ? ` ${env.memoryMib} MiB` : "";
-      lines.push(`Target Override: base_image:${cleanOneLine(env.baseImageId, "unknown")}${cpu}${mem}`);
+      lines.push(
+        `Target Override: base_image:${cleanOneLine(env.baseImageId, "unknown")}${cpu}${mem}`,
+      );
     }
   }
   if (expert?.config) {
     lines.push(`Expert Target: ${formatExpertTarget(expert)}`);
-    lines.push(`Git Credentials: ${formatFlagIndicator(expert.config.vmConfig?.installGitCredentials)}`);
+    lines.push(
+      `Git Credentials: ${formatFlagIndicator(expert.config.vmConfig?.installGitCredentials)}`,
+    );
     lines.push(`User Secrets: ${formatFlagIndicator(expert.config.vmConfig?.installUserSecrets)}`);
   }
   const tagEntries = cfg?.tags ? Object.entries(cfg.tags) : [];
   if (tagEntries.length > 0) {
-    lines.push(`Tags: ${tagEntries.map(([k, v]) => `${cleanOneLine(k)}=${cleanOneLine(v)}`).join(", ")}`);
+    lines.push(
+      `Tags: ${tagEntries.map(([k, v]) => `${cleanOneLine(k)}=${cleanOneLine(v)}`).join(", ")}`,
+    );
   }
   if (cfg?.description && cfg.description.trim().length > 0) {
     lines.push(`Description: ${cleanOneLine(cfg.description, "", MAX_DESCRIPTION_CHARS)}`);
@@ -563,9 +595,12 @@ export function formatCosmosStatusLines(opts: CosmosStatusFormatOptions): string
   ];
   for (const key of SETTING_KEYS) {
     const value = opts.settings[key];
-    const displayValue = typeof value === "string"
-      ? (value.length > 0 ? cleanOneLine(value, "", 80) : "(empty)")
-      : String(value);
+    const displayValue =
+      typeof value === "string"
+        ? value.length > 0
+          ? cleanOneLine(value, "", 80)
+          : "(empty)"
+        : String(value);
     lines.push(`  ${key}: ${displayValue} [${opts.sources[key]}]`);
   }
   return lines;
@@ -577,7 +612,11 @@ function matchesItem<T>(item: CosmosListItem<T>, loweredQuery: string): boolean 
   return haystacks.some((text) => text.toLowerCase().includes(loweredQuery));
 }
 
-export function toPickerItem<T>(item: CosmosListItem<T>): { label: string; description?: string; value: T } {
+export function toPickerItem<T>(item: CosmosListItem<T>): {
+  label: string;
+  description?: string;
+  value: T;
+} {
   return {
     label: cleanOneLine(item.label, "(unnamed)", MAX_LABEL_CHARS),
     ...(item.description
@@ -630,9 +669,10 @@ export async function pickFromList<T>(
   const noun = opts.noun ?? "items";
   const safeTitle = cleanOneLine(title, "Select", MAX_LABEL_CHARS);
   const initialQuery = (opts.initialQuery ?? "").trim();
-  let working: readonly CosmosListItem<T>[] = initialQuery.length > 0
-    ? items.filter((item) => matchesItem(item, initialQuery.toLowerCase()))
-    : items;
+  let working: readonly CosmosListItem<T>[] =
+    initialQuery.length > 0
+      ? items.filter((item) => matchesItem(item, initialQuery.toLowerCase()))
+      : items;
 
   if (typeof ui.searchSelect !== "function" && typeof ui.select !== "function") return undefined;
   if (working.length === 0) {
@@ -720,9 +760,10 @@ export async function showDetailCard<TAction extends string = never>(
   const ui = ctx.ui;
   const safeTitle = cleanOneLine(stripTerminalEscapes(opts.title), "Details", MAX_LABEL_CHARS);
   const safeLines = opts.lines.map((line) => sanitizeForDisplay(stripTerminalEscapes(line)));
-  const bodyLines = safeLines.length > 0 && cleanOneLine(safeLines[0], "", MAX_LABEL_CHARS) === safeTitle
-    ? safeLines.slice(1)
-    : safeLines;
+  const bodyLines =
+    safeLines.length > 0 && cleanOneLine(safeLines[0], "", MAX_LABEL_CHARS) === safeTitle
+      ? safeLines.slice(1)
+      : safeLines;
 
   if (typeof ui?.select === "function") {
     const usedLabels = new Set<string>([backLabel]);
@@ -842,8 +883,7 @@ export async function promptSingleLineInput(
 }
 
 export type PromptLineOutcome<T> =
-  | { readonly cancelled: true }
-  | { readonly cancelled: false; readonly value: T };
+  { readonly cancelled: true } | { readonly cancelled: false; readonly value: T };
 
 export interface PromptValidatedLineInputOptions {
   readonly placeholder?: string;
@@ -874,15 +914,19 @@ async function promptValidatedLineRaw(
   ctx: CosmosCommandContextLike,
   title: string,
   opts: PromptValidatedLineInputOptions,
-): Promise<{ readonly cancelled: true } | { readonly cancelled: false; readonly value: string; readonly safeTitle: string }> {
+): Promise<
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly value: string; readonly safeTitle: string }
+> {
   if (typeof ctx.ui?.input !== "function") {
     ctx.ui?.notify?.("This action requires interactive input support.", "warning");
     return { cancelled: true };
   }
   const safeTitle = cleanOneLine(stripTerminalEscapes(title), "Enter value", MAX_LABEL_CHARS);
-  const safePlaceholder = opts.placeholder !== undefined
-    ? cleanOneLine(stripTerminalEscapes(opts.placeholder), "", MAX_LABEL_CHARS)
-    : undefined;
+  const safePlaceholder =
+    opts.placeholder !== undefined
+      ? cleanOneLine(stripTerminalEscapes(opts.placeholder), "", MAX_LABEL_CHARS)
+      : undefined;
   const raw = await ctx.ui.input(
     safeTitle,
     safePlaceholder,
@@ -903,7 +947,10 @@ export async function promptOptionalLineInput(
     return { cancelled: false, value: opts.blankAsEmpty ? "" : undefined };
   }
   try {
-    return { cancelled: false, value: validatePromptLineValue(res.value, opts.fieldName ?? res.safeTitle, opts) };
+    return {
+      cancelled: false,
+      value: validatePromptLineValue(res.value, opts.fieldName ?? res.safeTitle, opts),
+    };
   } catch (err) {
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
     return { cancelled: true };
@@ -976,14 +1023,23 @@ export async function promptTextContent(
   const safeTitle = cleanOneLine(stripTerminalEscapes(title), "Edit content", MAX_LABEL_CHARS);
   if (typeof ctx.ui?.editor === "function") {
     const safePrefill = stripControlChars(stripTerminalEscapes(prefill));
-    const raw = await ctx.ui.editor(safeTitle, safePrefill, { signal: opSignal }, { promptStyle: true });
+    const raw = await ctx.ui.editor(
+      safeTitle,
+      safePrefill,
+      { signal: opSignal },
+      { promptStyle: true },
+    );
     if (raw === undefined || opSignal.aborted) return raw;
     return raw === safePrefill ? prefill : raw;
   }
   if (typeof ctx.ui?.input === "function") {
-    const rawPlaceholder = options?.inputPlaceholder
-      ?? (prefill.length > 0 ? prefill.slice(0, 80) : "Enter content…");
-    const safePlaceholder = cleanOneLine(stripTerminalEscapes(rawPlaceholder), "Enter content…", MAX_LABEL_CHARS);
+    const rawPlaceholder =
+      options?.inputPlaceholder ?? (prefill.length > 0 ? prefill.slice(0, 80) : "Enter content…");
+    const safePlaceholder = cleanOneLine(
+      stripTerminalEscapes(rawPlaceholder),
+      "Enter content…",
+      MAX_LABEL_CHARS,
+    );
     const raw = await ctx.ui.input(safeTitle, safePlaceholder, { signal: opSignal });
     if (raw === undefined || opSignal.aborted) return raw;
     if (options?.blankKeepsPrefill && prefill.length > 0 && raw.trim().length === 0) return prefill;
@@ -1060,7 +1116,8 @@ export type RunUiMutationOutcome<TResult> =
 
 /** Options controlling precondition checks, confirmation, dispatch locking, and presentation in {@link runUiMutation}. */
 export interface RunUiMutationOptions<TInput, TResult, TApplied = TResult> {
-  readonly spec: CosmosMutationSpec<TInput, TResult, TApplied> | TuiOnlyMutationSpec<TInput, TResult, TApplied>;
+  readonly spec:
+    CosmosMutationSpec<TInput, TResult, TApplied> | TuiOnlyMutationSpec<TInput, TResult, TApplied>;
   readonly input: TInput;
   readonly deps: CosmosUiFlowDeps;
   readonly ctx: CosmosCommandContextLike;
@@ -1121,21 +1178,29 @@ function formatUiMutationError(
         level: "error",
       };
     }
-    const status = err instanceof CosmosApiError && err.notDispatched === true
-      ? "was not dispatched (not applied)"
-      : "was not confirmed and may have taken effect";
+    const status =
+      err instanceof CosmosApiError && err.notDispatched === true
+        ? "was not dispatched (not applied)"
+        : "was not confirmed and may have taken effect";
     return {
       message: `${actionLabel} ${status} (error details suppressed to protect secret values).`,
       level: "error",
     };
   }
   if (phase === "prepare") {
-    return { message: `${actionLabel} could not be prepared: ${sanitizeCosmosErrorMessage(err)}`, level: "error" };
+    return {
+      message: `${actionLabel} could not be prepared: ${sanitizeCosmosErrorMessage(err)}`,
+      level: "error",
+    };
   }
   if (phase === "afterApplied" || phase === "present") {
     return { message: formatFollowUpError(err, actionLabel), level: "error" };
   }
-  if (err instanceof CosmosApiError && err.status === 400 && err.message === COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG) {
+  if (
+    err instanceof CosmosApiError &&
+    err.status === 400 &&
+    err.message === COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG
+  ) {
     return { message: COSMOS_SERVICE_ACCOUNT_SELECTOR_UNSUPPORTED_MSG, level: "warning" };
   }
   return { message: formatMutationError(err, actionLabel, ambiguousNote), level: "error" };
@@ -1192,7 +1257,11 @@ export async function runUiMutation<TInput, TResult, TApplied = TResult>(
   opts: RunUiMutationOptions<TInput, TResult, TApplied>,
 ): Promise<RunUiMutationOutcome<TResult>> {
   const { spec, ctx, deps, opSignal } = opts;
-  const earlyReason = checkUiMutationPreconditions(opts, opts.settings ?? deps.loadSettings(ctx), "early");
+  const earlyReason = checkUiMutationPreconditions(
+    opts,
+    opts.settings ?? deps.loadSettings(ctx),
+    "early",
+  );
   if (earlyReason) {
     ctx.ui?.notify?.(earlyReason, "warning");
     return { executed: false, cancelled: false, reason: earlyReason };
@@ -1203,13 +1272,16 @@ export async function runUiMutation<TInput, TResult, TApplied = TResult>(
     const outcome = await runGuardedTuiOnlyMutation<
       | { readonly blocked: true; readonly reason: string }
       | {
-        readonly blocked: false;
-        readonly result: TResult;
-        readonly freshSettings: CosmosSettings;
+          readonly blocked: false;
+          readonly result: TResult;
+          readonly freshSettings: CosmosSettings;
+          readonly transport: CosmosTransport;
+          readonly dispatchSignal: AbortSignal;
+        },
+      {
+        readonly prepared: PreparedCosmosMutation<TResult, TApplied>;
         readonly transport: CosmosTransport;
-        readonly dispatchSignal: AbortSignal;
-      },
-      { readonly prepared: PreparedCosmosMutation<TResult, TApplied>; readonly transport: CosmosTransport }
+      }
     >({
       action: spec.actionLabel,
       ctx,
@@ -1218,8 +1290,9 @@ export async function runUiMutation<TInput, TResult, TApplied = TResult>(
       signal: opSignal,
       prepare: async () => {
         const settings = opts.settings ?? deps.loadSettings(ctx);
-        const transport = opts.transport ?? await deps.getTransport(ctx, settings);
-        if (opSignal.aborted) return { cancelled: true, reason: `${spec.actionLabel} cancelled (signal aborted).` };
+        const transport = opts.transport ?? (await deps.getTransport(ctx, settings));
+        if (opSignal.aborted)
+          return { cancelled: true, reason: `${spec.actionLabel} cancelled (signal aborted).` };
         const prep = await spec.prepare({
           input: opts.input,
           transport,
@@ -1241,9 +1314,14 @@ export async function runUiMutation<TInput, TResult, TApplied = TResult>(
           return { blocked: true as const, reason: dispatchLease.reason };
         }
         const dispatchSignal = dispatchLease ? dispatchLease.signal : opSignal;
-        const result = await executePreparedUiMutation(prepared, freshSettings, dispatchSignal, (next) => {
-          phase = next;
-        });
+        const result = await executePreparedUiMutation(
+          prepared,
+          freshSettings,
+          dispatchSignal,
+          (next) => {
+            phase = next;
+          },
+        );
         return { blocked: false as const, result, freshSettings, transport, dispatchSignal };
       },
     });
@@ -1267,9 +1345,19 @@ export async function runUiMutation<TInput, TResult, TApplied = TResult>(
     return { executed: true, result: outcome.value.result };
   } catch (err) {
     if (opSignal.aborted && phase === "prepare") {
-      return { executed: false, cancelled: true, reason: `${spec.actionLabel} cancelled (signal aborted).` };
+      return {
+        executed: false,
+        cancelled: true,
+        reason: `${spec.actionLabel} cancelled (signal aborted).`,
+      };
     }
-    const formatted = formatUiMutationError(err, spec.channel, phase, spec.actionLabel, ambiguousNote);
+    const formatted = formatUiMutationError(
+      err,
+      spec.channel,
+      phase,
+      spec.actionLabel,
+      ambiguousNote,
+    );
     ctx.ui?.notify?.(formatted.message, formatted.level);
     return { executed: false, cancelled: false, reason: formatted.message };
   }
@@ -1286,7 +1374,11 @@ export async function runDirectUiAction<T>(opts: {
   | { readonly ok: false; readonly cancelled: boolean; readonly reason: string }
 > {
   if (opts.opSignal.aborted) {
-    return { ok: false, cancelled: true, reason: `${opts.actionLabel} cancelled (signal aborted).` };
+    return {
+      ok: false,
+      cancelled: true,
+      reason: `${opts.actionLabel} cancelled (signal aborted).`,
+    };
   }
   try {
     return { ok: true, value: await opts.run() };
@@ -1339,7 +1431,10 @@ export async function promptMaskedEnvVarUpsert(
 
 export interface CosmosLinkInspectorDeps {
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
 }
 
 export interface LinkInspectionCard {
@@ -1374,9 +1469,10 @@ export async function runLinkInspection(
     });
   } catch (err) {
     if (opSignal.aborted) return;
-    const msg = err instanceof CosmosApiError && err.remoteDetail
-      ? formatErrorMessage(err)
-      : sanitizeCosmosErrorMessage(err);
+    const msg =
+      err instanceof CosmosApiError && err.remoteDetail
+        ? formatErrorMessage(err)
+        : sanitizeCosmosErrorMessage(err);
     ctx.ui?.notify?.(`Cosmos error: ${msg}`, "error");
   }
 }
@@ -1387,9 +1483,7 @@ export function hasEphemeralSecretDisplay(ctx: CosmosExtensionContextLike | unde
 }
 
 /** Result of {@link requestMaskedSecretInput}: captured secret value or refusal/cancel reason. */
-export type MaskedSecretInputOutcome =
-  | { ok: true; value: string }
-  | { ok: false; reason: string };
+export type MaskedSecretInputOutcome = { ok: true; value: string } | { ok: false; reason: string };
 
 /** Collects a masked secret in an interactive TUI main session without falling back to unmasked input. */
 export async function requestMaskedSecretInput(
@@ -1413,9 +1507,10 @@ export async function requestMaskedSecretInput(
   if (signal?.aborted) {
     return { ok: false, reason: "Secret input cancelled (signal aborted)." };
   }
-  const safePlaceholder = placeholder !== undefined
-    ? cleanOneLine(stripTerminalEscapes(placeholder), "", MAX_LABEL_CHARS)
-    : undefined;
+  const safePlaceholder =
+    placeholder !== undefined
+      ? cleanOneLine(stripTerminalEscapes(placeholder), "", MAX_LABEL_CHARS)
+      : undefined;
   const raw = await ctx.ui.input(
     cleanOneLine(stripTerminalEscapes(title), "Enter secret", MAX_LABEL_CHARS),
     safePlaceholder,
@@ -1444,14 +1539,17 @@ export interface ShowEphemeralSecretOnceOptions {
 
 /** Result of {@link showEphemeralSecretOnce}: whether the secret was shown/exported or why it was refused. */
 export type ShowEphemeralSecretOnceOutcome =
-  | { shown: true; exportedPath?: string }
-  | { shown: false; reason: string };
+  { shown: true; exportedPath?: string } | { shown: false; reason: string };
 
-async function writeSecretAtomic0600(exportPath: string, secret: string): Promise<string | undefined> {
+async function writeSecretAtomic0600(
+  exportPath: string,
+  secret: string,
+): Promise<string | undefined> {
   if (exportPath.length === 0 || exportPath.includes("\0")) {
     return "Invalid exportPath: must be a non-empty path without NUL bytes.";
   }
-  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
   let handle: FileHandle | undefined;
   let createdFile = false;
   try {
@@ -1504,7 +1602,9 @@ const CSI_MOD_PREFIXES: ReadonlySet<string> = new Set([
 function matchesEscSuffix(data: string, codes: readonly string[], final: string): boolean {
   if (!data.startsWith("\x1b[") || !data.endsWith(final)) return false;
   const body = data.slice(2, -final.length);
-  return codes.some((code) => body.startsWith(code) && KITTY_MOD_SUFFIXES.has(body.slice(code.length)));
+  return codes.some(
+    (code) => body.startsWith(code) && KITTY_MOD_SUFFIXES.has(body.slice(code.length)),
+  );
 }
 
 function matchesCsiArrow(data: string, finals: readonly string[]): boolean {
@@ -1513,7 +1613,9 @@ function matchesCsiArrow(data: string, finals: readonly string[]): boolean {
 }
 
 function isSecretModalCloseKey(data: string): boolean {
-  return data === "\r" || data === "\n" || data === "\x1b" || matchesEscSuffix(data, ["13", "27"], "u");
+  return (
+    data === "\r" || data === "\n" || data === "\x1b" || matchesEscSuffix(data, ["13", "27"], "u")
+  );
 }
 
 function isSecretModalNextPageKey(data: string): boolean {
@@ -1609,7 +1711,9 @@ function buildEphemeralSecretPageLayout(params: {
     const idx = headerCandidates.findIndex((item) => item.dropRank === rank);
     if (idx >= 0) dropped.add(idx);
   }
-  const headerRows = headerCandidates.filter((_, idx) => !dropped.has(idx)).map((item) => item.text);
+  const headerRows = headerCandidates
+    .filter((_, idx) => !dropped.has(idx))
+    .map((item) => item.text);
 
   const linesPerPage = Math.max(1, terminalRows - headerRows.length - reservedFooterRows);
   const pageCount = Math.max(1, Math.ceil(wrappedLines.length / linesPerPage));
@@ -1618,14 +1722,15 @@ function buildEphemeralSecretPageLayout(params: {
   const start = pageIndex * linesPerPage;
   const pageRows = wrappedLines.slice(start, start + linesPerPage);
 
-  const footerRows = pageCount > 1
-    ? (reservedFooterRows >= 2
-      ? [
-          `Part ${pageIndex + 1} of ${pageCount}`,
-          "Esc close · n/p page · also Enter, PgUp/PgDn, arrows",
-        ]
-      : [`${pageIndex + 1}/${pageCount} n/p Esc close`])
-    : ["Press Enter or Esc to close."];
+  const footerRows =
+    pageCount > 1
+      ? reservedFooterRows >= 2
+        ? [
+            `Part ${pageIndex + 1} of ${pageCount}`,
+            "Esc close · n/p page · also Enter, PgUp/PgDn, arrows",
+          ]
+        : [`${pageIndex + 1}/${pageCount} n/p Esc close`]
+      : ["Press Enter or Esc to close."];
 
   return { rows: [...headerRows, ...pageRows, ...footerRows], pageIndex, maxPage };
 }

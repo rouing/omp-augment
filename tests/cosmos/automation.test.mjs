@@ -45,13 +45,13 @@ import {
   UNTRUSTED_WORKFLOW_LABEL,
 } from "../../cosmos/format.ts";
 import { checkCosmosToolCall } from "../../cosmos/guards.ts";
-import {
-  ALL_COSMOS_TOOLS,
-  READ_ONLY_COSMOS_TOOLS,
-  makeToolsRuntime,
-} from "./helpers.mjs";
+import { ALL_COSMOS_TOOLS, READ_ONLY_COSMOS_TOOLS, makeToolsRuntime } from "./helpers.mjs";
 import { registerCosmosTools } from "../../cosmos/tools.ts";
-import { MAX_RESOURCE_ID_CHARS, OVERSIZED_URL_MARKER, boundedUrl } from "../../cosmos/tools-shared.ts";
+import {
+  MAX_RESOURCE_ID_CHARS,
+  OVERSIZED_URL_MARKER,
+  boundedUrl,
+} from "../../cosmos/tools-shared.ts";
 import {
   COSMOS_WEBHOOK_TYPES,
   CREATABLE_COSMOS_WEBHOOK_TYPES,
@@ -111,7 +111,8 @@ function makeTransportWithFetch(handler) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     const parsedUrl = new URL(String(url));
-    const body = typeof init.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : undefined;
+    const body =
+      typeof init.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : undefined;
     const call = {
       pathname: parsedUrl.pathname,
       method: init.method ?? "GET",
@@ -143,14 +144,21 @@ function makeFlowDeps(transport, runtimeOverrides = {}) {
         registerQueuedPromptDrainer: () => {},
         getLifecycleSignal: () => runtimeOverrides.signal ?? controller.signal,
         abortAndRotateLifecycle: () => controller.abort(),
-        getOwnerContext: () => (runtimeOverrides.getOwnerContext ? runtimeOverrides.getOwnerContext() : ownerCtx),
-        getSessionEpoch: () => (runtimeOverrides.getSessionEpoch ? runtimeOverrides.getSessionEpoch() : epoch),
+        getOwnerContext: () =>
+          runtimeOverrides.getOwnerContext ? runtimeOverrides.getOwnerContext() : ownerCtx,
+        getSessionEpoch: () =>
+          runtimeOverrides.getSessionEpoch ? runtimeOverrides.getSessionEpoch() : epoch,
       }),
       loadSettings: () => makeSettings(),
       getTransport: async () => transport,
     },
-    setOwner: (next) => { ownerCtx = next; },
-    bumpEpoch: () => { epoch += 1; return epoch; },
+    setOwner: (next) => {
+      ownerCtx = next;
+    },
+    bumpEpoch: () => {
+      epoch += 1;
+      return epoch;
+    },
   };
 }
 
@@ -170,11 +178,16 @@ function makeCustomCapture(target) {
 function makeRegisterMock(transport, opts = {}) {
   const mock = makeMockPi();
   const sendCalls = [];
-  mock.pi.sendMessage = (msg, o) => { sendCalls.push({ msg, o }); };
-  registerCosmosTools(mock.pi, makeToolsRuntime({
-    loadSettings: () => ({ settings: makeSettings(opts.settingsOverrides) }),
-    transportFactory: async () => transport,
-  }));
+  mock.pi.sendMessage = (msg, o) => {
+    sendCalls.push({ msg, o });
+  };
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings(opts.settingsOverrides) }),
+      transportFactory: async () => transport,
+    }),
+  );
   return { ...mock, sendCalls };
 }
 
@@ -204,36 +217,47 @@ test("cosmos/client/workflows: list/get double-encoded JSON, 404, malformed JSON
   let mode = "ok";
   const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-triggers/workflows/list") {
-      if (mode === "bad-type") return makeJsonResponse({ workflows_json: JSON.stringify({ not: "array" }) });
+      if (mode === "bad-type")
+        return makeJsonResponse({ workflows_json: JSON.stringify({ not: "array" }) });
       if (mode === "bad-json") return makeJsonResponse({ workflows_json: "{broken" });
       return makeJsonResponse({ workflows_json: JSON.stringify([wf]) });
     }
     if (call.pathname === "/cloud-triggers/workflows/get") {
       if (mode === "missing") return makeJsonResponse({ workflow_json: "null" });
-      if (mode === "bad-entry") return makeJsonResponse({ workflow_json: JSON.stringify(["not-an-object"]) });
+      if (mode === "bad-entry")
+        return makeJsonResponse({ workflow_json: JSON.stringify(["not-an-object"]) });
       return makeJsonResponse({ workflow_json: JSON.stringify(wf) });
     }
     return makeJsonResponse({}, 404);
   });
 
-  const listed = await listWorkflows(transport, { eventSourceId: "es-synth-01", expertId: SYNTHETIC_IDS.expert });
+  const listed = await listWorkflows(transport, {
+    eventSourceId: "es-synth-01",
+    expertId: SYNTHETIC_IDS.expert,
+  });
   assert.equal(listed.workflows.length, 1);
   assert.equal(listed.workflows[0].workflowId, "wf-synth-01");
   assert.equal(listed.workflows[0].resourceVersion, 7);
   assert.deepEqual(listed.workflows[0].eventFilter, { branch: "main" });
-  assert.deepEqual(calls[0].body, { event_source_id: "es-synth-01", expert_id: SYNTHETIC_IDS.expert });
+  assert.deepEqual(calls[0].body, {
+    event_source_id: "es-synth-01",
+    expert_id: SYNTHETIC_IDS.expert,
+  });
 
   const got = await getWorkflow(transport, "wf-synth-01");
   assert.equal(got.workflowId, "wf-synth-01");
   assert.equal(got.resourceVersion, 7);
 
   mode = "missing";
-  await assert.rejects(() => getWorkflow(transport, "wf-missing"), (err) => {
-    assert.ok(err instanceof CosmosApiError);
-    assert.equal(err.status, 404);
-    assert.equal(err.code, "NOT_FOUND");
-    return true;
-  });
+  await assert.rejects(
+    () => getWorkflow(transport, "wf-missing"),
+    (err) => {
+      assert.ok(err instanceof CosmosApiError);
+      assert.equal(err.status, 404);
+      assert.equal(err.code, "NOT_FOUND");
+      return true;
+    },
+  );
 
   mode = "bad-type";
   await assert.rejects(() => listWorkflows(transport), /not an array/i);
@@ -295,18 +319,30 @@ test("cosmos/client/workflows: create/update/delete enforce payloads, version lo
   assert.equal(encodedPayload.event_type, "push");
   assert.equal(encodedPayload.initial_instructions, "Run triage");
 
-  await assert.rejects(() => updateWorkflow(transport, { workflowId: "wf-created-01", expectedResourceVersion: -1, name: "X" }));
-  const updated = await updateWorkflow(transport, { workflowId: "wf-created-01", expectedResourceVersion: 0, name: "Updated WF", enabled: false });
+  await assert.rejects(() =>
+    updateWorkflow(transport, {
+      workflowId: "wf-created-01",
+      expectedResourceVersion: -1,
+      name: "X",
+    }),
+  );
+  const updated = await updateWorkflow(transport, {
+    workflowId: "wf-created-01",
+    expectedResourceVersion: 0,
+    name: "Updated WF",
+    enabled: false,
+  });
   assert.equal(updated.resourceVersion, 1);
   assert.equal(calls[1].body.expected_resource_version, 0);
 
   await assert.rejects(
-    () => deleteWorkflows(transport, {
-      workflows: [
-        { workflowId: "wf-dup", expectedResourceVersion: 1 },
-        { workflowId: "wf-dup", expectedResourceVersion: 2 },
-      ],
-    }),
+    () =>
+      deleteWorkflows(transport, {
+        workflows: [
+          { workflowId: "wf-dup", expectedResourceVersion: 1 },
+          { workflowId: "wf-dup", expectedResourceVersion: 2 },
+        ],
+      }),
     /conflicting/i,
   );
   const deleted = await deleteWorkflows(transport, {
@@ -335,14 +371,29 @@ test("cosmos/client/workflows: create/update/delete enforce payloads, version lo
     }
     return new Response("service unavailable", { status: 503 });
   });
-  await assert.rejects(() => createWorkflow(retryProbe.transport, { eventSourceId: "es-01", name: "WF", expertId: SYNTHETIC_IDS.expert }));
+  await assert.rejects(() =>
+    createWorkflow(retryProbe.transport, {
+      eventSourceId: "es-01",
+      name: "WF",
+      expertId: SYNTHETIC_IDS.expert,
+    }),
+  );
   assert.equal(retryProbe.calls.length, 1);
   await assert.rejects(
-    () => updateWorkflow(retryProbe.transport, { workflowId: "wf-01", expectedResourceVersion: 0, name: "WF" }),
+    () =>
+      updateWorkflow(retryProbe.transport, {
+        workflowId: "wf-01",
+        expectedResourceVersion: 0,
+        name: "WF",
+      }),
     (err) => !String(err.message).includes(ERR_CANARY),
   );
   assert.equal(retryProbe.calls.length, 2);
-  await assert.rejects(() => deleteWorkflows(retryProbe.transport, { workflows: [{ workflowId: "wf-01", expectedResourceVersion: 0 }] }));
+  await assert.rejects(() =>
+    deleteWorkflows(retryProbe.transport, {
+      workflows: [{ workflowId: "wf-01", expectedResourceVersion: 0 }],
+    }),
+  );
   assert.equal(retryProbe.calls.length, 3);
 });
 
@@ -393,8 +444,14 @@ test("cosmos/client/webhooks: 57-entry catalog, vanta/pylon rejected, allowliste
     return makeJsonResponse({}, 404);
   });
 
-  await assert.rejects(() => createWebhook(transport, { type: "vanta" }), (err) => err.status === 400 && err.code === "INVALID_INPUT");
-  await assert.rejects(() => createWebhook(transport, { type: "pylon" }), (err) => err.status === 400 && err.code === "INVALID_INPUT");
+  await assert.rejects(
+    () => createWebhook(transport, { type: "vanta" }),
+    (err) => err.status === 400 && err.code === "INVALID_INPUT",
+  );
+  await assert.rejects(
+    () => createWebhook(transport, { type: "pylon" }),
+    (err) => err.status === 400 && err.code === "INVALID_INPUT",
+  );
 
   for (const flag of [false, true]) {
     useCamel = flag;
@@ -438,7 +495,13 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
           webhook_url: `https://hooks.example.test/in?enc=${encodedSecret}`,
           steps: [{ title: "Copy", body_markdown: `Use ${secretWithSpecial} or ${encodedSecret}` }],
           fields: [
-            { label: "Signing Secret", value: secretWithSpecial, value_kind: "SETUP_FIELD_VALUE_KIND_SECRET", literal_value: secretWithSpecial, secret: false },
+            {
+              label: "Signing Secret",
+              value: secretWithSpecial,
+              value_kind: "SETUP_FIELD_VALUE_KIND_SECRET",
+              literal_value: secretWithSpecial,
+              secret: false,
+            },
           ],
           raw: { secret: secretWithSpecial },
         }),
@@ -446,12 +509,22 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
     }
     if (call.pathname === "/cloud-webhooks/webhooks/get") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-new-01", type: "WEBHOOK_TYPE_BEARER", active: true, captured_headers: [] }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-new-01",
+          type: "WEBHOOK_TYPE_BEARER",
+          active: true,
+          captured_headers: [],
+        }),
       });
     }
     if (call.pathname === "/cloud-webhooks/webhooks/update") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-new-01", type: "WEBHOOK_TYPE_BEARER", active: true, captured_headers: [] }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-new-01",
+          type: "WEBHOOK_TYPE_BEARER",
+          active: true,
+          captured_headers: [],
+        }),
       });
     }
     if (call.pathname === "/cloud-webhooks/webhooks/delete") {
@@ -459,7 +532,12 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
     }
     if (call.pathname === "/cloud-webhooks/webhooks/set-secret") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-new-01", type: "WEBHOOK_TYPE_GITHUB", active: true, url: `https://hooks.example.test?s=${SECRET_CANARY}` }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-new-01",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          url: `https://hooks.example.test?s=${SECRET_CANARY}`,
+        }),
       });
     }
     if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
@@ -472,9 +550,27 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
             { label: "By flag", value: "v1", literalValue: "l1", valueKind: 0, secret: true },
             { label: "By num", value: "v2", literalValue: "l2", valueKind: 2, secret: false },
             { label: "By num str", value: "v3", literalValue: "l3", valueKind: "2", secret: false },
-            { label: "By word", value: "v4", literalValue: "l4", valueKind: "secret", secret: false },
-            { label: "By proto", value: "v5", literalValue: "l5", valueKind: "setup_field_value_kind_secret", secret: false },
-            { label: "Public", value: "header-val", literalValue: "header-val", valueKind: 3, secret: false },
+            {
+              label: "By word",
+              value: "v4",
+              literalValue: "l4",
+              valueKind: "secret",
+              secret: false,
+            },
+            {
+              label: "By proto",
+              value: "v5",
+              literalValue: "l5",
+              valueKind: "setup_field_value_kind_secret",
+              secret: false,
+            },
+            {
+              label: "Public",
+              value: "header-val",
+              literalValue: "header-val",
+              valueKind: 3,
+              secret: false,
+            },
           ],
           raw: { mustDrop: true },
         }),
@@ -484,10 +580,19 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
   });
 
   await assert.rejects(
-    () => createWebhook(transport, { type: "github", description: "CI hook", capturedHeaders: ["X-Hub-Signature-256"] }),
+    () =>
+      createWebhook(transport, {
+        type: "github",
+        description: "CI hook",
+        capturedHeaders: ["X-Hub-Signature-256"],
+      }),
     (err) => err instanceof CosmosApiError && err.status === 400 && err.code === "INVALID_INPUT",
   );
-  const created = await createWebhook(transport, { type: "bearer", description: "CI hook", capturedHeaders: ["X-Hub-Signature-256"] });
+  const created = await createWebhook(transport, {
+    type: "bearer",
+    description: "CI hook",
+    capturedHeaders: ["X-Hub-Signature-256"],
+  });
   assert.equal(created.secret, secretWithSpecial);
   assert.equal(created.url.includes(secretWithSpecial), false);
   assert.equal(created.url.includes(encodedSecret), false);
@@ -513,9 +618,16 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
   assert.deepEqual(del.deletedWebhookIds, ["wh-1"]);
   assert.deepEqual(del.failedWebhookIds, ["wh-2"]);
 
-  await assert.rejects(() => setWebhookSecret(transport, { webhookId: "wh-new-01", secret: "   " }));
-  await assert.rejects(() => setWebhookSecret(transport, { webhookId: "wh-new-01", secret: REDACTED_VALUE }));
-  const secretRes = await setWebhookSecret(transport, { webhookId: "wh-new-01", secret: SECRET_CANARY });
+  await assert.rejects(() =>
+    setWebhookSecret(transport, { webhookId: "wh-new-01", secret: "   " }),
+  );
+  await assert.rejects(() =>
+    setWebhookSecret(transport, { webhookId: "wh-new-01", secret: REDACTED_VALUE }),
+  );
+  const secretRes = await setWebhookSecret(transport, {
+    webhookId: "wh-new-01",
+    secret: SECRET_CANARY,
+  });
   assert.equal(secretRes.webhook.url?.includes(SECRET_CANARY), false);
 
   const setup = await getWebhookSetupInstructions(transport, { webhookId: "wh-new-01" });
@@ -530,13 +642,17 @@ test("cosmos/client/webhooks: create/update/delete/setSecret/setupInstructions s
   assert.equal(setup.fields[5].value, "header-val");
 
   // maxRetries: 0 + error-body suppression canary on createWebhook and setWebhookSecret.
-  const retryProbe = makeTransportWithFetch(() => new Response(`bad ${SECRET_CANARY} ${ERR_CANARY}`, { status: 503 }));
+  const retryProbe = makeTransportWithFetch(
+    () => new Response(`bad ${SECRET_CANARY} ${ERR_CANARY}`, { status: 503 }),
+  );
   await assert.rejects(
     () => createWebhook(retryProbe.transport, { type: "github" }),
     (err) => !err.message.includes(ERR_CANARY) && !err.message.includes(SECRET_CANARY),
   );
   assert.equal(retryProbe.calls.length, 1);
-  await assert.rejects(() => updateWebhook(retryProbe.transport, { webhookId: "wh-1", description: "d" }));
+  await assert.rejects(() =>
+    updateWebhook(retryProbe.transport, { webhookId: "wh-1", description: "d" }),
+  );
   assert.equal(retryProbe.calls.length, 2);
   await assert.rejects(() => deleteWebhooks(retryProbe.transport, { webhookIds: ["wh-1"] }));
   assert.equal(retryProbe.calls.length, 3);
@@ -572,7 +688,11 @@ test("cosmos/client/integrations: list/invoke/slack channels URL validation, red
               { key: "workspace", label: "Workspace", value: "synth-org" },
             ],
             actions: [
-              { kind: "configure", label: "Configure", url: badActionUrl ?? "https://app.example.test/slack" },
+              {
+                kind: "configure",
+                label: "Configure",
+                url: badActionUrl ?? "https://app.example.test/slack",
+              },
               { kind: "disconnect", label: "Disconnect", url: "" },
             ],
           },
@@ -606,11 +726,18 @@ test("cosmos/client/integrations: list/invoke/slack channels URL validation, red
   assert.equal(listed.integrations[0].details[1].value.includes("PRIVATE"), false);
   assert.equal(listed.integrations[0].details[2].value, "synth-org");
 
-  for (const unsafe of ["http://insecure.example.test", "javascript:alert(1)", "https://user:pass@app.example.test"]) {
+  for (const unsafe of [
+    "http://insecure.example.test",
+    "javascript:alert(1)",
+    "https://user:pass@app.example.test",
+  ]) {
     badActionUrl = unsafe;
     const filtered = await listIntegrations(transport);
     assert.equal(filtered.integrations[0].rejectedActionCount, 1);
-    assert.deepEqual(filtered.integrations[0].actions.map((a) => a.kind), ["disconnect"]);
+    assert.deepEqual(
+      filtered.integrations[0].actions.map((a) => a.kind),
+      ["disconnect"],
+    );
   }
   badActionUrl = undefined;
 
@@ -620,20 +747,31 @@ test("cosmos/client/integrations: list/invoke/slack channels URL validation, red
   }
   listStatus = 200;
 
-  const invoked = await invokeIntegrationAction(transport, { integrationId: "slack", kind: "configure" });
+  const invoked = await invokeIntegrationAction(transport, {
+    integrationId: "slack",
+    kind: "configure",
+  });
   assert.equal(invoked.urlToOpen, "https://app.example.test/done");
   assert.equal(invoked.message, "Opened");
   badUrlToOpen = "http://bad.example.test";
-  await assert.rejects(() => invokeIntegrationAction(transport, { integrationId: "slack", kind: "configure" }), /https:/i);
+  await assert.rejects(
+    () => invokeIntegrationAction(transport, { integrationId: "slack", kind: "configure" }),
+    /https:/i,
+  );
   badUrlToOpen = undefined;
   badInvokeActionUrl = "javascript:void(0)";
-  const invokedWithBadAction = await invokeIntegrationAction(transport, { integrationId: "slack", kind: "configure" });
+  const invokedWithBadAction = await invokeIntegrationAction(transport, {
+    integrationId: "slack",
+    kind: "configure",
+  });
   assert.equal(invokedWithBadAction.integration?.rejectedActionCount, 1);
   assert.equal(invokedWithBadAction.integration?.actions.length, 0);
   badInvokeActionUrl = undefined;
 
   const slack = await listSlackChannels(transport, { cursor: "cur-1", limit: 25 });
-  assert.deepEqual(slack.channels, [{ id: "C01", name: "alerts", isPrivate: true, isMember: true }]);
+  assert.deepEqual(slack.channels, [
+    { id: "C01", name: "alerts", isPrivate: true, isMember: true },
+  ]);
   assert.equal(slack.nextCursor, "cur-2");
   assert.equal(slack.error, "");
   assert.deepEqual(calls.at(-1).body, { cursor: "cur-1", limit: 25 });
@@ -641,16 +779,25 @@ test("cosmos/client/integrations: list/invoke/slack channels URL validation, red
   const retryProbe = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-integrations/list") {
       return makeJsonResponse({
-        integrations: [{ id: "slack", label: "Slack", connected: true, actions: [{ kind: "configure", label: "Configure", url: "" }] }],
+        integrations: [
+          {
+            id: "slack",
+            label: "Slack",
+            connected: true,
+            actions: [{ kind: "configure", label: "Configure", url: "" }],
+          },
+        ],
       });
     }
     return new Response("err", { status: 503 });
   });
-  await assert.rejects(() => invokeIntegrationAction(retryProbe.transport, { integrationId: "slack", kind: "configure" }));
-  assert.deepEqual(retryProbe.calls.map((c) => c.pathname), [
-    "/cloud-integrations/list",
-    "/cloud-integrations/invoke-action",
-  ]);
+  await assert.rejects(() =>
+    invokeIntegrationAction(retryProbe.transport, { integrationId: "slack", kind: "configure" }),
+  );
+  assert.deepEqual(
+    retryProbe.calls.map((c) => c.pathname),
+    ["/cloud-integrations/list", "/cloud-integrations/invoke-action"],
+  );
 });
 
 // --- 4. LLM Tools & 3-Layer Gating ---
@@ -681,13 +828,36 @@ test("cosmos/tools/automation: read tools enforce 32k budget, untrusted labels, 
   const huge = "x".repeat(40_000);
   const { transport } = makeFakeTransport({
     "/cloud-triggers/workflows/list": {
-      workflows_json: JSON.stringify([{ workflow_id: "wf-id-01", event_source_id: "es-id-01", expert_id: SYNTHETIC_IDS.expert, name: "WF1", enabled: true, description: `${UNTRUSTED_WORKFLOW_LABEL} ${huge}`, initial_instructions: huge }]),
+      workflows_json: JSON.stringify([
+        {
+          workflow_id: "wf-id-01",
+          event_source_id: "es-id-01",
+          expert_id: SYNTHETIC_IDS.expert,
+          name: "WF1",
+          enabled: true,
+          description: `${UNTRUSTED_WORKFLOW_LABEL} ${huge}`,
+          initial_instructions: huge,
+        },
+      ]),
     },
     "/cloud-webhooks/webhooks/list": {
-      webhooks_json: JSON.stringify([{ webhook_id: "wh-id-01", type: "WEBHOOK_TYPE_GITHUB", active: true, description: huge, captured_headers: ["X-Event"] }]),
+      webhooks_json: JSON.stringify([
+        {
+          webhook_id: "wh-id-01",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          description: huge,
+          captured_headers: ["X-Event"],
+        },
+      ]),
     },
     "/cloud-webhooks/webhooks/get": {
-      webhook_json: JSON.stringify({ webhook_id: "wh-id-01", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
+      webhook_json: JSON.stringify({
+        webhook_id: "wh-id-01",
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+        captured_headers: [],
+      }),
     },
     "/cloud-webhooks/webhooks/setup-instructions": {
       setup_instructions_json: JSON.stringify({
@@ -698,7 +868,18 @@ test("cosmos/tools/automation: read tools enforce 32k budget, untrusted labels, 
       }),
     },
     "/cloud-integrations/list": {
-      integrations: [{ id: "slack", label: "Slack", description: `${UNTRUSTED_INTEGRATION_LABEL} ${huge}`, connected: true, status_kind: "ok", status_label: "OK", details: [{ key: "k", label: "L", value: "v" }], actions: [{ kind: "configure", label: "Configure", url: "https://app.example.test" }] }],
+      integrations: [
+        {
+          id: "slack",
+          label: "Slack",
+          description: `${UNTRUSTED_INTEGRATION_LABEL} ${huge}`,
+          connected: true,
+          status_kind: "ok",
+          status_label: "OK",
+          details: [{ key: "k", label: "L", value: "v" }],
+          actions: [{ kind: "configure", label: "Configure", url: "https://app.example.test" }],
+        },
+      ],
     },
     "/cloud-integrations/slack/list-channels": {
       channels: [{ id: "C01", name: "general", is_private: false, is_member: true }],
@@ -709,7 +890,9 @@ test("cosmos/tools/automation: read tools enforce 32k budget, untrusted labels, 
   const { state } = makeRegisterMock(transport);
   const ctx = makeTuiCtx();
 
-  const wfRes = await state.tools.get("cosmos_list_workflows").execute("t1", {}, undefined, undefined, ctx);
+  const wfRes = await state.tools
+    .get("cosmos_list_workflows")
+    .execute("t1", {}, undefined, undefined, ctx);
   assert.ok(wfRes.content[0].text.length <= 32_000);
   const wfJson = JSON.parse(wfRes.content[0].text);
   assert.equal(wfJson.untrusted, true);
@@ -718,23 +901,44 @@ test("cosmos/tools/automation: read tools enforce 32k budget, untrusted labels, 
   assert.equal(wfJson.workflows[0].description.includes(UNTRUSTED_WORKFLOW_LABEL), false);
   assert.equal(wfJson.workflows[0].description.includes("⟦UNTRUSTED REMOTE COSMOS WORKFLOW"), true);
 
-  const whRes = await state.tools.get("cosmos_list_webhooks").execute("t2", { webhookId: "wh-id-01", includeSetupInstructions: true }, undefined, undefined, ctx);
+  const whRes = await state.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "t2",
+      { webhookId: "wh-id-01", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.ok(whRes.content[0].text.length <= 32_000);
   assert.equal(whRes.content[0].text.includes(SECRET_CANARY), false);
   const whJson = JSON.parse(whRes.content[0].text);
   assert.equal(whJson.untrusted, true);
   assert.equal(whJson.webhook.webhookId, "wh-id-01");
-  assert.equal(whJson.webhook.setupInstructions.steps[0].bodyMarkdown.includes(UNTRUSTED_WEBHOOK_LABEL), false);
-  assert.equal(whJson.webhook.setupInstructions.steps[0].bodyMarkdown.includes("⟦UNTRUSTED REMOTE COSMOS WEBHOOK"), true);
+  assert.equal(
+    whJson.webhook.setupInstructions.steps[0].bodyMarkdown.includes(UNTRUSTED_WEBHOOK_LABEL),
+    false,
+  );
+  assert.equal(
+    whJson.webhook.setupInstructions.steps[0].bodyMarkdown.includes(
+      "⟦UNTRUSTED REMOTE COSMOS WEBHOOK",
+    ),
+    true,
+  );
   assert.equal(whJson.webhook.setupInstructions.fields[0].value, REDACTED_VALUE);
 
-  const intRes = await state.tools.get("cosmos_list_integrations").execute("t3", { includeSlackChannels: true, slackLimit: 10 }, undefined, undefined, ctx);
+  const intRes = await state.tools
+    .get("cosmos_list_integrations")
+    .execute("t3", { includeSlackChannels: true, slackLimit: 10 }, undefined, undefined, ctx);
   assert.ok(intRes.content[0].text.length <= 32_000);
   const intJson = JSON.parse(intRes.content[0].text);
   assert.equal(intJson.untrusted, true);
   assert.equal(intJson.integrations[0].id, "slack");
   assert.equal(intJson.integrations[0].description.includes(UNTRUSTED_INTEGRATION_LABEL), false);
-  assert.equal(intJson.integrations[0].description.includes("⟦UNTRUSTED REMOTE COSMOS INTEGRATION"), true);
+  assert.equal(
+    intJson.integrations[0].description.includes("⟦UNTRUSTED REMOTE COSMOS INTEGRATION"),
+    true,
+  );
   assert.equal(intJson.slackChannels.channels[0].id, "C01");
 });
 
@@ -744,49 +948,165 @@ test("cosmos/tools/automation: cosmos_manage_skills validates per-action keys, A
   const { transport } = makeFakeTransport({
     "/cloud-agents/skills/create": (body) => {
       calls.push(["create", body]);
-      return { skill: { skill_id: "sk-1", slug: "s1", description: "d", visibility: "org", source: "custom", pending_review_count: 0, can_edit: true, space_ids: [], manual_only: false } };
+      return {
+        skill: {
+          skill_id: "sk-1",
+          slug: "s1",
+          description: "d",
+          visibility: "org",
+          source: "custom",
+          pending_review_count: 0,
+          can_edit: true,
+          space_ids: [],
+          manual_only: false,
+        },
+      };
     },
     "/cloud-agents/skills/preview-import": (body) => {
       calls.push(["preview", body?.source]);
-      return { repo: body?.source, ref: "main", commit_sha: "abc123", candidates: [{ path: "skills/a", name: "A", description: "d", file_count: 1, audits: [] }] };
+      return {
+        repo: body?.source,
+        ref: "main",
+        commit_sha: "abc123",
+        candidates: [{ path: "skills/a", name: "A", description: "d", file_count: 1, audits: [] }],
+      };
     },
     "/cloud-agents/skills/import": (body) => {
       calls.push(["import", body]);
-      return { skills: [{ skill_id: "sk-2", slug: "s2", description: "d", visibility: "space", source: "git", pending_review_count: 0, can_edit: true, space_ids: [SYNTHETIC_IDS.space], manual_only: false }], errors: [] };
+      return {
+        skills: [
+          {
+            skill_id: "sk-2",
+            slug: "s2",
+            description: "d",
+            visibility: "space",
+            source: "git",
+            pending_review_count: 0,
+            can_edit: true,
+            space_ids: [SYNTHETIC_IDS.space],
+            manual_only: false,
+          },
+        ],
+        errors: [],
+      };
     },
     "/cloud-agents/skills/get": (body) => {
       calls.push(["getSkill", body?.skill_id]);
-      return { skill: { skill_id: body?.skill_id, slug: "s1", description: "d", visibility: "space", source: "custom", pending_review_count: 0, can_edit: true, space_ids: [SYNTHETIC_IDS.space], manual_only: false, resource_version: 4 }, versions: [] };
+      return {
+        skill: {
+          skill_id: body?.skill_id,
+          slug: "s1",
+          description: "d",
+          visibility: "space",
+          source: "custom",
+          pending_review_count: 0,
+          can_edit: true,
+          space_ids: [SYNTHETIC_IDS.space],
+          manual_only: false,
+          resource_version: 4,
+        },
+        versions: [],
+      };
     },
     "/cloud-agents/skills/propose-version": (body) => {
       calls.push(["propose", body]);
-      return { skill: { skill_id: body?.skill_id, slug: "s1", description: "d", visibility: "space", source: "custom", pending_review_count: 1, can_edit: true, space_ids: [SYNTHETIC_IDS.space], manual_only: false, resource_version: 5 } };
+      return {
+        skill: {
+          skill_id: body?.skill_id,
+          slug: "s1",
+          description: "d",
+          visibility: "space",
+          source: "custom",
+          pending_review_count: 1,
+          can_edit: true,
+          space_ids: [SYNTHETIC_IDS.space],
+          manual_only: false,
+          resource_version: 5,
+        },
+      };
     },
   });
   const { state } = makeRegisterMock(transport);
   const tool = state.tools.get("cosmos_manage_skills");
-  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (p) => {
+        prompts.push(p);
+        return "once";
+      },
+    },
+  });
 
-  const badManual = await tool.execute("s0", { action: "create", files: [{ path: "SKILL.md", content: "hi" }], allSpaces: true, manualOnly: true }, undefined, undefined, ctx);
+  const badManual = await tool.execute(
+    "s0",
+    {
+      action: "create",
+      files: [{ path: "SKILL.md", content: "hi" }],
+      allSpaces: true,
+      manualOnly: true,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(badManual.isError, true);
   assert.equal(prompts.length, 0);
 
-  const badKey = await tool.execute("s1", { action: "preview_import", source: "org/repo", paths: ["a"] }, undefined, undefined, ctx);
+  const badKey = await tool.execute(
+    "s1",
+    { action: "preview_import", source: "org/repo", paths: ["a"] },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(badKey.isError, true);
   assert.equal(prompts.length, 0);
 
-  const createRes = await tool.execute("s2", { action: "create", files: [{ path: "SKILL.md", content: "FULL_SKILL_BODY" }], allSpaces: true }, undefined, undefined, ctx);
+  const createRes = await tool.execute(
+    "s2",
+    {
+      action: "create",
+      files: [{ path: "SKILL.md", content: "FULL_SKILL_BODY" }],
+      allSpaces: true,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(createRes.isError), false);
   assert.match(prompts.at(-1).full, /ALL SPACES/);
   assert.match(prompts.at(-1).compact, /ALL SPACES/);
   assert.match(prompts.at(-1).full, /FULL_SKILL_BODY/);
   assert.match(prompts.at(-1).compact, /FULL_SKILL_BODY/);
 
-  const prevRes = await tool.execute("s3", { action: "preview_import", source: "org/repo" }, undefined, undefined, ctx);
+  const prevRes = await tool.execute(
+    "s3",
+    { action: "preview_import", source: "org/repo" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(prevRes.isError), false);
-  const impRes = await tool.execute("s4", { action: "import", source: "org/repo", paths: ["skills/a"], spaceIds: [SYNTHETIC_IDS.space] }, undefined, undefined, ctx);
+  const impRes = await tool.execute(
+    "s4",
+    { action: "import", source: "org/repo", paths: ["skills/a"], spaceIds: [SYNTHETIC_IDS.space] },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(impRes.isError), false);
-  const propRes = await tool.execute("s5", { action: "propose_version", skillId: "sk-1", files: [{ path: "SKILL.md", content: "v2 body" }], expectedResourceVersion: 4 }, undefined, undefined, ctx);
+  const propRes = await tool.execute(
+    "s5",
+    {
+      action: "propose_version",
+      skillId: "sk-1",
+      files: [{ path: "SKILL.md", content: "v2 body" }],
+      expectedResourceVersion: 4,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(propRes.isError), false);
   assert.ok(calls.some((c) => c[0] === "getSkill"));
 });
@@ -799,10 +1119,23 @@ test("cosmos/tools/automation: cosmos_manage_triggers enforces strict non-secret
     "/cloud-triggers/event-sources/create": (body) => {
       httpCount += 1;
       const parsed = JSON.parse(body?.event_source_json ?? "{}");
-      return { event_source_json: JSON.stringify({ ...parsed, event_source_id: "es-1", active: true, resource_version: 1 }) };
+      return {
+        event_source_json: JSON.stringify({
+          ...parsed,
+          event_source_id: "es-1",
+          active: true,
+          resource_version: 1,
+        }),
+      };
     },
     "/cloud-triggers/event-sources/get": (body) => ({
-      event_source_json: JSON.stringify({ event_source_id: body?.event_source_id, name: "Src", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true, resource_version: 3 }),
+      event_source_json: JSON.stringify({
+        event_source_id: body?.event_source_id,
+        name: "Src",
+        event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+        active: true,
+        resource_version: 3,
+      }),
     }),
     "/cloud-triggers/event-sources/update": (body) => {
       httpCount += 1;
@@ -812,23 +1145,61 @@ test("cosmos/tools/automation: cosmos_manage_triggers enforces strict non-secret
     "/cloud-triggers/workflows/create": (body) => {
       httpCount += 1;
       const parsed = JSON.parse(body?.workflow_json ?? "{}");
-      return { workflow_json: JSON.stringify({ ...parsed, workflow_id: "wf-1", enabled: true, resource_version: 0 }) };
+      return {
+        workflow_json: JSON.stringify({
+          ...parsed,
+          workflow_id: "wf-1",
+          enabled: true,
+          resource_version: 0,
+        }),
+      };
     },
     "/cloud-triggers/workflows/get": (body) => ({
-      workflow_json: JSON.stringify({ workflow_id: body?.workflow_id, event_source_id: "es-1", expert_id: SYNTHETIC_IDS.expert, name: "Old WF", enabled: true, initial_instructions: "OLD_INST", resource_version: 2 }),
+      workflow_json: JSON.stringify({
+        workflow_id: body?.workflow_id,
+        event_source_id: "es-1",
+        expert_id: SYNTHETIC_IDS.expert,
+        name: "Old WF",
+        enabled: true,
+        initial_instructions: "OLD_INST",
+        resource_version: 2,
+      }),
     }),
     "/cloud-triggers/workflows/update": (body) => {
       httpCount += 1;
       const parsed = JSON.parse(body?.workflow_json ?? "{}");
-      return { workflow_json: JSON.stringify({ workflow_id: body?.workflow_id, event_source_id: "es-1", expert_id: SYNTHETIC_IDS.expert, name: body?.name ?? "Old WF", enabled: true, initial_instructions: parsed.initial_instructions, resource_version: 3 }) };
+      return {
+        workflow_json: JSON.stringify({
+          workflow_id: body?.workflow_id,
+          event_source_id: "es-1",
+          expert_id: SYNTHETIC_IDS.expert,
+          name: body?.name ?? "Old WF",
+          enabled: true,
+          initial_instructions: parsed.initial_instructions,
+          resource_version: 3,
+        }),
+      };
     },
     "/cloud-experts/experts/get": (body) => ({
-      expert: { expert_id: body?.expert_id ?? SYNTHETIC_IDS.expert, scope: "user", slug: "wf-exp", config: { name: "WF Expert" } },
+      expert: {
+        expert_id: body?.expert_id ?? SYNTHETIC_IDS.expert,
+        scope: "user",
+        slug: "wf-exp",
+        config: { name: "WF Expert" },
+      },
     }),
   });
   const { state } = makeRegisterMock(transport);
   const tool = state.tools.get("cosmos_manage_triggers");
-  const ctx = makeTuiCtx({ ui: { approve: async (p) => { approveCount += 1; prompts.push(p); return "once"; } } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (p) => {
+        approveCount += 1;
+        prompts.push(p);
+        return "once";
+      },
+    },
+  });
 
   const rejectedConfigs = [
     { unknown_top: {} },
@@ -842,28 +1213,91 @@ test("cosmos/tools/automation: cosmos_manage_triggers enforces strict non-secret
     { github_config: { org: REDACTED_VALUE } },
   ];
   for (let i = 0; i < rejectedConfigs.length; i++) {
-    const res = await tool.execute(`bad-${i}`, { action: "create_event_source", name: "GH", eventSourceType: "github", config: rejectedConfigs[i] }, undefined, undefined, ctx);
+    const res = await tool.execute(
+      `bad-${i}`,
+      {
+        action: "create_event_source",
+        name: "GH",
+        eventSourceType: "github",
+        config: rejectedConfigs[i],
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(res.isError, true, `config #${i} must fail`);
   }
   assert.equal(approveCount, 0);
   assert.equal(httpCount, 0);
 
-  const okEs = await tool.execute("ok-es", { action: "create_event_source", name: "GH", eventSourceType: "github", config: { github_config: { event_type: "push", filter_payload: "{}" } } }, undefined, undefined, ctx);
+  const okEs = await tool.execute(
+    "ok-es",
+    {
+      action: "create_event_source",
+      name: "GH",
+      eventSourceType: "github",
+      config: { github_config: { event_type: "push", filter_payload: "{}" } },
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(okEs.isError), false);
   assert.equal(JSON.parse(okEs.content[0].text).untrustedContentLabel, UNTRUSTED_TRIGGER_HEADER);
-  const okPatch = await tool.execute("ok-patch", { action: "patch_event_source", eventSourceId: "es-1", expectedResourceVersion: 3, active: false, configPatch: { github_config: { filter_payload: "{\"ref\":\"main\"}" } } }, undefined, undefined, ctx);
+  const okPatch = await tool.execute(
+    "ok-patch",
+    {
+      action: "patch_event_source",
+      eventSourceId: "es-1",
+      expectedResourceVersion: 3,
+      active: false,
+      configPatch: { github_config: { filter_payload: '{"ref":"main"}' } },
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(okPatch.isError), false);
   assert.equal(JSON.parse(okPatch.content[0].text).untrustedContentLabel, UNTRUSTED_TRIGGER_HEADER);
 
-  const staleWf = await tool.execute("stale-wf", { action: "update_workflow", workflowId: "wf-1", expectedResourceVersion: 99, name: "New" }, undefined, undefined, ctx);
+  const staleWf = await tool.execute(
+    "stale-wf",
+    { action: "update_workflow", workflowId: "wf-1", expectedResourceVersion: 99, name: "New" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(staleWf.isError, true);
 
-  const okCreateWf = await tool.execute("ok-cwf", { action: "create_workflow", eventSourceId: "es-1", name: "WF", expertId: SYNTHETIC_IDS.expert, initialInstructions: "FULL_INST_CREATE" }, undefined, undefined, ctx);
+  const okCreateWf = await tool.execute(
+    "ok-cwf",
+    {
+      action: "create_workflow",
+      eventSourceId: "es-1",
+      name: "WF",
+      expertId: SYNTHETIC_IDS.expert,
+      initialInstructions: "FULL_INST_CREATE",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(okCreateWf.isError), false);
   assert.match(prompts.at(-1).full, /FULL_INST_CREATE/);
   assert.match(prompts.at(-1).compact, /FULL_INST_CREATE/);
 
-  const okUpdateWf = await tool.execute("ok-uwf", { action: "update_workflow", workflowId: "wf-1", expectedResourceVersion: 2, initialInstructions: "FULL_INST_UPDATE" }, undefined, undefined, ctx);
+  const okUpdateWf = await tool.execute(
+    "ok-uwf",
+    {
+      action: "update_workflow",
+      workflowId: "wf-1",
+      expectedResourceVersion: 2,
+      initialInstructions: "FULL_INST_UPDATE",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(okUpdateWf.isError), false);
   assert.match(prompts.at(-1).full, /FULL_INST_UPDATE/);
   assert.match(prompts.at(-1).compact, /FULL_INST_UPDATE/);
@@ -879,14 +1313,30 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
     "/cloud-webhooks/webhooks/create": () => {
       createCalls += 1;
       return {
-        webhook_json: JSON.stringify({ webhook_id: "wh-ephemeral-01", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-ephemeral-01",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          captured_headers: [],
+        }),
         url: `https://hooks.example.test/in?s=${SECRET_CANARY}`,
         secret: SECRET_CANARY,
-        setup_instructions_json: JSON.stringify({ secret_source: 1, webhook_url: "", steps: [], fields: [] }),
+        setup_instructions_json: JSON.stringify({
+          secret_source: 1,
+          webhook_url: "",
+          steps: [],
+          fields: [],
+        }),
       };
     },
     "/cloud-webhooks/webhooks/get": (body) => ({
-      webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_BEARER", active: true, description: "old", captured_headers: [] }),
+      webhook_json: JSON.stringify({
+        webhook_id: body?.webhook_id,
+        type: "WEBHOOK_TYPE_BEARER",
+        active: true,
+        description: "old",
+        captured_headers: [],
+      }),
     }),
     "/cloud-webhooks/webhooks/update": (body) => {
       updateBody = {
@@ -895,7 +1345,13 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
         capturedHeaders: body?.captured_headers,
       };
       return {
-        webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_BEARER", active: true, description: body?.description, captured_headers: body?.captured_headers ?? [] }),
+        webhook_json: JSON.stringify({
+          webhook_id: body?.webhook_id,
+          type: "WEBHOOK_TYPE_BEARER",
+          active: true,
+          description: body?.description,
+          captured_headers: body?.captured_headers ?? [],
+        }),
       };
     },
   });
@@ -908,7 +1364,14 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
     { action: "create", type: "github", description: "CI" },
     undefined,
     undefined,
-    makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } }),
+    makeTuiCtx({
+      ui: {
+        approve: async () => {
+          approveCount += 1;
+          return "once";
+        },
+      },
+    }),
   );
   assert.equal(noDisplay.isError, true);
   assert.equal(approveCount, 0);
@@ -920,7 +1383,14 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
     { action: "set_secret", webhookId: "wh-1" },
     undefined,
     undefined,
-    makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } }),
+    makeTuiCtx({
+      ui: {
+        approve: async () => {
+          approveCount += 1;
+          return "once";
+        },
+      },
+    }),
   );
   assert.equal(setSecretRes.isError, true);
   assert.equal(approveCount, 0);
@@ -928,27 +1398,57 @@ test("cosmos/tools/automation: cosmos_manage_webhook fails closed without custom
   // With ctx.ui.custom -> exact allowlisted output, secret only in ephemeral modal.
   const okCtx = makeTuiCtx({
     ui: {
-      approve: async () => { approveCount += 1; return "once"; },
+      approve: async () => {
+        approveCount += 1;
+        return "once";
+      },
       custom: makeCustomCapture(customRows),
       notify: (msg) => notifies.push(String(msg)),
     },
   });
-  const created = await tool.execute("wh-ok", { action: "create", type: "github", description: "CI" }, undefined, undefined, okCtx);
+  const created = await tool.execute(
+    "wh-ok",
+    { action: "create", type: "github", description: "CI" },
+    undefined,
+    undefined,
+    okCtx,
+  );
   assert.equal(Boolean(created.isError), false);
   const payload = JSON.parse(created.content[0].text);
   assert.deepEqual(
     Object.keys(payload).sort(),
-    ["secretReturned", "secretSource", "untrusted", "untrustedContentLabel", "webhookId", "webhookUrl"].sort(),
+    [
+      "secretReturned",
+      "secretSource",
+      "untrusted",
+      "untrustedContentLabel",
+      "webhookId",
+      "webhookUrl",
+    ].sort(),
   );
   assert.equal(payload.secretReturned, true);
   assert.equal(payload.secretSource, "augment_generated");
   assert.equal(payload.webhookUrl.includes(SECRET_CANARY), false);
   assert.equal(created.content[0].text.includes(SECRET_CANARY), false);
   assert.equal(sendCalls.length, 0);
-  assert.equal(notifies.some((n) => n.includes(SECRET_CANARY)), false);
+  assert.equal(
+    notifies.some((n) => n.includes(SECRET_CANARY)),
+    false,
+  );
   assert.ok(customRows.join("\n").includes(SECRET_CANARY));
 
-  const updated = await tool.execute("wh-upd", { action: "update", webhookId: "wh-ephemeral-01", description: "new", capturedHeaders: ["X-Event"] }, undefined, undefined, okCtx);
+  const updated = await tool.execute(
+    "wh-upd",
+    {
+      action: "update",
+      webhookId: "wh-ephemeral-01",
+      description: "new",
+      capturedHeaders: ["X-Event"],
+    },
+    undefined,
+    undefined,
+    okCtx,
+  );
   assert.equal(Boolean(updated.isError), false);
   assert.deepEqual(updateBody.capturedHeaders, ["X-Event"]);
 });
@@ -976,21 +1476,49 @@ test("cosmos/tools/automation: cosmos_invoke_integration rejects disconnect and 
     },
     "/cloud-integrations/invoke-action": () => {
       invokeCount += 1;
-      return { url_to_open: "https://app.example.test/open", message: `Done ${UNTRUSTED_INTEGRATION_LABEL}` };
+      return {
+        url_to_open: "https://app.example.test/open",
+        message: `Done ${UNTRUSTED_INTEGRATION_LABEL}`,
+      };
     },
   });
   const { state } = makeRegisterMock(transport);
   const tool = state.tools.get("cosmos_invoke_integration");
-  const ctx = makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async () => {
+        approveCount += 1;
+        return "once";
+      },
+    },
+  });
 
-  const discRes = await tool.execute("i1", { integrationId: "slack", kind: "disconnect" }, undefined, undefined, ctx);
+  const discRes = await tool.execute(
+    "i1",
+    { integrationId: "slack", kind: "disconnect" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(discRes.isError, true);
   assert.equal(approveCount, 0);
-  const unadvRes = await tool.execute("i2", { integrationId: "slack", kind: "delete_all" }, undefined, undefined, ctx);
+  const unadvRes = await tool.execute(
+    "i2",
+    { integrationId: "slack", kind: "delete_all" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(unadvRes.isError, true);
   assert.equal(approveCount, 0);
 
-  const okRes = await tool.execute("i3", { integrationId: "slack", kind: "configure" }, undefined, undefined, ctx);
+  const okRes = await tool.execute(
+    "i3",
+    { integrationId: "slack", kind: "configure" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(Boolean(okRes.isError), false);
   assert.equal(invokeCount, 1);
   const parsed = JSON.parse(okRes.content[0].text);
@@ -1001,11 +1529,22 @@ test("cosmos/tools/automation: cosmos_invoke_integration rejects disconnect and 
 
 test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warning and handle reconciliation/3-list outcomes", async () => {
   const prompts = [];
-  let wfDeleteRes = { success: true, deletedWorkflowIds: ["wf-1"], failedWorkflowIds: [], notFoundWorkflowIds: [] };
+  let wfDeleteRes = {
+    success: true,
+    deletedWorkflowIds: ["wf-1"],
+    failedWorkflowIds: [],
+    notFoundWorkflowIds: [],
+  };
   let whDeleteRes = { success: true, deletedWebhookIds: ["wh-1"], failedWebhookIds: [] };
   const { transport } = makeFakeTransport({
     "/cloud-triggers/event-sources/get": (body) => ({
-      event_source_json: JSON.stringify({ event_source_id: body?.event_source_id, name: "Src", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true, resource_version: 1 }),
+      event_source_json: JSON.stringify({
+        event_source_id: body?.event_source_id,
+        name: "Src",
+        event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+        active: true,
+        resource_version: 1,
+      }),
     }),
     "/cloud-triggers/event-sources/delete": (body) => ({
       success: true,
@@ -1013,7 +1552,14 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
       failed_event_source_ids: [],
     }),
     "/cloud-triggers/workflows/get": (body) => ({
-      workflow_json: JSON.stringify({ workflow_id: body?.workflow_id, name: "WF", event_source_id: "es-1", expert_id: SYNTHETIC_IDS.expert, enabled: true, resource_version: 5 }),
+      workflow_json: JSON.stringify({
+        workflow_id: body?.workflow_id,
+        name: "WF",
+        event_source_id: "es-1",
+        expert_id: SYNTHETIC_IDS.expert,
+        enabled: true,
+        resource_version: 5,
+      }),
     }),
     "/cloud-triggers/workflows/delete": () => ({
       success: wfDeleteRes.success,
@@ -1022,7 +1568,14 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
       not_found_workflow_ids: wfDeleteRes.notFoundWorkflowIds,
     }),
     "/cloud-webhooks/webhooks/get": (body) => ({
-      webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_GITHUB", active: true, description: "desc", url: "https://hooks.example.test/wh-1", captured_headers: [] }),
+      webhook_json: JSON.stringify({
+        webhook_id: body?.webhook_id,
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+        description: "desc",
+        url: "https://hooks.example.test/wh-1",
+        captured_headers: [],
+      }),
     }),
     "/cloud-webhooks/webhooks/delete": () => ({
       success: whDeleteRes.success,
@@ -1030,13 +1583,33 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
       failed_webhook_ids: whDeleteRes.failedWebhookIds,
     }),
     "/cloud-integrations/list": {
-      integrations: [{ id: "slack", label: "Slack", description: "", connected: true, status_kind: "ok", status_label: "Connected", details: [], actions: [{ kind: "disconnect", label: "Disconnect", url: "" }] }],
+      integrations: [
+        {
+          id: "slack",
+          label: "Slack",
+          description: "",
+          connected: true,
+          status_kind: "ok",
+          status_label: "Connected",
+          details: [],
+          actions: [{ kind: "disconnect", label: "Disconnect", url: "" }],
+        },
+      ],
     },
     "/cloud-integrations/invoke-action": { url_to_open: "", message: "Disconnected" },
   });
-  const { state } = makeRegisterMock(transport, { settingsOverrides: { enableDestructiveAdminTools: true } });
+  const { state } = makeRegisterMock(transport, {
+    settingsOverrides: { enableDestructiveAdminTools: true },
+  });
   const tool = state.tools.get("cosmos_delete_resource");
-  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (p) => {
+        prompts.push(p);
+        return "once";
+      },
+    },
+  });
 
   for (const [resourceType, id] of [
     ["event_source", "es-1"],
@@ -1044,7 +1617,13 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
     ["webhook", "wh-1"],
     ["integration_disconnect", "slack"],
   ]) {
-    const res = await tool.execute(`del-${resourceType}`, { resourceType, id }, undefined, undefined, ctx);
+    const res = await tool.execute(
+      `del-${resourceType}`,
+      { resourceType, id },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(Boolean(res.isError), false, `${resourceType} should succeed`);
     assert.match(prompts.at(-1).full, /DESTRUCTIVE — CANNOT BE UNDONE/);
     assert.match(prompts.at(-1).compact, /DESTRUCTIVE — CANNOT BE UNDONE/);
@@ -1061,10 +1640,42 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
     }
   }
 
-  wfDeleteRes = { success: false, deletedWorkflowIds: [], failedWorkflowIds: ["wf-1"], notFoundWorkflowIds: [] };
-  assert.equal((await tool.execute("wf-fail", { resourceType: "workflow", id: "wf-1" }, undefined, undefined, ctx)).isError, true);
-  wfDeleteRes = { success: false, deletedWorkflowIds: [], failedWorkflowIds: [], notFoundWorkflowIds: ["wf-1"] };
-  assert.equal((await tool.execute("wf-nf", { resourceType: "workflow", id: "wf-1" }, undefined, undefined, ctx)).isError, true);
+  wfDeleteRes = {
+    success: false,
+    deletedWorkflowIds: [],
+    failedWorkflowIds: ["wf-1"],
+    notFoundWorkflowIds: [],
+  };
+  assert.equal(
+    (
+      await tool.execute(
+        "wf-fail",
+        { resourceType: "workflow", id: "wf-1" },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    true,
+  );
+  wfDeleteRes = {
+    success: false,
+    deletedWorkflowIds: [],
+    failedWorkflowIds: [],
+    notFoundWorkflowIds: ["wf-1"],
+  };
+  assert.equal(
+    (
+      await tool.execute(
+        "wf-nf",
+        { resourceType: "workflow", id: "wf-1" },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    true,
+  );
 
   for (const bad of [
     { success: true, deletedWebhookIds: [], failedWebhookIds: [] },
@@ -1072,7 +1683,18 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
     { success: true, deletedWebhookIds: ["wh-1"], failedWebhookIds: ["wh-1"] },
   ]) {
     whDeleteRes = bad;
-    assert.equal((await tool.execute("wh-bad", { resourceType: "webhook", id: "wh-1" }, undefined, undefined, ctx)).isError, true);
+    assert.equal(
+      (
+        await tool.execute(
+          "wh-bad",
+          { resourceType: "webhook", id: "wh-1" },
+          undefined,
+          undefined,
+          ctx,
+        )
+      ).isError,
+      true,
+    );
   }
 });
 
@@ -1081,26 +1703,48 @@ test("cosmos/tools/destructive: all 4 Wave 4 handlers require DESTRUCTIVE warnin
 test("cosmos/ui/hub: parseCosmosCommandArgs and createCosmosCommandHandler route Wave 4 subcommands", async () => {
   assert.deepEqual(parseCosmosCommandArgs("workflows"), { kind: "workflows" });
   assert.deepEqual(parseCosmosCommandArgs("webhooks"), { kind: "webhooks" });
-  assert.deepEqual(parseCosmosCommandArgs("webhooks set-secret wh-01"), { kind: "webhook_set_secret", webhookId: "wh-01" });
-  assert.deepEqual(parseCosmosCommandArgs('webhooks set-secret wh-01 --from-file "/tmp/my secret"'), {
+  assert.deepEqual(parseCosmosCommandArgs("webhooks set-secret wh-01"), {
     kind: "webhook_set_secret",
     webhookId: "wh-01",
-    fromFile: "/tmp/my secret",
   });
+  assert.deepEqual(
+    parseCosmosCommandArgs('webhooks set-secret wh-01 --from-file "/tmp/my secret"'),
+    {
+      kind: "webhook_set_secret",
+      webhookId: "wh-01",
+      fromFile: "/tmp/my secret",
+    },
+  );
   assert.deepEqual(parseCosmosCommandArgs("integrations"), { kind: "integrations" });
   assert.equal(parseCosmosCommandArgs("webhooks bogus").kind, "invalid");
   assert.equal(parseCosmosCommandArgs("webhooks set-secret").kind, "invalid");
 
   const calls = [];
   const { transport } = makeFakeTransport({
-    "/cloud-triggers/workflows/list": () => { calls.push("workflows"); return { workflows_json: "[]" }; },
+    "/cloud-triggers/workflows/list": () => {
+      calls.push("workflows");
+      return { workflows_json: "[]" };
+    },
     "/cloud-triggers/workflows/get": () => new Error("unused"),
-    "/cloud-webhooks/webhooks/list": () => { calls.push("webhooks"); return { webhooks_json: "[]" }; },
+    "/cloud-webhooks/webhooks/list": () => {
+      calls.push("webhooks");
+      return { webhooks_json: "[]" };
+    },
     "/cloud-webhooks/webhooks/get": () => new Error("unused"),
-    "/cloud-integrations/list": () => { calls.push("integrations"); return { integrations: [] }; },
+    "/cloud-integrations/list": () => {
+      calls.push("integrations");
+      return { integrations: [] };
+    },
     "/cloud-webhooks/webhooks/set-secret": (body) => {
       calls.push(`set-secret:${body?.webhook_id}`);
-      return { webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }) };
+      return {
+        webhook_json: JSON.stringify({
+          webhook_id: body?.webhook_id,
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          captured_headers: [],
+        }),
+      };
     },
   });
   const { deps } = makeFlowDeps(transport);
@@ -1145,93 +1789,157 @@ test("cosmos/ui/automation: runSetWebhookSecretFlow enforces masked input, owner
       "/cloud-webhooks/webhooks/set-secret": (body) => {
         if (throwWithCanary) return new Error(`boom ${SECRET_CANARY}`);
         sent.push({ webhookId: body?.webhook_id, secret: body?.secret });
-        return { webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }) };
+        return {
+          webhook_json: JSON.stringify({
+            webhook_id: body?.webhook_id,
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+        };
       },
     });
     const { deps, setOwner, bumpEpoch } = makeFlowDeps(transport);
 
     // Owner missing before any input.
     setOwner(undefined);
-    await runSetWebhookSecretFlow("wh-1", makeTuiCtx({
-      ui: {
-        input: async (_t, _p, opts) => { inputCalls.push(opts); return SECRET_CANARY; },
-        notify: (m) => notifies.push(String(m)),
-      },
-    }), deps);
+    await runSetWebhookSecretFlow(
+      "wh-1",
+      makeTuiCtx({
+        ui: {
+          input: async (_t, _p, opts) => {
+            inputCalls.push(opts);
+            return SECRET_CANARY;
+          },
+          notify: (m) => notifies.push(String(m)),
+        },
+      }),
+      deps,
+    );
     assert.equal(inputCalls.length, 0);
     setOwner(makeTuiCtx());
 
     // Epoch drift during input blocks approval & HTTP.
     let approveCalls = 0;
-    await runSetWebhookSecretFlow("wh-1", makeTuiCtx({
-      ui: {
-        input: async (_t, _p, opts) => { inputCalls.push(opts); bumpEpoch(); return SECRET_CANARY; },
-        approve: async () => { approveCalls += 1; return "once"; },
-        notify: (m) => notifies.push(String(m)),
-      },
-    }), deps);
+    await runSetWebhookSecretFlow(
+      "wh-1",
+      makeTuiCtx({
+        ui: {
+          input: async (_t, _p, opts) => {
+            inputCalls.push(opts);
+            bumpEpoch();
+            return SECRET_CANARY;
+          },
+          approve: async () => {
+            approveCalls += 1;
+            return "once";
+          },
+          notify: (m) => notifies.push(String(m)),
+        },
+      }),
+      deps,
+    );
     assert.equal(inputCalls[0]?.secret, true);
     assert.equal(approveCalls, 0);
     assert.equal(sent.length, 0);
 
     // Empty and [REDACTED] rejected.
     for (const badVal of ["", "   ", REDACTED_VALUE]) {
-      await runSetWebhookSecretFlow("wh-1", makeTuiCtx({
-        ui: {
-          input: async () => badVal,
-          approve: async () => { approveCalls += 1; return "once"; },
-          notify: (m) => notifies.push(String(m)),
-        },
-      }), deps);
+      await runSetWebhookSecretFlow(
+        "wh-1",
+        makeTuiCtx({
+          ui: {
+            input: async () => badVal,
+            approve: async () => {
+              approveCalls += 1;
+              return "once";
+            },
+            notify: (m) => notifies.push(String(m)),
+          },
+        }),
+        deps,
+      );
     }
     assert.equal(approveCalls, 0);
 
     // Happy path masked input never leaks canary to prompt or notify.
-    const ok = await runSetWebhookSecretFlow("wh-1", makeTuiCtx({
-      ui: {
-        input: async () => SECRET_CANARY,
-        approve: async (p) => { prompts.push(p); return "once"; },
-        notify: (m) => notifies.push(String(m)),
-      },
-    }), deps);
+    const ok = await runSetWebhookSecretFlow(
+      "wh-1",
+      makeTuiCtx({
+        ui: {
+          input: async () => SECRET_CANARY,
+          approve: async (p) => {
+            prompts.push(p);
+            return "once";
+          },
+          notify: (m) => notifies.push(String(m)),
+        },
+      }),
+      deps,
+    );
     assert.equal(ok?.webhookId, "wh-1");
     assert.equal(sent[0].secret, SECRET_CANARY);
     assert.equal(prompts.at(-1).full.includes(SECRET_CANARY), false);
-    assert.equal(notifies.some((n) => n.includes(SECRET_CANARY)), false);
+    assert.equal(
+      notifies.some((n) => n.includes(SECRET_CANARY)),
+      false,
+    );
 
     // Thrown error containing canary is suppressed.
     throwWithCanary = true;
-    await runSetWebhookSecretFlow("wh-1", makeTuiCtx({
-      ui: {
-        input: async () => SECRET_CANARY,
-        approve: async () => "once",
-        notify: (m) => notifies.push(String(m)),
-      },
-    }), deps);
-    assert.equal(notifies.some((n) => n.includes(SECRET_CANARY)), false);
+    await runSetWebhookSecretFlow(
+      "wh-1",
+      makeTuiCtx({
+        ui: {
+          input: async () => SECRET_CANARY,
+          approve: async () => "once",
+          notify: (m) => notifies.push(String(m)),
+        },
+      }),
+      deps,
+    );
+    assert.equal(
+      notifies.some((n) => n.includes(SECRET_CANARY)),
+      false,
+    );
     throwWithCanary = false;
 
     // --from-file: valid strips single trailing newline.
-    const fromFileOk = await runSetWebhookSecretFlow("wh-file", makeTuiCtx({
-      ui: { approve: async () => "once", notify: (m) => notifies.push(String(m)) },
-    }), deps, { fromFile: validFile });
+    const fromFileOk = await runSetWebhookSecretFlow(
+      "wh-file",
+      makeTuiCtx({
+        ui: { approve: async () => "once", notify: (m) => notifies.push(String(m)) },
+      }),
+      deps,
+      { fromFile: validFile },
+    );
     assert.equal(fromFileOk?.webhookId, "wh-file");
     assert.equal(sent.at(-1).secret, SECRET_CANARY);
 
     // Symlink, oversized, empty, redacted rejected.
     const countBefore = sent.length;
     for (const badPath of [symFile, bigFile, emptyFile, redactedFile]) {
-      const res = await runSetWebhookSecretFlow("wh-file", makeTuiCtx({
-        ui: { approve: async () => "once", notify: (m) => notifies.push(String(m)) },
-      }), deps, { fromFile: badPath });
+      const res = await runSetWebhookSecretFlow(
+        "wh-file",
+        makeTuiCtx({
+          ui: { approve: async () => "once", notify: (m) => notifies.push(String(m)) },
+        }),
+        deps,
+        { fromFile: badPath },
+      );
       assert.equal(res, undefined);
     }
     assert.equal(sent.length, countBefore);
 
     // RPC mode blocked with 0 HTTP.
-    const rpcRes = await runSetWebhookSecretFlow("wh-file", makeRpcCtx({
-      ui: { approve: async () => "once", notify: (m) => notifies.push(String(m)) },
-    }), deps, { fromFile: validFile });
+    const rpcRes = await runSetWebhookSecretFlow(
+      "wh-file",
+      makeRpcCtx({
+        ui: { approve: async () => "once", notify: (m) => notifies.push(String(m)) },
+      }),
+      deps,
+      { fromFile: validFile },
+    );
     assert.equal(rpcRes, undefined);
     assert.equal(sent.length, countBefore);
   });
@@ -1255,7 +1963,13 @@ test("cosmos/ui/automation: workflow edit/3-list delete, webhook create/update/d
     initialInstructions: "old instructions",
     resourceVersion: 3,
   };
-  const wh = { webhookId: "wh-1", type: "github", active: true, description: "orig desc", capturedHeaders: ["X-A"] };
+  const wh = {
+    webhookId: "wh-1",
+    type: "github",
+    active: true,
+    description: "orig desc",
+    capturedHeaders: ["X-A"],
+  };
   const wireWf = {
     workflow_id: wf.workflowId,
     name: wf.name,
@@ -1283,22 +1997,35 @@ test("cosmos/ui/automation: workflow edit/3-list delete, webhook create/update/d
         expectedResourceVersion: body?.expected_resource_version,
         ...(body?.name !== undefined ? { name: body.name } : {}),
         ...(body?.enabled !== undefined ? { enabled: body.enabled } : {}),
-        ...(body?.initial_instructions !== undefined ? { initialInstructions: body.initial_instructions } : {}),
+        ...(body?.initial_instructions !== undefined
+          ? { initialInstructions: body.initial_instructions }
+          : {}),
       };
       return {
         workflow_json: JSON.stringify({
           ...wireWf,
           ...(body?.name !== undefined ? { name: body.name } : {}),
           ...(body?.enabled !== undefined ? { enabled: body.enabled } : {}),
-          ...(body?.initial_instructions !== undefined ? { initial_instructions: body.initial_instructions } : {}),
+          ...(body?.initial_instructions !== undefined
+            ? { initial_instructions: body.initial_instructions }
+            : {}),
           resource_version: 4,
         }),
       };
     },
-    "/cloud-triggers/workflows/delete": { success: false, deleted_workflow_ids: [], failed_workflow_ids: ["wf-1"], not_found_workflow_ids: ["wf-2"] },
+    "/cloud-triggers/workflows/delete": {
+      success: false,
+      deleted_workflow_ids: [],
+      failed_workflow_ids: ["wf-1"],
+      not_found_workflow_ids: ["wf-2"],
+    },
     "/cloud-webhooks/webhooks/list": { webhooks_json: JSON.stringify([wireWh]) },
     "/cloud-webhooks/webhooks/get": { webhook_json: JSON.stringify(wireWh) },
-    "/cloud-webhooks/webhooks/create": { webhook_json: JSON.stringify(wireWh), url: "https://hooks.example.test", secret: SECRET_CANARY },
+    "/cloud-webhooks/webhooks/create": {
+      webhook_json: JSON.stringify(wireWh),
+      url: "https://hooks.example.test",
+      secret: SECRET_CANARY,
+    },
     "/cloud-webhooks/webhooks/update": (body, reqOpts) => {
       updateSignal = reqOpts?.signal;
       updateArgs = {
@@ -1310,17 +2037,36 @@ test("cosmos/ui/automation: workflow edit/3-list delete, webhook create/update/d
         webhook_json: JSON.stringify({
           ...wireWh,
           ...(body?.description !== undefined ? { description: body.description } : {}),
-          ...(body?.captured_headers !== undefined ? { captured_headers: body.captured_headers } : {}),
+          ...(body?.captured_headers !== undefined
+            ? { captured_headers: body.captured_headers }
+            : {}),
         }),
       };
     },
-    "/cloud-webhooks/webhooks/delete": { success: true, deleted_webhook_ids: [], failed_webhook_ids: [] },
+    "/cloud-webhooks/webhooks/delete": {
+      success: true,
+      deleted_webhook_ids: [],
+      failed_webhook_ids: [],
+    },
     "/cloud-integrations/list": {
-      integrations: [{ id: "slack", label: "Slack", description: "", connected: true, status_kind: "ok", status_label: "Connected", details: [], actions: [{ kind: "disconnect", label: "Disconnect", url: "" }] }],
+      integrations: [
+        {
+          id: "slack",
+          label: "Slack",
+          description: "",
+          connected: true,
+          status_kind: "ok",
+          status_label: "Connected",
+          details: [],
+          actions: [{ kind: "disconnect", label: "Disconnect", url: "" }],
+        },
+      ],
     },
     "/cloud-integrations/invoke-action": { url_to_open: "", message: "Disconnected" },
     "/cloud-integrations/slack/list-channels": (body) => ({
-      channels: [{ id: `C-${body?.cursor ?? "0"}`, name: "chan", is_private: false, is_member: true }],
+      channels: [
+        { id: `C-${body?.cursor ?? "0"}`, name: "chan", is_private: false, is_member: true },
+      ],
       next_cursor: body?.cursor === "loop" ? "loop" : "loop",
       error: "",
     }),
@@ -1331,21 +2077,30 @@ test("cosmos/ui/automation: workflow edit/3-list delete, webhook create/update/d
   const wfEditChoices = [wf, "Edit workflow", "Initial Instructions", "Apply 1 staged change(s)"];
   let wfEditIdx = 0;
   let seenPrefill = undefined;
-  await browseWorkflows(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        const wanted = wfEditChoices[wfEditIdx++];
-        if (wfEditIdx === 1) return opts[0].label;
-        return opts.find((o) => (typeof o === "string" ? o : o.label).startsWith(wanted))?.label ?? opts.find((o) => o === wanted);
+  await browseWorkflows(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          const wanted = wfEditChoices[wfEditIdx++];
+          if (wfEditIdx === 1) return opts[0].label;
+          return (
+            opts.find((o) => (typeof o === "string" ? o : o.label).startsWith(wanted))?.label ??
+            opts.find((o) => o === wanted)
+          );
+        },
+        editor: async (_title, prefill) => {
+          seenPrefill = prefill;
+          return "updated instructions";
+        },
+        approve: async (p) => {
+          wfEditPrompt = p;
+          return "once";
+        },
+        notify: (m) => notifies.push(String(m)),
       },
-      editor: async (_title, prefill) => {
-        seenPrefill = prefill;
-        return "updated instructions";
-      },
-      approve: async (p) => { wfEditPrompt = p; return "once"; },
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.equal(seenPrefill, "old instructions");
   assert.match(wfEditPrompt.full, /Expected Resource Version: 3/);
   assert.match(wfEditPrompt.full, /updated instructions/);
@@ -1358,124 +2113,166 @@ test("cosmos/ui/automation: workflow edit/3-list delete, webhook create/update/d
 
   // Workflow delete reports all 3 lists honestly.
   let wfStep = 0;
-  await browseWorkflows(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        wfStep += 1;
-        return wfStep === 1 ? opts[0].label : "Delete workflow";
+  await browseWorkflows(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          wfStep += 1;
+          return wfStep === 1 ? opts[0].label : "Delete workflow";
+        },
+        approve: async () => "once",
+        notify: (m) => notifies.push(String(m)),
       },
-      approve: async () => "once",
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.ok(notifies.some((n) => n.includes("failed: [wf-1]") && n.includes("not found: [wf-2]")));
 
   // Webhook create shows ephemeral secret once.
   let createStep = 0;
-  await browseWebhooks(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        createStep += 1;
-        if (createStep === 1) return opts.find((o) => o.label === "Create new webhook").label;
-        return opts.find((o) => o.label === "github").label;
+  await browseWebhooks(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          createStep += 1;
+          if (createStep === 1) return opts.find((o) => o.label === "Create new webhook").label;
+          return opts.find((o) => o.label === "github").label;
+        },
+        input: async (title) => (title.startsWith("Filter ") ? "" : "desc"),
+        editor: async () => "",
+        approve: async () => "once",
+        custom: makeCustomCapture(customRows),
+        notify: (m) => notifies.push(String(m)),
       },
-      input: async (title) => (title.startsWith("Filter ") ? "" : "desc"),
-      editor: async () => "",
-      approve: async () => "once",
-      custom: makeCustomCapture(customRows),
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.ok(customRows.join("\n").includes(SECRET_CANARY));
 
   // Webhook update: editor prefill unchanged = no-op, Clear headers sends [].
-  const updateChoices = [wh, "Update webhook", "Edit description", "Clear captured headers", "Apply 1 staged change(s)"];
+  const updateChoices = [
+    wh,
+    "Update webhook",
+    "Edit description",
+    "Clear captured headers",
+    "Apply 1 staged change(s)",
+  ];
   let uIdx = 0;
-  await browseWebhooks(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        const wanted = updateChoices[uIdx++];
-        if (uIdx === 1) return opts[0].label;
-        return opts.find((o) => (typeof o === "string" ? o : o.label).startsWith(wanted))?.label ?? opts.find((o) => o === wanted);
+  await browseWebhooks(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          const wanted = updateChoices[uIdx++];
+          if (uIdx === 1) return opts[0].label;
+          return (
+            opts.find((o) => (typeof o === "string" ? o : o.label).startsWith(wanted))?.label ??
+            opts.find((o) => o === wanted)
+          );
+        },
+        editor: async (_title, prefill) => prefill,
+        approve: async () => "once",
+        notify: (m) => notifies.push(String(m)),
       },
-      editor: async (_title, prefill) => prefill,
-      approve: async () => "once",
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.deepEqual(updateArgs, { webhookId: "wh-1", capturedHeaders: [] });
   assert.equal(updateSignal, deps.runtime.getLifecycleSignal());
 
   // Webhook delete unconfirmed outcome via reconcileDeletion.
   let delStep = 0;
-  await browseWebhooks(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        delStep += 1;
-        return delStep === 1 ? opts[0].label : "Delete webhook";
+  await browseWebhooks(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          delStep += 1;
+          return delStep === 1 ? opts[0].label : "Delete webhook";
+        },
+        approve: async () => "once",
+        notify: (m) => notifies.push(String(m)),
       },
-      approve: async () => "once",
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.ok(notifies.some((n) => /unconfirmed/i.test(n)));
 
   // Integration disconnect requires DESTRUCTIVE approval.
   let intStep = 0;
-  await browseIntegrations(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        intStep += 1;
-        return intStep === 1 ? opts[0].label : "Disconnect [disconnect]";
+  await browseIntegrations(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          intStep += 1;
+          return intStep === 1 ? opts[0].label : "Disconnect [disconnect]";
+        },
+        approve: async (p) => {
+          disconnectPrompt = p;
+          return "once";
+        },
+        notify: (m) => notifies.push(String(m)),
       },
-      approve: async (p) => { disconnectPrompt = p; return "once"; },
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.match(disconnectPrompt.full, /DESTRUCTIVE — CANNOT BE UNDONE/);
 
   // Slack channel pagination stops on repeated cursor cycle.
   let slackPage = 0;
-  await browseSlackChannels(makeTuiCtx({
-    ui: {
-      select: async (_t, opts) => {
-        slackPage += 1;
-        const more = opts.find((o) => o.label === "Load next page");
-        return slackPage <= 2 && more ? more.label : undefined;
+  await browseSlackChannels(
+    makeTuiCtx({
+      ui: {
+        select: async (_t, opts) => {
+          slackPage += 1;
+          const more = opts.find((o) => o.label === "Load next page");
+          return slackPage <= 2 && more ? more.label : undefined;
+        },
+        notify: (m) => notifies.push(String(m)),
       },
-      notify: (m) => notifies.push(String(m)),
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.ok(notifies.some((n) => /repeated cursor/i.test(n)));
 
   // Slack channel pagination caps at 20 unique pages and never fires a 21st request.
   let capPageCalls = 0;
   let sawMoreAfterCap = undefined;
   const capNotifies = [];
-  const capDeps = makeFlowDeps(makeFakeTransport({
-    "/cloud-integrations/slack/list-channels": () => {
-      capPageCalls += 1;
-      return {
-        channels: [{ id: `C-${capPageCalls}`, name: `chan-${capPageCalls}`, is_private: false, is_member: true }],
-        next_cursor: `cursor-${capPageCalls}`,
-        error: "",
-      };
-    },
-  }).transport).deps;
-  await browseSlackChannels(makeTuiCtx({
-    ui: {
-      input: async () => "",
-      select: async (_t, opts) => {
-        const more = opts.find((o) => o.label === "Load next page");
-        if (capPageCalls >= 20) {
-          sawMoreAfterCap = Boolean(more);
-          return undefined;
-        }
-        return more?.label;
+  const capDeps = makeFlowDeps(
+    makeFakeTransport({
+      "/cloud-integrations/slack/list-channels": () => {
+        capPageCalls += 1;
+        return {
+          channels: [
+            {
+              id: `C-${capPageCalls}`,
+              name: `chan-${capPageCalls}`,
+              is_private: false,
+              is_member: true,
+            },
+          ],
+          next_cursor: `cursor-${capPageCalls}`,
+          error: "",
+        };
       },
-      notify: (m) => capNotifies.push(String(m)),
-    },
-  }), capDeps);
+    }).transport,
+  ).deps;
+  await browseSlackChannels(
+    makeTuiCtx({
+      ui: {
+        input: async () => "",
+        select: async (_t, opts) => {
+          const more = opts.find((o) => o.label === "Load next page");
+          if (capPageCalls >= 20) {
+            sawMoreAfterCap = Boolean(more);
+            return undefined;
+          }
+          return more?.label;
+        },
+        notify: (m) => capNotifies.push(String(m)),
+      },
+    }),
+    capDeps,
+  );
   assert.equal(capPageCalls, 20);
   assert.equal(sawMoreAfterCap, false);
   assert.ok(capNotifies.some((n) => /maximum of 20/i.test(n)));
@@ -1502,20 +2299,25 @@ test("cosmos/ui/automation: workflow detail card redacts raw eventFilter secrets
     enabled: wf.enabled,
     ...wf.eventFilter,
   };
-  const { deps } = makeFlowDeps(makeFakeTransport({
-    "/cloud-triggers/workflows/list": { workflows_json: JSON.stringify([wireWfCard]) },
-    "/cloud-triggers/workflows/get": { workflow_json: JSON.stringify(wireWfCard) },
-  }).transport);
+  const { deps } = makeFlowDeps(
+    makeFakeTransport({
+      "/cloud-triggers/workflows/list": { workflows_json: JSON.stringify([wireWfCard]) },
+      "/cloud-triggers/workflows/get": { workflow_json: JSON.stringify(wireWfCard) },
+    }).transport,
+  );
   const titles = [];
-  await browseWorkflows(makeTuiCtx({
-    ui: {
-      select: async (title, opts) => {
-        titles.push(title);
-        return titles.length === 1 ? (opts[0].label ?? opts[0]) : "Close";
+  await browseWorkflows(
+    makeTuiCtx({
+      ui: {
+        select: async (title, opts) => {
+          titles.push(title);
+          return titles.length === 1 ? (opts[0].label ?? opts[0]) : "Close";
+        },
+        notify: () => {},
       },
-      notify: () => {},
-    },
-  }), deps);
+    }),
+    deps,
+  );
   assert.equal(titles.length, 2);
   const card = titles[1];
   assert.match(card, /Event Filter \(non-reserved fields\):/);
@@ -1571,14 +2373,23 @@ test("cosmos/round2 A-1: workflow eventFilter rejects secret/redacted keys befor
   assert.equal(got.eventFilter.routing_key, REDACTED_VALUE);
 
   const { state } = makeRegisterMock(transport);
-  const listOut = await state.tools.get("cosmos_list_workflows").execute("lw-1", {}, undefined, undefined, makeTuiCtx());
+  const listOut = await state.tools
+    .get("cosmos_list_workflows")
+    .execute("lw-1", {}, undefined, undefined, makeTuiCtx());
   const listText = listOut.content[0].text;
   assert.equal(listText.includes(secretA), false);
   assert.equal(listText.includes(secretB), false);
   assert.equal(listText.includes(secretC), false);
 
   const triggerTool = state.tools.get("cosmos_manage_triggers");
-  const ctx = makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async () => {
+        approveCount += 1;
+        return "once";
+      },
+    },
+  });
   const badFilters = [
     { signing_secret: secretA },
     { token: secretB },
@@ -1590,7 +2401,13 @@ test("cosmos/round2 A-1: workflow eventFilter rejects secret/redacted keys befor
   for (let i = 0; i < badFilters.length; i++) {
     const res = await triggerTool.execute(
       `ef-${i}`,
-      { action: "create_workflow", eventSourceId: "es-1", name: "WF", expertId: SYNTHETIC_IDS.expert, eventFilter: badFilters[i] },
+      {
+        action: "create_workflow",
+        eventSourceId: "es-1",
+        name: "WF",
+        expertId: SYNTHETIC_IDS.expert,
+        eventFilter: badFilters[i],
+      },
       undefined,
       undefined,
       ctx,
@@ -1602,16 +2419,29 @@ test("cosmos/round2 A-1: workflow eventFilter rejects secret/redacted keys befor
 });
 
 test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key LLM contract, optional desc, and update diff", async () => {
-  const expectedKeys = ["secretReturned", "secretSource", "untrusted", "untrustedContentLabel", "webhookId", "webhookUrl"];
+  const expectedKeys = [
+    "secretReturned",
+    "secretSource",
+    "untrusted",
+    "untrustedContentLabel",
+    "webhookId",
+    "webhookUrl",
+  ];
 
   // Client preserves secret when setup_instructions_json is "null" or malformed.
   for (const badSetup of ["null", "{broken"]) {
-    const { transport } = makeTransportWithFetch(() => makeJsonResponse({
-      webhook_json: JSON.stringify({ webhook_id: "wh-ok-1", type: "WEBHOOK_TYPE_GITHUB", active: true }),
-      url: "https://hooks.example.test/ok",
-      secret: SECRET_CANARY,
-      setup_instructions_json: badSetup,
-    }));
+    const { transport } = makeTransportWithFetch(() =>
+      makeJsonResponse({
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-ok-1",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
+        url: "https://hooks.example.test/ok",
+        secret: SECRET_CANARY,
+        setup_instructions_json: badSetup,
+      }),
+    );
     const res = await createWebhook(transport, { type: "github" });
     assert.equal(res.secret, SECRET_CANARY);
     assert.equal(res.webhook?.webhookId, "wh-ok-1");
@@ -1626,11 +2456,13 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
     JSON.stringify({ webhook_id: "w".repeat(1_025), type: "WEBHOOK_TYPE_GITHUB" }),
   ];
   for (const rawWh of badWebhookCases) {
-    const { transport } = makeTransportWithFetch(() => makeJsonResponse({
-      webhook_json: rawWh,
-      url: `https://hooks.example.test/${encodeURIComponent(SECRET_CANARY)}`,
-      secret: SECRET_CANARY,
-    }));
+    const { transport } = makeTransportWithFetch(() =>
+      makeJsonResponse({
+        webhook_json: rawWh,
+        url: `https://hooks.example.test/${encodeURIComponent(SECRET_CANARY)}`,
+        secret: SECRET_CANARY,
+      }),
+    );
     const res = await createWebhook(transport, { type: "github" });
     assert.equal(res.secret, SECRET_CANARY);
     assert.equal(res.webhook, undefined);
@@ -1639,9 +2471,14 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
 
   // LLM: secret issued without usable webhook ID displays secret first, then returns error with exact 6 keys.
   const shownEvents = [];
-  const { state: badIdState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": { url: "https://hooks.example.test/idless", secret: SECRET_CANARY },
-  }).transport);
+  const { state: badIdState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": {
+        url: "https://hooks.example.test/idless",
+        secret: SECRET_CANARY,
+      },
+    }).transport,
+  );
   const badIdRes = await badIdState.tools.get("cosmos_manage_webhook").execute(
     "wh-bad-id",
     { action: "create", type: "github" }, // A-12: omitted description
@@ -1653,7 +2490,12 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
         custom: async (factory) => {
           shownEvents.push("custom");
           const rows = [];
-          const w = factory({ size: () => ({ rows: 24, cols: 80 }), requestRender: () => {} }, {}, {}, () => {});
+          const w = factory(
+            { size: () => ({ rows: 24, cols: 80 }), requestRender: () => {} },
+            {},
+            {},
+            () => {},
+          );
           rows.push(...(w.render?.(80) ?? []));
           assert.ok(rows.join("\n").includes(SECRET_CANARY));
           return undefined;
@@ -1683,36 +2525,57 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
     configurable: true,
     get: () => (customPresent ? async () => undefined : undefined),
   });
-  const { state: disappearState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": () => {
-      createCalls += 1;
-      return {
-        webhook_json: JSON.stringify({ webhook_id: "wh-never", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-        url: "",
-        secret: "",
-      };
-    },
-  }).transport);
-  const disappearRes = await disappearState.tools.get("cosmos_manage_webhook").execute(
-    "wh-disappear",
-    { action: "create", type: "github" },
-    undefined,
-    undefined,
-    ctxDisappear,
+  const { state: disappearState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": () => {
+        createCalls += 1;
+        return {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-never",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+          url: "",
+          secret: "",
+        };
+      },
+    }).transport,
   );
+  const disappearRes = await disappearState.tools
+    .get("cosmos_manage_webhook")
+    .execute(
+      "wh-disappear",
+      { action: "create", type: "github" },
+      undefined,
+      undefined,
+      ctxDisappear,
+    );
   assert.equal(disappearRes.isError, true);
   assert.equal(createCalls, 0);
 
   // LLM: failed showEphemeralSecretOnce modal notifies static error and returns exact 6 keys (no secretDisplayWarning).
   const modalNotifies = [];
-  const { state: modalFailState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": {
-      webhook_json: JSON.stringify({ webhook_id: "wh-modal-fail", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-      url: "https://hooks.example.test/mf",
-      secret: SECRET_CANARY,
-      setup_instructions_json: JSON.stringify({ secret_source: 1, webhook_url: "https://hooks.example.test/mf", steps: [], fields: [] }),
-    },
-  }).transport);
+  const { state: modalFailState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-modal-fail",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          captured_headers: [],
+        }),
+        url: "https://hooks.example.test/mf",
+        secret: SECRET_CANARY,
+        setup_instructions_json: JSON.stringify({
+          secret_source: 1,
+          webhook_url: "https://hooks.example.test/mf",
+          steps: [],
+          fields: [],
+        }),
+      },
+    }).transport,
+  );
   const modalFailRes = await modalFailState.tools.get("cosmos_manage_webhook").execute(
     "wh-modal-fail",
     { action: "create", type: "github" },
@@ -1721,7 +2584,9 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
     makeTuiCtx({
       ui: {
         approve: async () => "once",
-        custom: async () => { throw new Error("render boom"); },
+        custom: async () => {
+          throw new Error("render boom");
+        },
         notify: (m) => modalNotifies.push(String(m)),
       },
     }),
@@ -1729,59 +2594,90 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
   assert.equal(modalFailRes.isError, true);
   assert.deepEqual(Object.keys(modalFailRes.details).sort(), expectedKeys);
   assert.equal("secretDisplayWarning" in modalFailRes.details, false);
-  assert.match(modalFailRes.content[0].text, /do NOT retry create; delete and recreate from \/cosmos webhooks/i);
+  assert.match(
+    modalFailRes.content[0].text,
+    /do NOT retry create; delete and recreate from \/cosmos webhooks/i,
+  );
   assert.ok(modalNotifies.some((m) => /delete and recreate from \/cosmos webhooks/i.test(m)));
 
   // A-12: omitted description succeeds with exact 6 keys.
-  const { state: okCreateState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": (body) => {
-      assert.equal(body?.description, "");
-      return {
-        webhook_json: JSON.stringify({ webhook_id: "wh-nodesc", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-        url: "https://hooks.example.test/nodesc",
-        secret: SECRET_CANARY,
-        setup_instructions_json: JSON.stringify({ secret_source: 1, webhook_url: "https://hooks.example.test/nodesc", steps: [], fields: [] }),
-      };
-    },
-  }).transport);
-  const okCreateRes = await okCreateState.tools.get("cosmos_manage_webhook").execute(
-    "wh-nodesc",
-    { action: "create", type: "github" },
-    undefined,
-    undefined,
-    makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } }),
+  const { state: okCreateState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": (body) => {
+        assert.equal(body?.description, "");
+        return {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-nodesc",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+          url: "https://hooks.example.test/nodesc",
+          secret: SECRET_CANARY,
+          setup_instructions_json: JSON.stringify({
+            secret_source: 1,
+            webhook_url: "https://hooks.example.test/nodesc",
+            steps: [],
+            fields: [],
+          }),
+        };
+      },
+    }).transport,
   );
+  const okCreateRes = await okCreateState.tools
+    .get("cosmos_manage_webhook")
+    .execute(
+      "wh-nodesc",
+      { action: "create", type: "github" },
+      undefined,
+      undefined,
+      makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } }),
+    );
   assert.equal(Boolean(okCreateRes.isError), false);
   assert.deepEqual(Object.keys(JSON.parse(okCreateRes.content[0].text)).sort(), expectedKeys);
 
   // A-15: update approval shows current -> new description and capturedHeaders.
   let updatePrompt;
-  const { state: updState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/get": {
-      webhook_json: JSON.stringify({
-        webhook_id: "wh-upd-1",
-        type: "WEBHOOK_TYPE_BEARER",
-        description: "OLD_DESC",
-        active: true,
-        captured_headers: ["X-Old-Header"],
-      }),
-    },
-    "/cloud-webhooks/webhooks/update": {
-      webhook_json: JSON.stringify({
-        webhook_id: "wh-upd-1",
-        type: "WEBHOOK_TYPE_BEARER",
-        description: "NEW_DESC",
-        active: true,
-        captured_headers: ["X-New-Header"],
-      }),
-    },
-  }).transport);
+  const { state: updState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/get": {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-upd-1",
+          type: "WEBHOOK_TYPE_BEARER",
+          description: "OLD_DESC",
+          active: true,
+          captured_headers: ["X-Old-Header"],
+        }),
+      },
+      "/cloud-webhooks/webhooks/update": {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-upd-1",
+          type: "WEBHOOK_TYPE_BEARER",
+          description: "NEW_DESC",
+          active: true,
+          captured_headers: ["X-New-Header"],
+        }),
+      },
+    }).transport,
+  );
   await updState.tools.get("cosmos_manage_webhook").execute(
     "wh-upd",
-    { action: "update", webhookId: "wh-upd-1", description: "NEW_DESC", capturedHeaders: ["X-New-Header"] },
+    {
+      action: "update",
+      webhookId: "wh-upd-1",
+      description: "NEW_DESC",
+      capturedHeaders: ["X-New-Header"],
+    },
     undefined,
     undefined,
-    makeTuiCtx({ ui: { approve: async (p) => { updatePrompt = p; return "once"; } } }),
+    makeTuiCtx({
+      ui: {
+        approve: async (p) => {
+          updatePrompt = p;
+          return "once";
+        },
+      },
+    }),
   );
   assert.match(updatePrompt.full, /OLD_DESC/);
   assert.match(updatePrompt.full, /NEW_DESC/);
@@ -1795,7 +2691,10 @@ test("cosmos/round2 A-2 & A-12 & A-15: one-time secret protection, exact 6-key L
     makeTuiCtx({
       ui: {
         custom: undefined,
-        select: async () => { prompted = true; return "github"; },
+        select: async () => {
+          prompted = true;
+          return "github";
+        },
         notify: (m) => noCustomNotifies.push(String(m)),
       },
     }),
@@ -1852,20 +2751,37 @@ test("cosmos/round2 A-3: scrubKnownSecret handles mixed-case percent, form +, pu
   // Standalone getWebhookSetupInstructions scrubs secret-marked field values >= 4 chars in sibling text and URLs,
   // while clean {{secret}} templates still expand normally.
   const setupSecret = ["sec", "field", "9999"].join("_");
-  const { transport } = makeTransportWithFetch(() => makeJsonResponse({
-    setup_instructions_json: JSON.stringify({
-      secret_source: 2,
-      webhook_url: `https://hooks.example.test/s?k=${encodeURIComponent(setupSecret).toLowerCase()}`,
-      steps: [
-        { title: "Configure {{secret}}", body_markdown: `URL {{webhook_url}} ref ${setupSecret}` },
-        { title: `Use {{secret}} and ${setupSecret}`, body_markdown: "Clean step body" },
-      ],
-      fields: [
-        { label: "Token", value: setupSecret, literal_value: setupSecret, value_kind: 2, secret: true },
-        { label: "LiteralOnly", value: "", literal_value: "X-Static-Header", value_kind: 3, secret: false },
-      ],
+  const { transport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      setup_instructions_json: JSON.stringify({
+        secret_source: 2,
+        webhook_url: `https://hooks.example.test/s?k=${encodeURIComponent(setupSecret).toLowerCase()}`,
+        steps: [
+          {
+            title: "Configure {{secret}}",
+            body_markdown: `URL {{webhook_url}} ref ${setupSecret}`,
+          },
+          { title: `Use {{secret}} and ${setupSecret}`, body_markdown: "Clean step body" },
+        ],
+        fields: [
+          {
+            label: "Token",
+            value: setupSecret,
+            literal_value: setupSecret,
+            value_kind: 2,
+            secret: true,
+          },
+          {
+            label: "LiteralOnly",
+            value: "",
+            literal_value: "X-Static-Header",
+            value_kind: 3,
+            secret: false,
+          },
+        ],
+      }),
     }),
-  }));
+  );
   const setup = await getWebhookSetupInstructions(transport, { webhookId: "wh-1" });
   assert.equal(setup.webhookUrl, REDACTED_VALUE);
   assert.match(setup.steps[0].title, /shown once at creation/i);
@@ -1911,7 +2827,11 @@ test("cosmos/round2 A-4 & A-9: missing/blank/control-char response IDs fail with
           }),
         });
       }
-      if (call.pathname === "/cloud-triggers/workflows/get" || call.pathname === "/cloud-triggers/workflows/create" || call.pathname === "/cloud-triggers/workflows/update") {
+      if (
+        call.pathname === "/cloud-triggers/workflows/get" ||
+        call.pathname === "/cloud-triggers/workflows/create" ||
+        call.pathname === "/cloud-triggers/workflows/update"
+      ) {
         return makeJsonResponse({
           workflow_json: JSON.stringify({
             ...idObj("workflow_id"),
@@ -1944,24 +2864,63 @@ test("cosmos/round2 A-4 & A-9: missing/blank/control-char response IDs fail with
 
     const clientCases = [
       ["getEventSource", () => getEventSource(missingIdTransport, "es-1")],
-      ["createEventSource", () => createEventSource(missingIdTransport, { name: "S", eventSourceType: "github", config: { github_config: { event_type: "push" } } })],
-      ["patchEventSource(get)", () => patchEventSource(missingIdTransport, { eventSourceId: "es-1", expectedResourceVersion: 1, name: "New" })],
+      [
+        "createEventSource",
+        () =>
+          createEventSource(missingIdTransport, {
+            name: "S",
+            eventSourceType: "github",
+            config: { github_config: { event_type: "push" } },
+          }),
+      ],
+      [
+        "patchEventSource(get)",
+        () =>
+          patchEventSource(missingIdTransport, {
+            eventSourceId: "es-1",
+            expectedResourceVersion: 1,
+            name: "New",
+          }),
+      ],
       ["getWorkflow", () => getWorkflow(missingIdTransport, "wf-1")],
-      ["createWorkflow", () => createWorkflow(missingIdTransport, { eventSourceId: "es-1", name: "WF", expertId: SYNTHETIC_IDS.expert })],
-      ["updateWorkflow", () => updateWorkflow(missingIdTransport, { workflowId: "wf-1", expectedResourceVersion: 1, name: "New" })],
+      [
+        "createWorkflow",
+        () =>
+          createWorkflow(missingIdTransport, {
+            eventSourceId: "es-1",
+            name: "WF",
+            expertId: SYNTHETIC_IDS.expert,
+          }),
+      ],
+      [
+        "updateWorkflow",
+        () =>
+          updateWorkflow(missingIdTransport, {
+            workflowId: "wf-1",
+            expectedResourceVersion: 1,
+            name: "New",
+          }),
+      ],
       ["getWebhook", () => getWebhook(missingIdTransport, "wh-1")],
       ["createWebhook(no secret)", () => createWebhook(missingIdTransport, { type: "github" })],
-      ["updateWebhook", () => updateWebhook(missingIdTransport, { webhookId: "wh-1", description: "New" })],
-      ["setWebhookSecret", () => setWebhookSecret(missingIdTransport, { webhookId: "wh-1", secret: SECRET_CANARY })],
+      [
+        "updateWebhook",
+        () => updateWebhook(missingIdTransport, { webhookId: "wh-1", description: "New" }),
+      ],
+      [
+        "setWebhookSecret",
+        () => setWebhookSecret(missingIdTransport, { webhookId: "wh-1", secret: SECRET_CANARY }),
+      ],
     ];
     for (const [name, fn] of clientCases) {
       await assert.rejects(
         fn,
-        (err) => err instanceof CosmosApiError
-          && err.status === 502
-          && err.code === "INVALID_RESPONSE"
-          && idErrRe.test(err.message)
-          && !err.message.includes(SECRET_CANARY),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.status === 502 &&
+          err.code === "INVALID_RESPONSE" &&
+          idErrRe.test(err.message) &&
+          !err.message.includes(SECRET_CANARY),
         `${label} ${name} must fail with 502 INVALID_RESPONSE ID error`,
       );
     }
@@ -1990,45 +2949,168 @@ test("cosmos/round2 A-4 & A-9: missing/blank/control-char response IDs fail with
       });
     });
     await assert.rejects(
-      () => patchEventSource(patchUpdateBadTransport, { eventSourceId: "es-1", expectedResourceVersion: 1, name: "New" }),
-      (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE" && idErrRe.test(err.message),
+      () =>
+        patchEventSource(patchUpdateBadTransport, {
+          eventSourceId: "es-1",
+          expectedResourceVersion: 1,
+          name: "New",
+        }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.status === 502 &&
+        err.code === "INVALID_RESPONSE" &&
+        idErrRe.test(err.message),
       `${label} patchEventSource(update) must fail with 502 INVALID_RESPONSE ID error`,
     );
 
     // Ensure patchEventSource(get) never proceeded to /update.
-    assert.equal(getCalls.includes("/cloud-triggers/event-sources/update"), false, `${label}: must not POST /update after bad GET`);
+    assert.equal(
+      getCalls.includes("/cloud-triggers/event-sources/update"),
+      false,
+      `${label}: must not POST /update after bad GET`,
+    );
 
     // LLM tool layer: GET actually runs, fails with ID error, 0 approvals, 0 mutations.
     getCalls.length = 0;
     let approveCount = 0;
     let mutateCount = 0;
     const { transport: mixedTransport } = makeFakeTransport({
-      "/cloud-triggers/event-sources/get": (body, opts) => missingIdTransport.postJson("/cloud-triggers/event-sources/get", body, opts),
-      "/cloud-triggers/workflows/get": (body, opts) => missingIdTransport.postJson("/cloud-triggers/workflows/get", body, opts),
-      "/cloud-webhooks/webhooks/get": (body, opts) => missingIdTransport.postJson("/cloud-webhooks/webhooks/get", body, opts),
-      "/cloud-triggers/event-sources/update": () => { mutateCount += 1; return {}; },
-      "/cloud-triggers/event-sources/delete": () => { mutateCount += 1; return { success: true, deleted_event_source_ids: [], failed_event_source_ids: [] }; },
-      "/cloud-triggers/workflows/update": () => { mutateCount += 1; return {}; },
-      "/cloud-webhooks/webhooks/update": () => { mutateCount += 1; return {}; },
-      "/cloud-triggers/workflows/delete": () => { mutateCount += 1; return {}; },
-      "/cloud-webhooks/webhooks/delete": () => { mutateCount += 1; return {}; },
+      "/cloud-triggers/event-sources/get": (body, opts) =>
+        missingIdTransport.postJson("/cloud-triggers/event-sources/get", body, opts),
+      "/cloud-triggers/workflows/get": (body, opts) =>
+        missingIdTransport.postJson("/cloud-triggers/workflows/get", body, opts),
+      "/cloud-webhooks/webhooks/get": (body, opts) =>
+        missingIdTransport.postJson("/cloud-webhooks/webhooks/get", body, opts),
+      "/cloud-triggers/event-sources/update": () => {
+        mutateCount += 1;
+        return {};
+      },
+      "/cloud-triggers/event-sources/delete": () => {
+        mutateCount += 1;
+        return { success: true, deleted_event_source_ids: [], failed_event_source_ids: [] };
+      },
+      "/cloud-triggers/workflows/update": () => {
+        mutateCount += 1;
+        return {};
+      },
+      "/cloud-webhooks/webhooks/update": () => {
+        mutateCount += 1;
+        return {};
+      },
+      "/cloud-triggers/workflows/delete": () => {
+        mutateCount += 1;
+        return {};
+      },
+      "/cloud-webhooks/webhooks/delete": () => {
+        mutateCount += 1;
+        return {};
+      },
     });
-    const { state } = makeRegisterMock(mixedTransport, { settingsOverrides: { enableDestructiveAdminTools: true } });
-    const ctx = makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } });
+    const { state } = makeRegisterMock(mixedTransport, {
+      settingsOverrides: { enableDestructiveAdminTools: true },
+    });
+    const ctx = makeTuiCtx({
+      ui: {
+        approve: async () => {
+          approveCount += 1;
+          return "once";
+        },
+      },
+    });
     const toolCases = [
-      ["patch_event_source", "/cloud-triggers/event-sources/get", () => state.tools.get("cosmos_manage_triggers").execute("p-es", { action: "patch_event_source", eventSourceId: "es-1", expectedResourceVersion: 1, name: "X" }, undefined, undefined, ctx)],
-      ["update_workflow", "/cloud-triggers/workflows/get", () => state.tools.get("cosmos_manage_triggers").execute("u-wf", { action: "update_workflow", workflowId: "wf-1", expectedResourceVersion: 1, name: "X" }, undefined, undefined, ctx)],
-      ["update_webhook", "/cloud-webhooks/webhooks/get", () => state.tools.get("cosmos_manage_webhook").execute("u-wh", { action: "update", webhookId: "wh-1", description: "X" }, undefined, undefined, ctx)],
-      ["delete_event_source", "/cloud-triggers/event-sources/get", () => state.tools.get("cosmos_delete_resource").execute("d-es", { resourceType: "event_source", id: "es-1" }, undefined, undefined, ctx)],
-      ["delete_workflow", "/cloud-triggers/workflows/get", () => state.tools.get("cosmos_delete_resource").execute("d-wf", { resourceType: "workflow", id: "wf-1" }, undefined, undefined, ctx)],
-      ["delete_webhook", "/cloud-webhooks/webhooks/get", () => state.tools.get("cosmos_delete_resource").execute("d-wh", { resourceType: "webhook", id: "wh-1" }, undefined, undefined, ctx)],
+      [
+        "patch_event_source",
+        "/cloud-triggers/event-sources/get",
+        () =>
+          state.tools
+            .get("cosmos_manage_triggers")
+            .execute(
+              "p-es",
+              {
+                action: "patch_event_source",
+                eventSourceId: "es-1",
+                expectedResourceVersion: 1,
+                name: "X",
+              },
+              undefined,
+              undefined,
+              ctx,
+            ),
+      ],
+      [
+        "update_workflow",
+        "/cloud-triggers/workflows/get",
+        () =>
+          state.tools
+            .get("cosmos_manage_triggers")
+            .execute(
+              "u-wf",
+              {
+                action: "update_workflow",
+                workflowId: "wf-1",
+                expectedResourceVersion: 1,
+                name: "X",
+              },
+              undefined,
+              undefined,
+              ctx,
+            ),
+      ],
+      [
+        "update_webhook",
+        "/cloud-webhooks/webhooks/get",
+        () =>
+          state.tools
+            .get("cosmos_manage_webhook")
+            .execute(
+              "u-wh",
+              { action: "update", webhookId: "wh-1", description: "X" },
+              undefined,
+              undefined,
+              ctx,
+            ),
+      ],
+      [
+        "delete_event_source",
+        "/cloud-triggers/event-sources/get",
+        () =>
+          state.tools
+            .get("cosmos_delete_resource")
+            .execute(
+              "d-es",
+              { resourceType: "event_source", id: "es-1" },
+              undefined,
+              undefined,
+              ctx,
+            ),
+      ],
+      [
+        "delete_workflow",
+        "/cloud-triggers/workflows/get",
+        () =>
+          state.tools
+            .get("cosmos_delete_resource")
+            .execute("d-wf", { resourceType: "workflow", id: "wf-1" }, undefined, undefined, ctx),
+      ],
+      [
+        "delete_webhook",
+        "/cloud-webhooks/webhooks/get",
+        () =>
+          state.tools
+            .get("cosmos_delete_resource")
+            .execute("d-wh", { resourceType: "webhook", id: "wh-1" }, undefined, undefined, ctx),
+      ],
     ];
     for (const [name, expectedGet, run] of toolCases) {
       const before = getCalls.length;
       const r = await run();
       assert.equal(r.isError, true, `${label} ${name} must return isError`);
       assert.match(r.content[0].text, idErrRe, `${label} ${name} must report ID error`);
-      assert.equal(getCalls.slice(before).includes(expectedGet), true, `${label} ${name} must have called ${expectedGet}`);
+      assert.equal(
+        getCalls.slice(before).includes(expectedGet),
+        true,
+        `${label} ${name} must have called ${expectedGet}`,
+      );
     }
     assert.equal(approveCount, 0, `${label}: expected 0 approvals`);
     assert.equal(mutateCount, 0, `${label}: expected 0 mutations`);
@@ -2043,40 +3125,63 @@ test("cosmos/round2 A-4 & A-9: missing/blank/control-char response IDs fail with
 
 test("cosmos/round2 A-5: oversized URLs use marker and huge deletion ID arrays stay bounded on success and failure", async () => {
   const hugeUrl = `https://hooks.example.test/${"u".repeat(40_000)}`;
-  const { state: urlState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": {
-      webhook_json: JSON.stringify({ webhook_id: "wh-u", type: "WEBHOOK_TYPE_GITHUB", active: true, url: hugeUrl, captured_headers: [] }),
-      url: hugeUrl,
-      secret: "",
-    },
-    "/cloud-integrations/list": {
-      integrations: [{
-        id: "slack",
-        label: "Slack",
-        description: "",
-        connected: true,
-        status_kind: "connected",
-        status_label: "Connected",
-        details: [],
-        actions: [
-          { kind: "configure", label: "Configure", url: hugeUrl },
-          { kind: "disconnect", label: "Disconnect", url: hugeUrl },
+  const { state: urlState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-u",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          url: hugeUrl,
+          captured_headers: [],
+        }),
+        url: hugeUrl,
+        secret: "",
+      },
+      "/cloud-integrations/list": {
+        integrations: [
+          {
+            id: "slack",
+            label: "Slack",
+            description: "",
+            connected: true,
+            status_kind: "connected",
+            status_label: "Connected",
+            details: [],
+            actions: [
+              { kind: "configure", label: "Configure", url: hugeUrl },
+              { kind: "disconnect", label: "Disconnect", url: hugeUrl },
+            ],
+          },
         ],
-      }],
-    },
-    "/cloud-integrations/invoke-action": { url_to_open: hugeUrl, message: "ok" },
-  }).transport, { settingsOverrides: { enableDestructiveAdminTools: true } });
+      },
+      "/cloud-integrations/invoke-action": { url_to_open: hugeUrl, message: "ok" },
+    }).transport,
+    { settingsOverrides: { enableDestructiveAdminTools: true } },
+  );
   const ctx = makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } });
 
-  const whRes = await urlState.tools.get("cosmos_manage_webhook").execute("wh-u", { action: "create", type: "github" }, undefined, undefined, ctx);
+  const whRes = await urlState.tools
+    .get("cosmos_manage_webhook")
+    .execute("wh-u", { action: "create", type: "github" }, undefined, undefined, ctx);
   assert.ok(whRes.content[0].text.length <= MAX_TRANSCRIPT_TOTAL_CHARS);
   assert.equal(JSON.parse(whRes.content[0].text).webhookUrl, OVERSIZED_URL_MARKER);
 
-  const invRes = await urlState.tools.get("cosmos_invoke_integration").execute("inv-u", { integrationId: "slack", kind: "configure" }, undefined, undefined, ctx);
+  const invRes = await urlState.tools
+    .get("cosmos_invoke_integration")
+    .execute("inv-u", { integrationId: "slack", kind: "configure" }, undefined, undefined, ctx);
   assert.ok(invRes.content[0].text.length <= MAX_TRANSCRIPT_TOTAL_CHARS);
   assert.equal(JSON.parse(invRes.content[0].text).urlToOpen, OVERSIZED_URL_MARKER);
 
-  const discRes = await urlState.tools.get("cosmos_delete_resource").execute("disc-u", { resourceType: "integration_disconnect", id: "slack" }, undefined, undefined, ctx);
+  const discRes = await urlState.tools
+    .get("cosmos_delete_resource")
+    .execute(
+      "disc-u",
+      { resourceType: "integration_disconnect", id: "slack" },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.ok(discRes.content[0].text.length <= MAX_TRANSCRIPT_TOTAL_CHARS);
   assert.equal(JSON.parse(discRes.content[0].text).urlToOpen, OVERSIZED_URL_MARKER);
 
@@ -2085,7 +3190,10 @@ test("cosmos/round2 A-5: oversized URLs use marker and huge deletion ID arrays s
   assert.ok(JSON.stringify(escapedUrl).length > 4_098);
   assert.equal(boundedUrl(escapedUrl), OVERSIZED_URL_MARKER);
 
-  const neutralizedTriggerHeader = UNTRUSTED_TRIGGER_HEADER.replaceAll("[", "⟦").replaceAll("]", "⟧");
+  const neutralizedTriggerHeader = UNTRUSTED_TRIGGER_HEADER.replaceAll("[", "⟦").replaceAll(
+    "]",
+    "⟧",
+  );
   const hugeIds = Array.from({ length: 1_500 }, (_, i) => `id-${i}-${UNTRUSTED_TRIGGER_HEADER}`);
   const parsePayload = (res) => {
     const raw = res.content[0].text;
@@ -2094,57 +3202,190 @@ test("cosmos/round2 A-5: oversized URLs use marker and huge deletion ID arrays s
   };
   const assertBoundedIdList = (payload, listKey, omittedKey, targetId) => {
     const kept = payload[listKey];
-    assert.ok(Array.isArray(kept) && kept.length >= 2, `${listKey} must retain target and sample IDs`);
+    assert.ok(
+      Array.isArray(kept) && kept.length >= 2,
+      `${listKey} must retain target and sample IDs`,
+    );
     assert.equal(kept[0], targetId, `${listKey}[0] must retain target ID intact`);
     for (let i = 1; i < kept.length; i++) {
-      assert.equal(kept[i].includes(UNTRUSTED_TRIGGER_HEADER), false, `raw delimiter leaked in ${listKey}[${i}]`);
-      assert.equal(kept[i], `id-${i - 1}-${neutralizedTriggerHeader}`, `unexpected neutralization in ${listKey}[${i}]`);
+      assert.equal(
+        kept[i].includes(UNTRUSTED_TRIGGER_HEADER),
+        false,
+        `raw delimiter leaked in ${listKey}[${i}]`,
+      );
+      assert.equal(
+        kept[i],
+        `id-${i - 1}-${neutralizedTriggerHeader}`,
+        `unexpected neutralization in ${listKey}[${i}]`,
+      );
     }
     assert.ok(payload[omittedKey] > 0, `${omittedKey} must be positive`);
-    assert.equal(kept.length + payload[omittedKey], 1 + hugeIds.length, `${listKey} count must reconcile`);
+    assert.equal(
+      kept.length + payload[omittedKey],
+      1 + hugeIds.length,
+      `${listKey} count must reconcile`,
+    );
   };
   const cases = [
-    ["expert", UNTRUSTED_EXPERT_LABEL, "confirmed", "deletedExpertIds", "deletedExpertIdsOmittedCount", "failedExpertIds", "failedExpertIdsOmittedCount", makeFakeTransport({
-      "/cloud-experts/experts/get": { expert: { expert_id: "e-1", scope: "user", config: { name: "E" } } },
-      "/cloud-experts/experts/delete": { deleted_expert_ids: ["e-1", ...hugeIds], failed_expert_ids: [] },
-    }).transport, makeFakeTransport({
-      "/cloud-experts/experts/get": { expert: { expert_id: "e-1", scope: "user", config: { name: "E" } } },
-      "/cloud-experts/experts/delete": { deleted_expert_ids: [], failed_expert_ids: ["e-1", ...hugeIds] },
-    }).transport],
-    ["resident", UNTRUSTED_RESIDENT_LABEL, "confirmed", "deletedResidentIds", "deletedResidentIdsOmittedCount", "failedResidentIds", "failedResidentIdsOmittedCount", makeFakeTransport({
-      "/cloud-residents/residents/get": { resident: { resident_id: "r-1", scope: "user", config: { name: "R" } } },
-      "/cloud-residents/residents/delete": { deleted_resident_ids: ["r-1", ...hugeIds], failed_resident_ids: [] },
-    }).transport, makeFakeTransport({
-      "/cloud-residents/residents/get": { resident: { resident_id: "r-1", scope: "user", config: { name: "R" } } },
-      "/cloud-residents/residents/delete": { deleted_resident_ids: [], failed_resident_ids: ["r-1", ...hugeIds] },
-    }).transport],
-    ["workflow", UNTRUSTED_WORKFLOW_LABEL, "deleted", "deletedWorkflowIds", "deletedWorkflowIdsOmittedCount", "failedWorkflowIds", "failedWorkflowIdsOmittedCount", makeFakeTransport({
-      "/cloud-triggers/workflows/get": {
-        workflow_json: JSON.stringify({ workflow_id: "w-1", event_source_id: "es-1", expert_id: "e-1", name: "W", enabled: true, resource_version: 1 }),
-      },
-      "/cloud-triggers/workflows/delete": { deleted_workflow_ids: ["w-1", ...hugeIds], failed_workflow_ids: [], not_found_workflow_ids: [] },
-    }).transport, makeFakeTransport({
-      "/cloud-triggers/workflows/get": {
-        workflow_json: JSON.stringify({ workflow_id: "w-1", event_source_id: "es-1", expert_id: "e-1", name: "W", enabled: true, resource_version: 1 }),
-      },
-      "/cloud-triggers/workflows/delete": { deleted_workflow_ids: [], failed_workflow_ids: ["w-1", ...hugeIds], not_found_workflow_ids: [] },
-    }).transport],
-    ["webhook", UNTRUSTED_WEBHOOK_LABEL, "confirmed", "deletedWebhookIds", "deletedWebhookIdsOmittedCount", "failedWebhookIds", "failedWebhookIdsOmittedCount", makeFakeTransport({
-      "/cloud-webhooks/webhooks/get": {
-        webhook_json: JSON.stringify({ webhook_id: "wh-1", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-      },
-      "/cloud-webhooks/webhooks/delete": { deleted_webhook_ids: ["wh-1", ...hugeIds], failed_webhook_ids: [] },
-    }).transport, makeFakeTransport({
-      "/cloud-webhooks/webhooks/get": {
-        webhook_json: JSON.stringify({ webhook_id: "wh-1", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-      },
-      "/cloud-webhooks/webhooks/delete": { deleted_webhook_ids: [], failed_webhook_ids: ["wh-1", ...hugeIds] },
-    }).transport],
+    [
+      "expert",
+      UNTRUSTED_EXPERT_LABEL,
+      "confirmed",
+      "deletedExpertIds",
+      "deletedExpertIdsOmittedCount",
+      "failedExpertIds",
+      "failedExpertIdsOmittedCount",
+      makeFakeTransport({
+        "/cloud-experts/experts/get": {
+          expert: { expert_id: "e-1", scope: "user", config: { name: "E" } },
+        },
+        "/cloud-experts/experts/delete": {
+          deleted_expert_ids: ["e-1", ...hugeIds],
+          failed_expert_ids: [],
+        },
+      }).transport,
+      makeFakeTransport({
+        "/cloud-experts/experts/get": {
+          expert: { expert_id: "e-1", scope: "user", config: { name: "E" } },
+        },
+        "/cloud-experts/experts/delete": {
+          deleted_expert_ids: [],
+          failed_expert_ids: ["e-1", ...hugeIds],
+        },
+      }).transport,
+    ],
+    [
+      "resident",
+      UNTRUSTED_RESIDENT_LABEL,
+      "confirmed",
+      "deletedResidentIds",
+      "deletedResidentIdsOmittedCount",
+      "failedResidentIds",
+      "failedResidentIdsOmittedCount",
+      makeFakeTransport({
+        "/cloud-residents/residents/get": {
+          resident: { resident_id: "r-1", scope: "user", config: { name: "R" } },
+        },
+        "/cloud-residents/residents/delete": {
+          deleted_resident_ids: ["r-1", ...hugeIds],
+          failed_resident_ids: [],
+        },
+      }).transport,
+      makeFakeTransport({
+        "/cloud-residents/residents/get": {
+          resident: { resident_id: "r-1", scope: "user", config: { name: "R" } },
+        },
+        "/cloud-residents/residents/delete": {
+          deleted_resident_ids: [],
+          failed_resident_ids: ["r-1", ...hugeIds],
+        },
+      }).transport,
+    ],
+    [
+      "workflow",
+      UNTRUSTED_WORKFLOW_LABEL,
+      "deleted",
+      "deletedWorkflowIds",
+      "deletedWorkflowIdsOmittedCount",
+      "failedWorkflowIds",
+      "failedWorkflowIdsOmittedCount",
+      makeFakeTransport({
+        "/cloud-triggers/workflows/get": {
+          workflow_json: JSON.stringify({
+            workflow_id: "w-1",
+            event_source_id: "es-1",
+            expert_id: "e-1",
+            name: "W",
+            enabled: true,
+            resource_version: 1,
+          }),
+        },
+        "/cloud-triggers/workflows/delete": {
+          deleted_workflow_ids: ["w-1", ...hugeIds],
+          failed_workflow_ids: [],
+          not_found_workflow_ids: [],
+        },
+      }).transport,
+      makeFakeTransport({
+        "/cloud-triggers/workflows/get": {
+          workflow_json: JSON.stringify({
+            workflow_id: "w-1",
+            event_source_id: "es-1",
+            expert_id: "e-1",
+            name: "W",
+            enabled: true,
+            resource_version: 1,
+          }),
+        },
+        "/cloud-triggers/workflows/delete": {
+          deleted_workflow_ids: [],
+          failed_workflow_ids: ["w-1", ...hugeIds],
+          not_found_workflow_ids: [],
+        },
+      }).transport,
+    ],
+    [
+      "webhook",
+      UNTRUSTED_WEBHOOK_LABEL,
+      "confirmed",
+      "deletedWebhookIds",
+      "deletedWebhookIdsOmittedCount",
+      "failedWebhookIds",
+      "failedWebhookIdsOmittedCount",
+      makeFakeTransport({
+        "/cloud-webhooks/webhooks/get": {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-1",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+        },
+        "/cloud-webhooks/webhooks/delete": {
+          deleted_webhook_ids: ["wh-1", ...hugeIds],
+          failed_webhook_ids: [],
+        },
+      }).transport,
+      makeFakeTransport({
+        "/cloud-webhooks/webhooks/get": {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-1",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+        },
+        "/cloud-webhooks/webhooks/delete": {
+          deleted_webhook_ids: [],
+          failed_webhook_ids: ["wh-1", ...hugeIds],
+        },
+      }).transport,
+    ],
   ];
-  for (const [resourceType, label, okOutcome, okListKey, okOmittedKey, failListKey, failOmittedKey, okTransport, failTransport] of cases) {
-    const targetId = { expert: "e-1", resident: "r-1", workflow: "w-1", webhook: "wh-1" }[resourceType];
-    const okTool = makeRegisterMock(okTransport, { settingsOverrides: { enableDestructiveAdminTools: true } }).state.tools.get("cosmos_delete_resource");
-    const okRes = await okTool.execute(`ok-${resourceType}`, { resourceType, id: targetId }, undefined, undefined, ctx);
+  for (const [
+    resourceType,
+    label,
+    okOutcome,
+    okListKey,
+    okOmittedKey,
+    failListKey,
+    failOmittedKey,
+    okTransport,
+    failTransport,
+  ] of cases) {
+    const targetId = { expert: "e-1", resident: "r-1", workflow: "w-1", webhook: "wh-1" }[
+      resourceType
+    ];
+    const okTool = makeRegisterMock(okTransport, {
+      settingsOverrides: { enableDestructiveAdminTools: true },
+    }).state.tools.get("cosmos_delete_resource");
+    const okRes = await okTool.execute(
+      `ok-${resourceType}`,
+      { resourceType, id: targetId },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(Boolean(okRes.isError), false);
     const okPayload = parsePayload(okRes);
     assert.equal(okPayload.untrusted, true);
@@ -2152,8 +3393,16 @@ test("cosmos/round2 A-5: oversized URLs use marker and huge deletion ID arrays s
     assert.equal(okPayload.outcome, okOutcome);
     assertBoundedIdList(okPayload, okListKey, okOmittedKey, targetId);
 
-    const failTool = makeRegisterMock(failTransport, { settingsOverrides: { enableDestructiveAdminTools: true } }).state.tools.get("cosmos_delete_resource");
-    const failRes = await failTool.execute(`fail-${resourceType}`, { resourceType, id: targetId }, undefined, undefined, ctx);
+    const failTool = makeRegisterMock(failTransport, {
+      settingsOverrides: { enableDestructiveAdminTools: true },
+    }).state.tools.get("cosmos_delete_resource");
+    const failRes = await failTool.execute(
+      `fail-${resourceType}`,
+      { resourceType, id: targetId },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(failRes.isError, true);
     const failPayload = parsePayload(failRes);
     assert.equal(failPayload.untrusted, true);
@@ -2180,7 +3429,10 @@ test("cosmos/round2 A-6: real command handler never echoes inline secret argumen
   const ctx = makeTuiCtx({
     ui: {
       notify: (m) => notifies.push(String(m)),
-      approve: async () => { approveCount += 1; return "once"; },
+      approve: async () => {
+        approveCount += 1;
+        return "once";
+      },
     },
   });
   await handler(`webhooks set-secret wh-1 ${inlineCanary}`, ctx);
@@ -2203,46 +3455,59 @@ test("cosmos/round2 A-7 & A-8: integration detail redaction aliases and direct c
   const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-integrations/list") {
       return makeJsonResponse({
-        integrations: [{
-          id: "slack",
-          label: "Slack",
-          connected: true,
-          details: [
-            { key: "passwd", label: "Login", value: c1 },
-            { key: "pat", label: "Auth", value: c2 },
-            { key: "header", label: "API Key", value: c3 },
-            { key: "x", label: "Private Key", value: c4 },
-            { key: "au\u200Bth", label: "Mode", value: c5 },
-            { key: "k", label: "Certi\u200Bficate", value: c6 },
-          ],
-          actions: [{ kind: "configure", label: "Configure", url: "" }],
-        }],
+        integrations: [
+          {
+            id: "slack",
+            label: "Slack",
+            connected: true,
+            details: [
+              { key: "passwd", label: "Login", value: c1 },
+              { key: "pat", label: "Auth", value: c2 },
+              { key: "header", label: "API Key", value: c3 },
+              { key: "x", label: "Private Key", value: c4 },
+              { key: "au\u200Bth", label: "Mode", value: c5 },
+              { key: "k", label: "Certi\u200Bficate", value: c6 },
+            ],
+            actions: [{ kind: "configure", label: "Configure", url: "" }],
+          },
+        ],
       });
     }
     return makeJsonResponse({ message: "unexpected post" });
   });
   const listed = await listIntegrations(transport);
-  assert.deepEqual(listed.integrations[0].details.map((d) => d.value), [
-    REDACTED_VALUE,
-    REDACTED_VALUE,
-    REDACTED_VALUE,
-    REDACTED_VALUE,
-    REDACTED_VALUE,
-    REDACTED_VALUE,
-  ]);
+  assert.deepEqual(
+    listed.integrations[0].details.map((d) => d.value),
+    [
+      REDACTED_VALUE,
+      REDACTED_VALUE,
+      REDACTED_VALUE,
+      REDACTED_VALUE,
+      REDACTED_VALUE,
+      REDACTED_VALUE,
+    ],
+  );
   calls.length = 0;
   await assert.rejects(
     () => invokeIntegrationAction(transport, { integrationId: "slack", kind: "unadvertised" }),
     (err) => err instanceof CosmosApiError && err.status === 400 && err.code === "INVALID_INPUT",
   );
-  assert.deepEqual(calls.map((c) => c.pathname), ["/cloud-integrations/list"]);
+  assert.deepEqual(
+    calls.map((c) => c.pathname),
+    ["/cloud-integrations/list"],
+  );
 });
 
 test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit across client, LLM tool, and TUI", async () => {
   const { transport, calls } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-experts/experts/get") {
       return makeJsonResponse({
-        expert: { expert_id: call.body?.expert_id ?? SYNTHETIC_IDS.expert, scope: "user", slug: "rl-exp", config: { name: "RL Expert" } },
+        expert: {
+          expert_id: call.body?.expert_id ?? SYNTHETIC_IDS.expert,
+          scope: "user",
+          slug: "rl-exp",
+          config: { name: "RL Expert" },
+        },
       });
     }
     if (call.pathname === "/cloud-triggers/event-sources/get") {
@@ -2281,63 +3546,135 @@ test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit acro
       }),
     });
   });
-  await createWorkflow(transport, { eventSourceId: "es-1", name: "RL", expertId: SYNTHETIC_IDS.expert, perMinuteCreateAgentLimit: 0 });
+  await createWorkflow(transport, {
+    eventSourceId: "es-1",
+    name: "RL",
+    expertId: SYNTHETIC_IDS.expert,
+    perMinuteCreateAgentLimit: 0,
+  });
   assert.equal(JSON.parse(calls[0].body.workflow_json).per_minute_create_agent_limit, 0);
-  await updateWorkflow(transport, { workflowId: "wf-rl", expectedResourceVersion: 2, perMinuteCreateAgentLimit: 0 });
+  await updateWorkflow(transport, {
+    workflowId: "wf-rl",
+    expectedResourceVersion: 2,
+    perMinuteCreateAgentLimit: 0,
+  });
   assert.equal(calls[1].body.per_minute_create_agent_limit, 0);
   await updateWorkflow(transport, { workflowId: "wf-rl", expectedResourceVersion: 2, name: "RL2" });
   assert.equal("per_minute_create_agent_limit" in calls[2].body, false);
 
   const prompts = [];
   const { state } = makeRegisterMock(transport);
-  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
-  await state.tools.get("cosmos_manage_triggers").execute(
-    "rl-c",
-    { action: "create_workflow", eventSourceId: "es-1", name: "RL", expertId: SYNTHETIC_IDS.expert, perMinuteCreateAgentLimit: 0 },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (p) => {
+        prompts.push(p);
+        return "once";
+      },
+    },
+  });
+  await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "rl-c",
+      {
+        action: "create_workflow",
+        eventSourceId: "es-1",
+        name: "RL",
+        expertId: SYNTHETIC_IDS.expert,
+        perMinuteCreateAgentLimit: 0,
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.match(prompts.at(-1).full, /0 \(clears limit\)/);
-  await state.tools.get("cosmos_manage_triggers").execute(
-    "rl-u",
-    { action: "update_workflow", workflowId: "wf-rl", expectedResourceVersion: 2, perMinuteCreateAgentLimit: 0 },
-    undefined,
-    undefined,
-    ctx,
-  );
+  await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "rl-u",
+      {
+        action: "update_workflow",
+        workflowId: "wf-rl",
+        expectedResourceVersion: 2,
+        perMinuteCreateAgentLimit: 0,
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.match(prompts.at(-1).full, /0 \(clears limit\)/);
 
   // TUI create & edit workflow accept 0 and disclose "0 (clears limit)".
   let createArg;
   let updateArg;
   const tuiPrompts = [];
-  const tuiDeps = makeFlowDeps(makeFakeTransport({
-    "/cloud-triggers/event-sources/list": {
-      event_sources_json: JSON.stringify([{ event_source_id: "es-1", name: "ES", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true }]),
-    },
-    "/cloud-triggers/event-sources/get": {
-      event_source_json: JSON.stringify({ event_source_id: "es-1", name: "ES", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true }),
-    },
-    "/cloud-experts/experts/list": {
-      experts: [{ expert_id: SYNTHETIC_IDS.expert, scope: "user", config: { name: "Exp" } }],
-    },
-    "/cloud-experts/experts/get": {
-      expert: { expert_id: SYNTHETIC_IDS.expert, scope: "user", config: { name: "Exp" } },
-    },
-    "/cloud-triggers/workflows/create": (body) => {
-      const parsed = JSON.parse(body?.workflow_json ?? "{}");
-      createArg = { perMinuteCreateAgentLimit: parsed.per_minute_create_agent_limit };
-      return { workflow_json: JSON.stringify({ workflow_id: "wf-rl", event_source_id: "es-1", expert_id: SYNTHETIC_IDS.expert, name: "RL", enabled: true, resource_version: 1 }) };
-    },
-    "/cloud-triggers/workflows/get": {
-      workflow_json: JSON.stringify({ workflow_id: "wf-rl", event_source_id: "es-1", expert_id: SYNTHETIC_IDS.expert, name: "RL", enabled: true, resource_version: 2, per_minute_create_agent_limit: 5 }),
-    },
-    "/cloud-triggers/workflows/update": (body) => {
-      updateArg = { perMinuteCreateAgentLimit: body?.per_minute_create_agent_limit };
-      return { workflow_json: JSON.stringify({ workflow_id: "wf-rl", event_source_id: "es-1", expert_id: SYNTHETIC_IDS.expert, name: "RL", enabled: true, resource_version: 3, per_minute_create_agent_limit: 0 }) };
-    },
-  }).transport).deps;
+  const tuiDeps = makeFlowDeps(
+    makeFakeTransport({
+      "/cloud-triggers/event-sources/list": {
+        event_sources_json: JSON.stringify([
+          {
+            event_source_id: "es-1",
+            name: "ES",
+            event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+            active: true,
+          },
+        ]),
+      },
+      "/cloud-triggers/event-sources/get": {
+        event_source_json: JSON.stringify({
+          event_source_id: "es-1",
+          name: "ES",
+          event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+          active: true,
+        }),
+      },
+      "/cloud-experts/experts/list": {
+        experts: [{ expert_id: SYNTHETIC_IDS.expert, scope: "user", config: { name: "Exp" } }],
+      },
+      "/cloud-experts/experts/get": {
+        expert: { expert_id: SYNTHETIC_IDS.expert, scope: "user", config: { name: "Exp" } },
+      },
+      "/cloud-triggers/workflows/create": (body) => {
+        const parsed = JSON.parse(body?.workflow_json ?? "{}");
+        createArg = { perMinuteCreateAgentLimit: parsed.per_minute_create_agent_limit };
+        return {
+          workflow_json: JSON.stringify({
+            workflow_id: "wf-rl",
+            event_source_id: "es-1",
+            expert_id: SYNTHETIC_IDS.expert,
+            name: "RL",
+            enabled: true,
+            resource_version: 1,
+          }),
+        };
+      },
+      "/cloud-triggers/workflows/get": {
+        workflow_json: JSON.stringify({
+          workflow_id: "wf-rl",
+          event_source_id: "es-1",
+          expert_id: SYNTHETIC_IDS.expert,
+          name: "RL",
+          enabled: true,
+          resource_version: 2,
+          per_minute_create_agent_limit: 5,
+        }),
+      },
+      "/cloud-triggers/workflows/update": (body) => {
+        updateArg = { perMinuteCreateAgentLimit: body?.per_minute_create_agent_limit };
+        return {
+          workflow_json: JSON.stringify({
+            workflow_id: "wf-rl",
+            event_source_id: "es-1",
+            expert_id: SYNTHETIC_IDS.expert,
+            name: "RL",
+            enabled: true,
+            resource_version: 3,
+            per_minute_create_agent_limit: 0,
+          }),
+        };
+      },
+    }).transport,
+  ).deps;
   let inputIdx = 0;
   const createInputs = ["es-1", "RL", SYNTHETIC_IDS.expert, "", "0"];
   await runCreateWorkflowFlow(
@@ -2347,7 +3684,10 @@ test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit acro
         input: async () => createInputs[inputIdx++] ?? "",
         editor: async () => "",
         confirm: async () => true,
-        approve: async (p) => { tuiPrompts.push(p); return "once"; },
+        approve: async (p) => {
+          tuiPrompts.push(p);
+          return "once";
+        },
         notify: () => {},
       },
     }),
@@ -2368,7 +3708,10 @@ test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit acro
           return typeof hit === "string" ? hit : hit?.label;
         },
         input: async () => "0",
-        approve: async (p) => { tuiPrompts.push(p); return "once"; },
+        approve: async (p) => {
+          tuiPrompts.push(p);
+          return "once";
+        },
         notify: () => {},
       },
     }),
@@ -2380,11 +3723,20 @@ test("cosmos/round2 A-10: workflow perMinuteCreateAgentLimit 0 clears limit acro
 
 test("cosmos/round2 A-11: vendor-confirmed event-source allowlist and create requirements", async () => {
   let approveCount = 0;
-  const { state } = makeRegisterMock(makeFakeTransport({
-    "/cloud-triggers/event-sources/create": () => new Error("must not be called"),
-  }).transport);
+  const { state } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-triggers/event-sources/create": () => new Error("must not be called"),
+    }).transport,
+  );
   const tool = state.tools.get("cosmos_manage_triggers");
-  const ctx = makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } });
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async () => {
+        approveCount += 1;
+        return "once";
+      },
+    },
+  });
   const bad = [
     ["webhook", { webhook_config: { filter_payload: "{}" } }],
     ["scheduled", { scheduled_config: { timezone: "UTC" } }],
@@ -2414,19 +3766,27 @@ test("cosmos/round2 A-13, A-15, A-18, A-19: TUI webhook setup/delete/error text 
   // A-13: TUI createWebhook shows URL, setup card, and service_provided inactive guidance.
   const notifies = [];
   const cardTitles = [];
-  const createDeps = makeFlowDeps(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": {
-      webhook_json: JSON.stringify({ webhook_id: "wh-sp-1", type: "WEBHOOK_TYPE_GITHUB", active: true, url: "https://hooks.example.test/sp", captured_headers: [] }),
-      url: "https://hooks.example.test/sp",
-      secret: "",
-      setup_instructions_json: JSON.stringify({
-        secret_source: 2,
-        webhook_url: "https://hooks.example.test/sp",
-        steps: [{ title: "Step 1", body_markdown: "Paste https://hooks.example.test/sp" }],
-        fields: [{ label: "Header", literal_value: "X-Sig", secret: false }],
-      }),
-    },
-  }).transport).deps;
+  const createDeps = makeFlowDeps(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-sp-1",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+          url: "https://hooks.example.test/sp",
+          captured_headers: [],
+        }),
+        url: "https://hooks.example.test/sp",
+        secret: "",
+        setup_instructions_json: JSON.stringify({
+          secret_source: 2,
+          webhook_url: "https://hooks.example.test/sp",
+          steps: [{ title: "Step 1", body_markdown: "Paste https://hooks.example.test/sp" }],
+          fields: [{ label: "Header", literal_value: "X-Sig", secret: false }],
+        }),
+      },
+    }).transport,
+  ).deps;
   await runCreateWebhookFlow(
     makeTuiCtx({
       ui: {
@@ -2447,29 +3807,40 @@ test("cosmos/round2 A-13, A-15, A-18, A-19: TUI webhook setup/delete/error text 
   );
   const setupCard = cardTitles.find((t) => t.startsWith("Webhook Setup: wh-sp-1"));
   assert.ok(setupCard?.includes("https://hooks.example.test/sp"));
-  assert.equal(notifies.some((m) => m.includes("https://hooks.example.test/sp")), false);
+  assert.equal(
+    notifies.some((m) => m.includes("https://hooks.example.test/sp")),
+    false,
+  );
   assert.ok(notifies.some((m) => /inactive until.*set-secret wh-sp-1/i.test(m)));
 
   // A-15: TUI runDeleteWebhookFlow fetches and displays webhook type, description, and URL.
   let delPrompt;
-  const delDeps = makeFlowDeps(makeFakeTransport({
-    "/cloud-webhooks/webhooks/get": {
-      webhook_json: JSON.stringify({
-        webhook_id: "wh-del-1",
-        type: "WEBHOOK_TYPE_GITHUB",
-        description: "DEL_DESC",
-        url: "https://hooks.example.test/del",
-        active: true,
-        captured_headers: [],
-      }),
-    },
-    "/cloud-webhooks/webhooks/delete": { deleted_webhook_ids: ["wh-del-1"], failed_webhook_ids: [] },
-  }).transport).deps;
+  const delDeps = makeFlowDeps(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/get": {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-del-1",
+          type: "WEBHOOK_TYPE_GITHUB",
+          description: "DEL_DESC",
+          url: "https://hooks.example.test/del",
+          active: true,
+          captured_headers: [],
+        }),
+      },
+      "/cloud-webhooks/webhooks/delete": {
+        deleted_webhook_ids: ["wh-del-1"],
+        failed_webhook_ids: [],
+      },
+    }).transport,
+  ).deps;
   await runDeleteWebhookFlow(
     "wh-del-1",
     makeTuiCtx({
       ui: {
-        approve: async (p) => { delPrompt = p; return "once"; },
+        approve: async (p) => {
+          delPrompt = p;
+          return "once";
+        },
         notify: () => {},
       },
     }),
@@ -2517,20 +3888,24 @@ test("cosmos/round2 A-13, A-15, A-18, A-19: TUI webhook setup/delete/error text 
         },
       },
     }),
-    makeFlowDeps(makeFakeTransport({
-      "/cloud-integrations/list": {
-        integrations: [{
-          id: "custom-int",
-          label: "Custom",
-          description: "",
-          connected: true,
-          status_kind: "connected",
-          status_label: "Connected",
-          details: [],
-          actions: [{ kind: "return", label: "Back", url: "" }],
-        }],
-      },
-    }).transport).deps,
+    makeFlowDeps(
+      makeFakeTransport({
+        "/cloud-integrations/list": {
+          integrations: [
+            {
+              id: "custom-int",
+              label: "Custom",
+              description: "",
+              connected: true,
+              status_kind: "connected",
+              status_label: "Connected",
+              details: [],
+              actions: [{ kind: "return", label: "Back", url: "" }],
+            },
+          ],
+        },
+      }).transport,
+    ).deps,
   );
   assert.ok(intChoices.includes("Back [return]"));
 
@@ -2546,12 +3921,19 @@ test("cosmos/round2 A-13, A-15, A-18, A-19: TUI webhook setup/delete/error text 
         notify: (m) => secNotifies.push(String(m)),
       },
     }),
-    makeFlowDeps(makeFakeTransport({
-      "/cloud-webhooks/webhooks/get": {
-        webhook_json: JSON.stringify({ webhook_id: "wh-s1", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-      },
-      "/cloud-webhooks/webhooks/set-secret": () => new Error(secErrCanary),
-    }).transport).deps,
+    makeFlowDeps(
+      makeFakeTransport({
+        "/cloud-webhooks/webhooks/get": {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-s1",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+        },
+        "/cloud-webhooks/webhooks/set-secret": () => new Error(secErrCanary),
+      }).transport,
+    ).deps,
   );
   assert.ok(secNotifies.some((m) => /not confirmed and may have taken effect/i.test(m)));
   for (const m of secNotifies) {
@@ -2562,23 +3944,51 @@ test("cosmos/round2 A-13, A-15, A-18, A-19: TUI webhook setup/delete/error text 
 
 test("cosmos/round2 A-14: cosmos_manage_skills(propose_version) locks detail.skill.resourceVersion when omitted", async () => {
   let sentArgs;
-  const { state } = makeRegisterMock(makeFakeTransport({
-    "/cloud-agents/skills/get": {
-      skill: { skill_id: "sk-1", slug: "demo", name: "Demo", description: "", scope: "user", space_ids: [], tags: [], resource_version: 42 },
-      versions: [],
-    },
-    "/cloud-agents/skills/propose-version": (body) => {
-      sentArgs = { expectedResourceVersion: body?.expected_resource_version };
-      return { skill: { skill_id: "sk-1", slug: "demo", name: "Demo", description: "", scope: "user", space_ids: [], tags: [], resource_version: 43 } };
-    },
-  }).transport);
-  const res = await state.tools.get("cosmos_manage_skills").execute(
-    "pv-1",
-    { action: "propose_version", skillId: "sk-1", files: [{ path: "SKILL.md", content: "# Hi" }] },
-    undefined,
-    undefined,
-    makeTuiCtx({ ui: { approve: async () => "once" } }),
+  const { state } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-agents/skills/get": {
+        skill: {
+          skill_id: "sk-1",
+          slug: "demo",
+          name: "Demo",
+          description: "",
+          scope: "user",
+          space_ids: [],
+          tags: [],
+          resource_version: 42,
+        },
+        versions: [],
+      },
+      "/cloud-agents/skills/propose-version": (body) => {
+        sentArgs = { expectedResourceVersion: body?.expected_resource_version };
+        return {
+          skill: {
+            skill_id: "sk-1",
+            slug: "demo",
+            name: "Demo",
+            description: "",
+            scope: "user",
+            space_ids: [],
+            tags: [],
+            resource_version: 43,
+          },
+        };
+      },
+    }).transport,
   );
+  const res = await state.tools
+    .get("cosmos_manage_skills")
+    .execute(
+      "pv-1",
+      {
+        action: "propose_version",
+        skillId: "sk-1",
+        files: [{ path: "SKILL.md", content: "# Hi" }],
+      },
+      undefined,
+      undefined,
+      makeTuiCtx({ ui: { approve: async () => "once" } }),
+    );
   assert.equal(Boolean(res.isError), false);
   assert.equal(sentArgs.expectedResourceVersion, 42);
 });
@@ -2587,24 +3997,34 @@ test("cosmos/round2 A-14: cosmos_manage_skills(propose_version) locks detail.ski
 
 test("cosmos/round3 B-1 & B-5: setup-only secrets scrubbed across all create fields, rejected in webhook_id, and scrubbed longest-first", async () => {
   const setupOnlySecret = ["whsec", "setup", "only", "777"].join("_");
-  const { transport } = makeTransportWithFetch(() => makeJsonResponse({
-    webhook_json: JSON.stringify({
-      webhook_id: "wh-b1-ok",
-      type: "WEBHOOK_TYPE_BEARER",
-      active: true,
-      description: `desc ${setupOnlySecret}`,
-      url: `https://hooks.example.test/inner?k=${setupOnlySecret}`,
-      captured_headers: ["X-Sig", setupOnlySecret],
+  const { transport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      webhook_json: JSON.stringify({
+        webhook_id: "wh-b1-ok",
+        type: "WEBHOOK_TYPE_BEARER",
+        active: true,
+        description: `desc ${setupOnlySecret}`,
+        url: `https://hooks.example.test/inner?k=${setupOnlySecret}`,
+        captured_headers: ["X-Sig", setupOnlySecret],
+      }),
+      url: `https://hooks.example.test/top?k=${setupOnlySecret}`,
+      secret: "",
+      setup_instructions_json: JSON.stringify({
+        secret_source: 2,
+        webhook_url: `https://hooks.example.test/setup?k=${setupOnlySecret}`,
+        steps: [{ title: `Title ${setupOnlySecret}`, body_markdown: `Body ${setupOnlySecret}` }],
+        fields: [
+          {
+            label: "Token",
+            value: setupOnlySecret,
+            literal_value: setupOnlySecret,
+            value_kind: 2,
+            secret: true,
+          },
+        ],
+      }),
     }),
-    url: `https://hooks.example.test/top?k=${setupOnlySecret}`,
-    secret: "",
-    setup_instructions_json: JSON.stringify({
-      secret_source: 2,
-      webhook_url: `https://hooks.example.test/setup?k=${setupOnlySecret}`,
-      steps: [{ title: `Title ${setupOnlySecret}`, body_markdown: `Body ${setupOnlySecret}` }],
-      fields: [{ label: "Token", value: setupOnlySecret, literal_value: setupOnlySecret, value_kind: 2, secret: true }],
-    }),
-  }));
+  );
   const res = await createWebhook(transport, { type: "bearer", capturedHeaders: ["X-Sig"] });
   assert.equal(res.url.includes(setupOnlySecret), false);
   assert.equal(res.webhook?.description?.includes(setupOnlySecret), false);
@@ -2616,34 +4036,43 @@ test("cosmos/round3 B-1 & B-5: setup-only secrets scrubbed across all create fie
   assert.equal(res.setupInstructions?.fields[0].value, REDACTED_VALUE);
 
   // Same setup-only secret in webhook_id throws 502 without echoing it.
-  const { transport: badIdTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    webhook_json: JSON.stringify({ webhook_id: setupOnlySecret, type: "WEBHOOK_TYPE_GITHUB", active: true }),
-    url: "https://hooks.example.test/ok",
-    secret: "",
-    setup_instructions_json: JSON.stringify({
-      secret_source: 2,
-      fields: [{ label: "Token", value: setupOnlySecret, value_kind: 2, secret: true }],
+  const { transport: badIdTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      webhook_json: JSON.stringify({
+        webhook_id: setupOnlySecret,
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+      }),
+      url: "https://hooks.example.test/ok",
+      secret: "",
+      setup_instructions_json: JSON.stringify({
+        secret_source: 2,
+        fields: [{ label: "Token", value: setupOnlySecret, value_kind: 2, secret: true }],
+      }),
     }),
-  }));
+  );
   await assert.rejects(
     () => createWebhook(badIdTransport, { type: "github" }),
-    (err) => err instanceof CosmosApiError && err.status === 502 && !err.message.includes(setupOnlySecret),
+    (err) =>
+      err instanceof CosmosApiError && err.status === 502 && !err.message.includes(setupOnlySecret),
   );
 
   // B-5: overlapping setup secret "acct" listed before "acct-Hunter2Tail" leaves no tail remainder.
   const shortSec = "acct";
   const longSec = ["acct", "Hunter2Tail"].join("-");
-  const { transport: overlapTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    setup_instructions_json: JSON.stringify({
-      secret_source: 2,
-      webhook_url: `https://hooks.example.test/s?k=${longSec}`,
-      steps: [{ title: `Use ${longSec}`, body_markdown: `paste ${longSec}` }],
-      fields: [
-        { label: "Short", value: shortSec, value_kind: 2, secret: true },
-        { label: "Long", value: longSec, value_kind: 2, secret: true },
-      ],
+  const { transport: overlapTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      setup_instructions_json: JSON.stringify({
+        secret_source: 2,
+        webhook_url: `https://hooks.example.test/s?k=${longSec}`,
+        steps: [{ title: `Use ${longSec}`, body_markdown: `paste ${longSec}` }],
+        fields: [
+          { label: "Short", value: shortSec, value_kind: 2, secret: true },
+          { label: "Long", value: longSec, value_kind: 2, secret: true },
+        ],
+      }),
     }),
-  }));
+  );
   const overlapSetup = await getWebhookSetupInstructions(overlapTransport, { webhookId: "wh-b5" });
   for (const field of [
     overlapSetup.webhookUrl,
@@ -2661,28 +4090,47 @@ test("cosmos/round3 B-2: zero-width and ANSI-split secrets scrubbed in client an
     `https://hooks.example.test/${"SYNCANARY\u200b123"}`,
     `https://hooks.example.test/${"SYNCANARY\x1b[31m123"}`,
   ];
-  const expectedKeys = ["secretReturned", "secretSource", "untrusted", "untrustedContentLabel", "webhookId", "webhookUrl"];
+  const expectedKeys = [
+    "secretReturned",
+    "secretSource",
+    "untrusted",
+    "untrustedContentLabel",
+    "webhookId",
+    "webhookUrl",
+  ];
 
   for (const dirtyUrl of dirtyUrls) {
-    const { transport } = makeTransportWithFetch(() => makeJsonResponse({
-      webhook_json: JSON.stringify({ webhook_id: "wh-b2-1", type: "WEBHOOK_TYPE_GITHUB", active: true }),
-      url: dirtyUrl,
-      secret,
-    }));
+    const { transport } = makeTransportWithFetch(() =>
+      makeJsonResponse({
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-b2-1",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
+        url: dirtyUrl,
+        secret,
+      }),
+    );
     const direct = await createWebhook(transport, { type: "github" });
-    assert.equal(direct.url.includes(secret), false, `client URL leaked secret for ${JSON.stringify(dirtyUrl)}`);
+    assert.equal(
+      direct.url.includes(secret),
+      false,
+      `client URL leaked secret for ${JSON.stringify(dirtyUrl)}`,
+    );
     assert.equal(direct.url.includes("\u200b"), false);
     assert.equal(direct.url.includes("\x1b"), false);
 
     // Also run real client through cosmos_manage_webhook 6-key LLM result.
     const { state } = makeRegisterMock(transport);
-    const llmRes = await state.tools.get("cosmos_manage_webhook").execute(
-      "wh-b2-llm",
-      { action: "create", type: "github" },
-      undefined,
-      undefined,
-      makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } }),
-    );
+    const llmRes = await state.tools
+      .get("cosmos_manage_webhook")
+      .execute(
+        "wh-b2-llm",
+        { action: "create", type: "github" },
+        undefined,
+        undefined,
+        makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } }),
+      );
     assert.equal(Boolean(llmRes.isError), false);
     const parsed = JSON.parse(llmRes.content[0].text);
     assert.deepEqual(Object.keys(parsed).sort(), expectedKeys);
@@ -2691,20 +4139,29 @@ test("cosmos/round3 B-2: zero-width and ANSI-split secrets scrubbed in client an
     assert.equal(parsed.webhookUrl.includes("\x1b"), false);
 
     // And verify LLM boundary directly when a mock client hands back the un-scrubbed dirty URL.
-    const { state: rawState } = makeRegisterMock(makeFakeTransport({
-      "/cloud-webhooks/webhooks/create": {
-        webhook_json: JSON.stringify({ webhook_id: "wh-b2-raw", type: "WEBHOOK_TYPE_GITHUB", active: true, captured_headers: [] }),
-        url: dirtyUrl,
-        secret,
-      },
-    }).transport);
-    const rawLlmRes = await rawState.tools.get("cosmos_manage_webhook").execute(
-      "wh-b2-raw",
-      { action: "create", type: "github" },
-      undefined,
-      undefined,
-      makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } }),
+    const { state: rawState } = makeRegisterMock(
+      makeFakeTransport({
+        "/cloud-webhooks/webhooks/create": {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-b2-raw",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+            captured_headers: [],
+          }),
+          url: dirtyUrl,
+          secret,
+        },
+      }).transport,
     );
+    const rawLlmRes = await rawState.tools
+      .get("cosmos_manage_webhook")
+      .execute(
+        "wh-b2-raw",
+        { action: "create", type: "github" },
+        undefined,
+        undefined,
+        makeTuiCtx({ ui: { approve: async () => "once", custom: makeCustomCapture([]) } }),
+      );
     const rawParsed = JSON.parse(rawLlmRes.content[0].text);
     assert.deepEqual(Object.keys(rawParsed).sort(), expectedKeys);
     assert.equal(rawParsed.webhookUrl.includes(secret), false);
@@ -2715,27 +4172,43 @@ test("cosmos/round3 B-2: zero-width and ANSI-split secrets scrubbed in client an
   // Double-space ID collapsing via cleanOneLine into the secret is rejected.
   const spacedSecret = ["tok", "sep"].join(" ");
   const doubleSpacedId = ["tok", "sep"].join("  ");
-  const { transport: spacedTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    webhook_json: JSON.stringify({ webhook_id: doubleSpacedId, type: "WEBHOOK_TYPE_GITHUB", active: true }),
-    url: "https://hooks.example.test/ok",
-    secret: spacedSecret,
-  }));
+  const { transport: spacedTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      webhook_json: JSON.stringify({
+        webhook_id: doubleSpacedId,
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+      }),
+      url: "https://hooks.example.test/ok",
+      secret: spacedSecret,
+    }),
+  );
   const spacedRes = await createWebhook(spacedTransport, { type: "github" });
   assert.equal(spacedRes.secret, spacedSecret);
   assert.equal(spacedRes.webhook, undefined);
 
-  const { transport: spacedSetupTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    webhook_json: JSON.stringify({ webhook_id: doubleSpacedId, type: "WEBHOOK_TYPE_GITHUB", active: true }),
-    url: "https://hooks.example.test/ok",
-    secret: "",
-    setup_instructions_json: JSON.stringify({
-      secret_source: 2,
-      fields: [{ label: "Token", value: spacedSecret, value_kind: 2, secret: true }],
+  const { transport: spacedSetupTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      webhook_json: JSON.stringify({
+        webhook_id: doubleSpacedId,
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+      }),
+      url: "https://hooks.example.test/ok",
+      secret: "",
+      setup_instructions_json: JSON.stringify({
+        secret_source: 2,
+        fields: [{ label: "Token", value: spacedSecret, value_kind: 2, secret: true }],
+      }),
     }),
-  }));
+  );
   await assert.rejects(
     () => createWebhook(spacedSetupTransport, { type: "github" }),
-    (err) => err instanceof CosmosApiError && err.status === 502 && !err.message.includes(spacedSecret) && !err.message.includes(doubleSpacedId),
+    (err) =>
+      err instanceof CosmosApiError &&
+      err.status === 502 &&
+      !err.message.includes(spacedSecret) &&
+      !err.message.includes(doubleSpacedId),
   );
 });
 
@@ -2752,7 +4225,11 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
     const { transport } = makeTransportWithFetch((call) => {
       if (call.pathname === "/cloud-webhooks/webhooks/create") {
         return makeJsonResponse({
-          webhook_json: JSON.stringify({ webhook_id: "wh-b3-1", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-b3-1",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+          }),
           url: creationUrl,
           secret: b3Secret,
           ...setupField,
@@ -2765,7 +4242,15 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
             secret_source: 1,
             webhook_url: "",
             steps: [{ title: "Step 1", body_markdown: `POST {{webhook_url}} using ${b3Secret}` }],
-            fields: [{ label: "Header", value: "X-Demo", literal_value: "X-Demo", value_kind: 3, secret: false }],
+            fields: [
+              {
+                label: "Header",
+                value: "X-Demo",
+                literal_value: "X-Demo",
+                value_kind: 3,
+                secret: false,
+              },
+            ],
           }),
         });
       }
@@ -2788,10 +4273,22 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
       }),
       makeFlowDeps(transport).deps,
     );
-    assert.deepEqual(setupCalls, [{ webhook_id: "wh-b3-1" }], `${label}: request body must contain only webhook_id`);
+    assert.deepEqual(
+      setupCalls,
+      [{ webhook_id: "wh-b3-1" }],
+      `${label}: request body must contain only webhook_id`,
+    );
     assert.ok(cardTitle.includes(creationUrl), `${label}: detail card must render creation URL`);
-    assert.equal(cardTitle.includes("{{webhook_url}}"), false, `${label}: placeholder must be expanded`);
-    assert.equal(cardTitle.includes(b3Secret), false, `${label}: detail card must not contain issued secret`);
+    assert.equal(
+      cardTitle.includes("{{webhook_url}}"),
+      false,
+      `${label}: placeholder must be expanded`,
+    );
+    assert.equal(
+      cardTitle.includes(b3Secret),
+      false,
+      `${label}: detail card must not contain issued secret`,
+    );
   }
 
   // B-10: TUI display lost AFTER approval -> 0 creates.
@@ -2802,7 +4299,10 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
     ui: {
       select: async () => "github",
       input: async () => "",
-      approve: async () => { customPresent = false; return "once"; },
+      approve: async () => {
+        customPresent = false;
+        return "once";
+      },
       notify: (m) => lostNotifies.push(String(m)),
     },
   });
@@ -2812,9 +4312,14 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
   });
   const lostRes = await runCreateWebhookFlow(
     lostCtx,
-    makeFlowDeps(makeFakeTransport({
-      "/cloud-webhooks/webhooks/create": () => { createCalls += 1; return { url: "", secret: "" }; },
-    }).transport).deps,
+    makeFlowDeps(
+      makeFakeTransport({
+        "/cloud-webhooks/webhooks/create": () => {
+          createCalls += 1;
+          return { url: "", secret: "" };
+        },
+      }).transport,
+    ).deps,
   );
   assert.equal(lostRes, undefined);
   assert.equal(createCalls, 0);
@@ -2838,18 +4343,23 @@ test("cosmos/round3 B-3 & B-10: TUI create webhook fallback fetch omits creation
         notify: (m) => idlessNotifies.push(String(m)),
       },
     }),
-    makeFlowDeps(makeFakeTransport({
-      "/cloud-webhooks/webhooks/create": {
-        url: "https://hooks.example.test/idless",
-        secret: SECRET_CANARY,
-      },
-    }).transport).deps,
+    makeFlowDeps(
+      makeFakeTransport({
+        "/cloud-webhooks/webhooks/create": {
+          url: "https://hooks.example.test/idless",
+          secret: SECRET_CANARY,
+        },
+      }).transport,
+    ).deps,
   );
   assert.equal(idlessRes, undefined);
   assert.equal(idlessDisplays, 1);
   assert.ok(idlessRows.join("\n").includes(SECRET_CANARY));
   assert.ok(idlessNotifies.some((m) => /no usable webhook ID/i.test(m)));
-  assert.equal(idlessNotifies.some((m) => /could not be displayed/i.test(m)), false);
+  assert.equal(
+    idlessNotifies.some((m) => /could not be displayed/i.test(m)),
+    false,
+  );
   for (const m of idlessNotifies) {
     assert.equal(m.includes(SECRET_CANARY), false);
   }
@@ -2883,14 +4393,18 @@ test("cosmos/round3 B-6: event_source delete returns labelled, neutralized, boun
     return makeJsonResponse({}, 404);
   });
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
-  const { state: failState } = makeRegisterMock(failTransport, { settingsOverrides: { enableDestructiveAdminTools: true } });
-  const failRes = await failState.tools.get("cosmos_delete_resource").execute(
-    "es-b6-fail",
-    { resourceType: "event_source", id: injectedId },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const { state: failState } = makeRegisterMock(failTransport, {
+    settingsOverrides: { enableDestructiveAdminTools: true },
+  });
+  const failRes = await failState.tools
+    .get("cosmos_delete_resource")
+    .execute(
+      "es-b6-fail",
+      { resourceType: "event_source", id: injectedId },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(failRes.isError, true);
   const rawFail = failRes.content[0].text;
   assert.ok(rawFail.length <= MAX_TRANSCRIPT_TOTAL_CHARS);
@@ -2904,7 +4418,10 @@ test("cosmos/round3 B-6: event_source delete returns labelled, neutralized, boun
   assert.equal(failPayload.failedIds[0], neutralizedId);
   assert.equal(failPayload.failedIds[0].includes(UNTRUSTED_TRIGGER_HEADER), false);
   assert.ok(failPayload.failedIdsOmittedCount > 0);
-  assert.equal(failPayload.failedIds.length + failPayload.failedIdsOmittedCount, 1 + hugeIds.length);
+  assert.equal(
+    failPayload.failedIds.length + failPayload.failedIdsOmittedCount,
+    1 + hugeIds.length,
+  );
 
   // Unconfirmed in cosmos_delete_resource.
   const { transport: unconfTransport } = makeTransportWithFetch((call) => {
@@ -2919,16 +4436,24 @@ test("cosmos/round3 B-6: event_source delete returns labelled, neutralized, boun
         }),
       });
     }
-    return makeJsonResponse({ success: true, deleted_event_source_ids: [], failed_event_source_ids: [] });
+    return makeJsonResponse({
+      success: true,
+      deleted_event_source_ids: [],
+      failed_event_source_ids: [],
+    });
   });
-  const { state: unconfState } = makeRegisterMock(unconfTransport, { settingsOverrides: { enableDestructiveAdminTools: true } });
-  const unconfRes = await unconfState.tools.get("cosmos_delete_resource").execute(
-    "es-b6-unconf",
-    { resourceType: "event_source", id: "es-unconf" },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const { state: unconfState } = makeRegisterMock(unconfTransport, {
+    settingsOverrides: { enableDestructiveAdminTools: true },
+  });
+  const unconfRes = await unconfState.tools
+    .get("cosmos_delete_resource")
+    .execute(
+      "es-b6-unconf",
+      { resourceType: "event_source", id: "es-unconf" },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(unconfRes.isError, true);
   const rawUnconf = unconfRes.content[0].text;
   const unconfPayload = JSON.parse(rawUnconf.slice(rawUnconf.indexOf("Details: ") + 9));
@@ -2950,60 +4475,92 @@ test("cosmos/round3 B-6: event_source delete returns labelled, neutralized, boun
         ui: {
           select: async (_t, opts) => {
             step += 1;
-            if (step === 1) return opts.find((o) => (typeof o === "string" ? o : o.label).startsWith("Src"))?.label;
+            if (step === 1)
+              return opts.find((o) => (typeof o === "string" ? o : o.label).startsWith("Src"))
+                ?.label;
             return "Delete event source";
           },
           approve: async () => "once",
           notify: (m) => notifies.push(String(m)),
         },
       }),
-      makeFlowDeps(makeFakeTransport({
-        "/cloud-triggers/event-sources/list": {
-          event_sources_json: JSON.stringify([{ event_source_id: "es-1", name: "Src", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true, resource_version: 1 }]),
-        },
-        "/cloud-triggers/event-sources/get": {
-          event_source_json: JSON.stringify({ event_source_id: "es-1", name: "Src", event_source_type: "EVENT_SOURCE_TYPE_GITHUB", active: true, resource_version: 1 }),
-        },
-        "/cloud-triggers/event-sources/delete": () => ({
-          success: delRes.success,
-          deleted_event_source_ids: delRes.deletedIds,
-          failed_event_source_ids: delRes.failedIds,
-        }),
-      }).transport).deps,
+      makeFlowDeps(
+        makeFakeTransport({
+          "/cloud-triggers/event-sources/list": {
+            event_sources_json: JSON.stringify([
+              {
+                event_source_id: "es-1",
+                name: "Src",
+                event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+                active: true,
+                resource_version: 1,
+              },
+            ]),
+          },
+          "/cloud-triggers/event-sources/get": {
+            event_source_json: JSON.stringify({
+              event_source_id: "es-1",
+              name: "Src",
+              event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+              active: true,
+              resource_version: 1,
+            }),
+          },
+          "/cloud-triggers/event-sources/delete": () => ({
+            success: delRes.success,
+            deleted_event_source_ids: delRes.deletedIds,
+            failed_event_source_ids: delRes.failedIds,
+          }),
+        }).transport,
+      ).deps,
     );
-    assert.ok(notifies.some((m) => expectedRe.test(m)), `expected ${expectedRe} in ${JSON.stringify(notifies)}`);
-    assert.equal(notifies.some((m) => /^Deleted event source/i.test(m)), false);
+    assert.ok(
+      notifies.some((m) => expectedRe.test(m)),
+      `expected ${expectedRe} in ${JSON.stringify(notifies)}`,
+    );
+    assert.equal(
+      notifies.some((m) => /^Deleted event source/i.test(m)),
+      false,
+    );
   }
 });
 
 test("cosmos/round3 B-7: webhook_url replacement keeps $&, $`, $' literal and bounds repeated expansion", async () => {
   const trickyUrl = "https://hooks.example.test/cb?a=$&b=$`c=$'d";
-  const { transport } = makeTransportWithFetch(() => makeJsonResponse({
-    setup_instructions_json: JSON.stringify({
-      secret_source: 1,
-      webhook_url: trickyUrl,
-      steps: [{ title: "Hook", body_markdown: "POST {{webhook_url}} then {{webhook_url}}" }],
-      fields: [],
+  const { transport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      setup_instructions_json: JSON.stringify({
+        secret_source: 1,
+        webhook_url: trickyUrl,
+        steps: [{ title: "Hook", body_markdown: "POST {{webhook_url}} then {{webhook_url}}" }],
+        fields: [],
+      }),
     }),
-  }));
+  );
   const trickySetup = await getWebhookSetupInstructions(transport, { webhookId: "wh-b7-1" });
   assert.equal(trickySetup.steps[0].bodyMarkdown, `POST ${trickyUrl} then ${trickyUrl}`);
 
   const longUrl = `https://hooks.example.test/${"u".repeat(3_000)}`;
-  const { transport: longTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    setup_instructions_json: JSON.stringify({
-      secret_source: 1,
-      webhook_url: longUrl,
-      steps: [
-        { title: "S1", body_markdown: "{{webhook_url}}".repeat(8) },
-        { title: "S2", body_markdown: "{{webhook_url}}".repeat(8) },
-      ],
-      fields: [],
+  const { transport: longTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      setup_instructions_json: JSON.stringify({
+        secret_source: 1,
+        webhook_url: longUrl,
+        steps: [
+          { title: "S1", body_markdown: "{{webhook_url}}".repeat(8) },
+          { title: "S2", body_markdown: "{{webhook_url}}".repeat(8) },
+        ],
+        fields: [],
+      }),
     }),
-  }));
+  );
   const longSetup = await getWebhookSetupInstructions(longTransport, { webhookId: "wh-b7-2" });
-  const totalStepLen = longSetup.steps[0].bodyMarkdown.length + longSetup.steps[1].bodyMarkdown.length;
-  assert.ok(totalStepLen <= MAX_TRANSCRIPT_TOTAL_CHARS, `expanded steps exceeded budget: ${totalStepLen}`);
+  const totalStepLen =
+    longSetup.steps[0].bodyMarkdown.length + longSetup.steps[1].bodyMarkdown.length;
+  assert.ok(
+    totalStepLen <= MAX_TRANSCRIPT_TOTAL_CHARS,
+    `expanded steps exceeded budget: ${totalStepLen}`,
+  );
   assert.equal(longSetup.steps[1].bodyMarkdown.includes("<your webhook URL>"), true);
 });
 
@@ -3011,27 +4568,64 @@ test("cosmos/round3 B-8: 40,000-char ID rejected before GET, approval, or mutati
   const hugeId = "x".repeat(40_000);
   let httpCount = 0;
   let approveCount = 0;
-  const failUnexpected = () => { httpCount += 1; return new Error("unexpected"); };
-  const { state } = makeRegisterMock(makeFakeTransport({
-    "/cloud-triggers/event-sources/get": failUnexpected,
-    "/cloud-triggers/workflows/get": failUnexpected,
-    "/cloud-webhooks/webhooks/get": failUnexpected,
-    "/cloud-integrations/list": failUnexpected,
-    "/cloud-integrations/invoke-action": failUnexpected,
-    "/cloud-triggers/event-sources/delete": failUnexpected,
-    "/cloud-triggers/workflows/delete": failUnexpected,
-    "/cloud-webhooks/webhooks/delete": failUnexpected,
-  }).transport, { settingsOverrides: { enableDestructiveAdminTools: true } });
-  const ctx = makeTuiCtx({ ui: { approve: async () => { approveCount += 1; return "once"; } } });
+  const failUnexpected = () => {
+    httpCount += 1;
+    return new Error("unexpected");
+  };
+  const { state } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-triggers/event-sources/get": failUnexpected,
+      "/cloud-triggers/workflows/get": failUnexpected,
+      "/cloud-webhooks/webhooks/get": failUnexpected,
+      "/cloud-integrations/list": failUnexpected,
+      "/cloud-integrations/invoke-action": failUnexpected,
+      "/cloud-triggers/event-sources/delete": failUnexpected,
+      "/cloud-triggers/workflows/delete": failUnexpected,
+      "/cloud-webhooks/webhooks/delete": failUnexpected,
+    }).transport,
+    { settingsOverrides: { enableDestructiveAdminTools: true } },
+  );
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async () => {
+        approveCount += 1;
+        return "once";
+      },
+    },
+  });
   const lenErrRe = new RegExp(`exceeds maximum length of ${MAX_RESOURCE_ID_CHARS}`);
 
   const cases = [
-    state.tools.get("cosmos_delete_resource").execute("b8-es", { resourceType: "event_source", id: hugeId }, undefined, undefined, ctx),
-    state.tools.get("cosmos_delete_resource").execute("b8-wf", { resourceType: "workflow", id: hugeId }, undefined, undefined, ctx),
-    state.tools.get("cosmos_delete_resource").execute("b8-wh", { resourceType: "webhook", id: hugeId }, undefined, undefined, ctx),
-    state.tools.get("cosmos_delete_resource").execute("b8-int", { resourceType: "integration_disconnect", id: hugeId }, undefined, undefined, ctx),
-    state.tools.get("cosmos_invoke_integration").execute("b8-inv-id", { integrationId: hugeId, kind: "configure" }, undefined, undefined, ctx),
-    state.tools.get("cosmos_invoke_integration").execute("b8-inv-kind", { integrationId: "slack", kind: hugeId }, undefined, undefined, ctx),
+    state.tools
+      .get("cosmos_delete_resource")
+      .execute("b8-es", { resourceType: "event_source", id: hugeId }, undefined, undefined, ctx),
+    state.tools
+      .get("cosmos_delete_resource")
+      .execute("b8-wf", { resourceType: "workflow", id: hugeId }, undefined, undefined, ctx),
+    state.tools
+      .get("cosmos_delete_resource")
+      .execute("b8-wh", { resourceType: "webhook", id: hugeId }, undefined, undefined, ctx),
+    state.tools
+      .get("cosmos_delete_resource")
+      .execute(
+        "b8-int",
+        { resourceType: "integration_disconnect", id: hugeId },
+        undefined,
+        undefined,
+        ctx,
+      ),
+    state.tools
+      .get("cosmos_invoke_integration")
+      .execute(
+        "b8-inv-id",
+        { integrationId: hugeId, kind: "configure" },
+        undefined,
+        undefined,
+        ctx,
+      ),
+    state.tools
+      .get("cosmos_invoke_integration")
+      .execute("b8-inv-kind", { integrationId: "slack", kind: hugeId }, undefined, undefined, ctx),
   ];
   for (const res of await Promise.all(cases)) {
     assert.equal(res.isError, true);
@@ -3043,69 +4637,96 @@ test("cosmos/round3 B-8: 40,000-char ID rejected before GET, approval, or mutati
 
 test("cosmos/round3 B-12: patch_event_source approval shows Current Config JSON and update_workflow shows (none) for unset fields", async () => {
   const prompts = [];
-  const { state } = makeRegisterMock(makeFakeTransport({
-    "/cloud-triggers/event-sources/get": (body) => ({
-      event_source_json: JSON.stringify({
-        event_source_id: body?.event_source_id,
-        name: "Src",
-        event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
-        active: true,
-        resource_version: 3,
-        github_config: { event_type: "push", filter_payload: "{\"ref\":\"old\"}" },
+  const { state } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-triggers/event-sources/get": (body) => ({
+        event_source_json: JSON.stringify({
+          event_source_id: body?.event_source_id,
+          name: "Src",
+          event_source_type: "EVENT_SOURCE_TYPE_GITHUB",
+          active: true,
+          resource_version: 3,
+          github_config: { event_type: "push", filter_payload: '{"ref":"old"}' },
+        }),
       }),
-    }),
-    "/cloud-triggers/event-sources/update": (body) => {
-      const parsed = JSON.parse(body?.event_source_json ?? "{}");
-      return { event_source_json: JSON.stringify({ ...parsed, resource_version: 4 }) };
-    },
-    "/cloud-triggers/workflows/get": (body) => ({
-      workflow_json: JSON.stringify({
-        workflow_id: body?.workflow_id,
-        event_source_id: "es-1",
-        expert_id: SYNTHETIC_IDS.expert,
-        name: "Old WF",
-        enabled: true,
-        resource_version: 2,
-      }),
-    }),
-    "/cloud-triggers/workflows/update": (body) => {
-      const parsed = JSON.parse(body?.workflow_json ?? "{}");
-      return {
+      "/cloud-triggers/event-sources/update": (body) => {
+        const parsed = JSON.parse(body?.event_source_json ?? "{}");
+        return { event_source_json: JSON.stringify({ ...parsed, resource_version: 4 }) };
+      },
+      "/cloud-triggers/workflows/get": (body) => ({
         workflow_json: JSON.stringify({
           workflow_id: body?.workflow_id,
           event_source_id: "es-1",
           expert_id: SYNTHETIC_IDS.expert,
-          name: body?.name ?? "Old WF",
+          name: "Old WF",
           enabled: true,
-          ...parsed,
-          resource_version: 3,
+          resource_version: 2,
         }),
-      };
-    },
-  }).transport);
-  const ctx = makeTuiCtx({ ui: { approve: async (p) => { prompts.push(p); return "once"; } } });
-
-  const patchRes = await state.tools.get("cosmos_manage_triggers").execute(
-    "b12-patch",
-    { action: "patch_event_source", eventSourceId: "es-1", expectedResourceVersion: 3, configPatch: { github_config: { filter_payload: "{\"ref\":\"main\"}" } } },
-    undefined,
-    undefined,
-    ctx,
+      }),
+      "/cloud-triggers/workflows/update": (body) => {
+        const parsed = JSON.parse(body?.workflow_json ?? "{}");
+        return {
+          workflow_json: JSON.stringify({
+            workflow_id: body?.workflow_id,
+            event_source_id: "es-1",
+            expert_id: SYNTHETIC_IDS.expert,
+            name: body?.name ?? "Old WF",
+            enabled: true,
+            ...parsed,
+            resource_version: 3,
+          }),
+        };
+      },
+    }).transport,
   );
+  const ctx = makeTuiCtx({
+    ui: {
+      approve: async (p) => {
+        prompts.push(p);
+        return "once";
+      },
+    },
+  });
+
+  const patchRes = await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "b12-patch",
+      {
+        action: "patch_event_source",
+        eventSourceId: "es-1",
+        expectedResourceVersion: 3,
+        configPatch: { github_config: { filter_payload: '{"ref":"main"}' } },
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(Boolean(patchRes.isError), false);
   assert.match(prompts.at(-1).full, /Current Config:/);
   assert.match(prompts.at(-1).full, /\\"ref\\":\\"old\\"|ref.*old/);
 
-  const wfRes = await state.tools.get("cosmos_manage_triggers").execute(
-    "b12-wf",
-    { action: "update_workflow", workflowId: "wf-1", expectedResourceVersion: 2, actorUserId: "user-new", initialInstructions: "NEW_INST" },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const wfRes = await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "b12-wf",
+      {
+        action: "update_workflow",
+        workflowId: "wf-1",
+        expectedResourceVersion: 2,
+        actorUserId: "user-new",
+        initialInstructions: "NEW_INST",
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(Boolean(wfRes.isError), false);
   assert.match(prompts.at(-1).full, /Current Actor User ID:\s*"?\(none\)"?/);
-  assert.match(prompts.at(-1).full, /Current Initial Instructions(?:\s*\([^)]*\):|:)[\s\S]*?\(none\)/);
+  assert.match(
+    prompts.at(-1).full,
+    /Current Initial Instructions(?:\s*\([^)]*\):|:)[\s\S]*?\(none\)/,
+  );
 });
 
 // --- Round 4 Regression Tests (C-1..C-4) ---
@@ -3131,20 +4752,30 @@ test("cosmos/round4 C-1: setup-only secrets scrubbed across separate webhook+set
           secret_source: 2,
           webhook_url: `https://hooks.example.test/c1-setup?k=${setupOnlySecret}`,
           steps: [{ title: "Step", body_markdown: `Use ${setupOnlySecret}` }],
-          fields: [{ label: "Token", value: setupOnlySecret, literal_value: setupOnlySecret, value_kind: 2, secret: true }],
+          fields: [
+            {
+              label: "Token",
+              value: setupOnlySecret,
+              literal_value: setupOnlySecret,
+              value_kind: 2,
+              secret: true,
+            },
+          ],
         }),
       });
     }
     return makeJsonResponse({}, 404);
   });
   const { state: toolState } = makeRegisterMock(toolTransport);
-  const toolRes = await toolState.tools.get("cosmos_list_webhooks").execute(
-    "c1-tool",
-    { webhookId: "wh-c1-tool", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const toolRes = await toolState.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "c1-tool",
+      { webhookId: "wh-c1-tool", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(toolRes.isError), false);
   assert.equal(toolRes.content[0].text.includes(setupOnlySecret), false);
   assert.equal(JSON.stringify(toolRes.details ?? null).includes(setupOnlySecret), false);
@@ -3157,7 +4788,11 @@ test("cosmos/round4 C-1: setup-only secrets scrubbed across separate webhook+set
   const { transport: tuiTransport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/create") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-c1-tui", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-c1-tui",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
         url: leakyCreateUrl,
         secret: "",
       });
@@ -3168,7 +4803,15 @@ test("cosmos/round4 C-1: setup-only secrets scrubbed across separate webhook+set
           secret_source: 2,
           webhook_url: "",
           steps: [{ title: "Step 1", body_markdown: "Paste {{webhook_url}}" }],
-          fields: [{ label: "Token", value: tuiSecret, literal_value: tuiSecret, value_kind: 2, secret: true }],
+          fields: [
+            {
+              label: "Token",
+              value: tuiSecret,
+              literal_value: tuiSecret,
+              value_kind: 2,
+              secret: true,
+            },
+          ],
         }),
       });
     }
@@ -3204,7 +4847,11 @@ test("cosmos/round4 C-1: setup-only secrets scrubbed across separate webhook+set
   const { transport: failTransport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/create") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-c1-fail", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-c1-fail",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
         url: failCreateUrl,
         secret: "",
       });
@@ -3227,7 +4874,11 @@ test("cosmos/round4 C-1: setup-only secrets scrubbed across separate webhook+set
     makeFlowDeps(failTransport).deps,
   );
   assert.ok(failNotifies.some((m) => m === "Created webhook wh-c1-fail [github]."));
-  assert.ok(failNotifies.some((m) => m === "Setup instructions are unavailable. View the webhook via /cosmos webhooks."));
+  assert.ok(
+    failNotifies.some(
+      (m) => m === "Setup instructions are unavailable. View the webhook via /cosmos webhooks.",
+    ),
+  );
   for (const m of failNotifies) {
     assert.equal(m.includes(failCreateUrl), false);
   }
@@ -3243,8 +4894,20 @@ test("cosmos/round4 C-2: secrets split by U+2028/U+2029 in step bodies and non-s
     steps: [{ title: "Step", body_markdown: `A ${split2028} B ${split2029}` }],
     fields: [
       { label: "Token", value: secret, literal_value: secret, value_kind: 2, secret: true },
-      { label: "Note2028", value: split2028, literal_value: split2028, value_kind: 3, secret: false },
-      { label: "Note2029", value: split2029, literal_value: split2029, value_kind: 3, secret: false },
+      {
+        label: "Note2028",
+        value: split2028,
+        literal_value: split2028,
+        value_kind: 3,
+        secret: false,
+      },
+      {
+        label: "Note2029",
+        value: split2029,
+        literal_value: split2029,
+        value_kind: 3,
+        secret: false,
+      },
     ],
   };
 
@@ -3252,7 +4915,11 @@ test("cosmos/round4 C-2: secrets split by U+2028/U+2029 in step bodies and non-s
   const { transport: createTransport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/create") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-c2-create", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-c2-create",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
         url: "https://hooks.example.test/c2",
         secret,
         setup_instructions_json: JSON.stringify(setupPayload),
@@ -3333,7 +5000,10 @@ test("cosmos/round4 C-3: shared URL expansion budget bounds webhook_url fields, 
   const expandedText =
     setup.fields.map((f) => f.value).join("") +
     setup.steps.map((s) => `${s.title}${s.bodyMarkdown}`).join("");
-  assert.ok(expandedText.length <= MAX_TRANSCRIPT_TOTAL_CHARS, `expanded text exceeded budget: ${expandedText.length}`);
+  assert.ok(
+    expandedText.length <= MAX_TRANSCRIPT_TOTAL_CHARS,
+    `expanded text exceeded budget: ${expandedText.length}`,
+  );
   assert.equal(expandedText.includes("<your webhook URL>"), true);
 
   let cardText = "";
@@ -3351,19 +5021,23 @@ test("cosmos/round4 C-3: shared URL expansion budget bounds webhook_url fields, 
     makeFlowDeps(transport).deps,
   );
   const cardBody = cardText.slice(cardText.indexOf("\n\n") + 2);
-  assert.ok(cardBody.length <= MAX_TRANSCRIPT_TOTAL_CHARS, `card body exceeded budget: ${cardBody.length}`);
+  assert.ok(
+    cardBody.length <= MAX_TRANSCRIPT_TOTAL_CHARS,
+    `card body exceeded budget: ${cardBody.length}`,
+  );
   assert.equal(cardBody.includes("<your webhook URL>"), true);
 });
 
 test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, return {url:'',secret} on create, and allow 32 secrets", async () => {
   const mkSecret = (i) => ["r4", "sec", String(i).padStart(2, "0")].join("_");
   const issuedSecret = mkSecret(0);
-  const makeFields = (count) => Array.from({ length: count }, (_, i) => ({
-    label: `S${i}`,
-    value: mkSecret(i),
-    value_kind: 2,
-    secret: true,
-  }));
+  const makeFields = (count) =>
+    Array.from({ length: count }, (_, i) => ({
+      label: `S${i}`,
+      value: mkSecret(i),
+      value_kind: 2,
+      secret: true,
+    }));
 
   const limitCases = [
     [
@@ -3378,7 +5052,12 @@ test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, re
         steps: Array.from({ length: 65 }, (_, i) => ({ title: `T${i}`, body_markdown: "b" })),
         fields: [
           { label: "S0", value: issuedSecret, value_kind: 2, secret: true },
-          ...Array.from({ length: 63 }, (_, i) => ({ label: `F${i}`, value: "ok", value_kind: 3, secret: false })),
+          ...Array.from({ length: 63 }, (_, i) => ({
+            label: `F${i}`,
+            value: "ok",
+            value_kind: 3,
+            secret: false,
+          })),
         ],
       }),
       issuedSecret,
@@ -3398,7 +5077,11 @@ test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, re
     const { transport } = makeTransportWithFetch((call) => {
       if (call.pathname === "/cloud-webhooks/webhooks/get") {
         return makeJsonResponse({
-          webhook_json: JSON.stringify({ webhook_id: "wh-c4", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-c4",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+          }),
         });
       }
       if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
@@ -3406,7 +5089,11 @@ test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, re
       }
       if (call.pathname === "/cloud-webhooks/webhooks/create") {
         return makeJsonResponse({
-          webhook_json: JSON.stringify({ webhook_id: "wh-c4", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-c4",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+          }),
           url: "https://hooks.example.test/c4",
           secret: issuedSecret,
           setup_instructions_json: rawSetupJson,
@@ -3422,11 +5109,23 @@ test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, re
       !err.message.includes(canary) &&
       !err.message.includes(issuedSecret);
 
-    await assert.rejects(() => getWebhookSetupInstructions(transport, { webhookId: "wh-c4" }), check502, `${label}: setup read`);
-    await assert.rejects(() => getWebhookWithSetup(transport, "wh-c4"), check502, `${label}: getWebhookWithSetup`);
+    await assert.rejects(
+      () => getWebhookSetupInstructions(transport, { webhookId: "wh-c4" }),
+      check502,
+      `${label}: setup read`,
+    );
+    await assert.rejects(
+      () => getWebhookWithSetup(transport, "wh-c4"),
+      check502,
+      `${label}: getWebhookWithSetup`,
+    );
 
     const createRes = await createWebhook(transport, { type: "github" });
-    assert.deepEqual(createRes, { url: "", secret: issuedSecret }, `${label}: create with issued secret`);
+    assert.deepEqual(
+      createRes,
+      { url: "", secret: issuedSecret },
+      `${label}: create with issued secret`,
+    );
   }
 
   // Exactly 32 distinct secrets succeeds cleanly.
@@ -3434,7 +5133,11 @@ test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, re
   const { transport: ok32Transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/get") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-c4-32", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-c4-32",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
       });
     }
     if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
@@ -3442,7 +5145,11 @@ test("cosmos/round4 C-4: setup complexity caps fail closed with 502 on reads, re
     }
     if (call.pathname === "/cloud-webhooks/webhooks/create") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-c4-32", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-c4-32",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
         url: "https://hooks.example.test/c4-32",
         secret: issuedSecret,
         setup_instructions_json: raw32,
@@ -3478,7 +5185,11 @@ test("cosmos/round4 D-1: mixed separators and spacing cannot reconstruct a secre
   const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/get") {
       return makeJsonResponse({
-        webhook_json: JSON.stringify({ webhook_id: "wh-d1", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-d1",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
       });
     }
     if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
@@ -3488,16 +5199,23 @@ test("cosmos/round4 D-1: mixed separators and spacing cannot reconstruct a secre
   });
 
   const { state } = makeRegisterMock(transport);
-  const toolRes = await state.tools.get("cosmos_list_webhooks").execute(
-    "d1-tool",
-    { webhookId: "wh-d1", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const toolRes = await state.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "d1-tool",
+      { webhookId: "wh-d1", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(toolRes.isError), false);
   assert.equal(toolRes.content[0].text.replace(/\s+/g, " ").includes(secret), false);
-  assert.equal(JSON.stringify(toolRes.details ?? null).replace(/\s+/g, " ").includes(secret), false);
+  assert.equal(
+    JSON.stringify(toolRes.details ?? null)
+      .replace(/\s+/g, " ")
+      .includes(secret),
+    false,
+  );
 
   let viewCard = "";
   await runViewWebhookSetupInstructionsFlow(
@@ -3541,7 +5259,8 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   const { transport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
       return makeJsonResponse({
-        setup_instructions_json: call.body?.webhook_id === "wh-d2-long" ? longestFirstSetup : paddedESetup,
+        setup_instructions_json:
+          call.body?.webhook_id === "wh-d2-long" ? longestFirstSetup : paddedESetup,
       });
     }
     return makeJsonResponse({}, 404);
@@ -3563,12 +5282,16 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   // in both setup output and created-ID contamination checks.
   const overlapPrefixSecret = ["SYNTH", "TOKEN["].join("_");
   assert.equal(
-    scrubKnownSecret(`${overlapPrefixSecret}REDACTED]`, overlapPrefixSecret).includes(overlapPrefixSecret),
+    scrubKnownSecret(`${overlapPrefixSecret}REDACTED]`, overlapPrefixSecret).includes(
+      overlapPrefixSecret,
+    ),
     false,
   );
   const overlapSuffixSecret = ["]TAIL", "SECRET"].join("_");
   assert.equal(
-    scrubKnownSecret(`[REDACTED${overlapSuffixSecret}`, overlapSuffixSecret).includes(overlapSuffixSecret),
+    scrubKnownSecret(`[REDACTED${overlapSuffixSecret}`, overlapSuffixSecret).includes(
+      overlapSuffixSecret,
+    ),
     false,
   );
   const { transport: overlapTransport } = makeTransportWithFetch((call) => {
@@ -3592,9 +5315,16 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   });
   const overlapRes = await createWebhook(overlapTransport, { type: "github" });
   assert.equal(overlapRes.secret, overlapPrefixSecret);
-  assert.equal(overlapRes.webhook, undefined, "created ID overlapping [REDACTED] boundary must be rejected as contaminated");
+  assert.equal(
+    overlapRes.webhook,
+    undefined,
+    "created ID overlapping [REDACTED] boundary must be rejected as contaminated",
+  );
   assert.equal(overlapRes.url.includes(overlapPrefixSecret), false);
-  assert.equal(overlapRes.setupInstructions?.steps[0].bodyMarkdown.includes(overlapPrefixSecret), false);
+  assert.equal(
+    overlapRes.setupInstructions?.steps[0].bodyMarkdown.includes(overlapPrefixSecret),
+    false,
+  );
 
   // R6-1: two overlapping known secrets fail closed to [REDACTED] (both setup & LLM result).
   const firstOverlap = ["SYNTH", "TOKEN["].join("_");
@@ -3624,19 +5354,23 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     }
     throw new Error(`unexpected ${call.pathname}`);
   });
-  const twoSecretSetup = await getWebhookSetupInstructions(twoSecretTransport, { webhookId: "wh-r6-1" });
+  const twoSecretSetup = await getWebhookSetupInstructions(twoSecretTransport, {
+    webhookId: "wh-r6-1",
+  });
   assert.equal(twoSecretSetup.steps[0].bodyMarkdown, "[REDACTED]");
   assert.equal(twoSecretSetup.steps[0].bodyMarkdown.includes(firstOverlap), false);
   assert.equal(twoSecretSetup.steps[0].bodyMarkdown.includes(secondOverlap), false);
 
   const { state: r6ToolState } = makeRegisterMock(twoSecretTransport);
-  const r6ListRes = await r6ToolState.tools.get("cosmos_list_webhooks").execute(
-    "r6-1-overlap",
-    { webhookId: "wh-r6-1", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const r6ListRes = await r6ToolState.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "r6-1-overlap",
+      { webhookId: "wh-r6-1", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(r6ListRes.isError), false);
   assert.equal(r6ListRes.content[0].text.includes(firstOverlap), false);
   assert.equal(r6ListRes.content[0].text.includes(secondOverlap), false);
@@ -3663,9 +5397,7 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
       return makeJsonResponse({
         setup_instructions_json: JSON.stringify({
           secret_source: 2,
-          steps: [
-            { title: "E\x1b]0;FOO_SECRET\x07DAC", body_markdown: "\x1b[FOO_SECRET" },
-          ],
+          steps: [{ title: "E\x1b]0;FOO_SECRET\x07DAC", body_markdown: "\x1b[FOO_SECRET" }],
           fields: [
             { label: "Outer", value: "FOO_SECRET", value_kind: 2, secret: true },
             { label: "Inner1", value: subEdac, value_kind: 2, secret: true },
@@ -3698,7 +5430,9 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
         setup_instructions_json: JSON.stringify({
           secret_source: 2,
           webhook_url: "https://hooks.example.test/SYNTH_",
-          steps: [{ title: "URL {{webhook_url}}TOKEN", body_markdown: "POST {{webhook_url}}TOKEN now" }],
+          steps: [
+            { title: "URL {{webhook_url}}TOKEN", body_markdown: "POST {{webhook_url}}TOKEN now" },
+          ],
           fields: [{ label: "Secret", value: boundarySecret, value_kind: 2, secret: true }],
         }),
       });
@@ -3709,13 +5443,15 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   assert.equal(tplSetup.steps[0].title.includes(boundarySecret), false);
   assert.equal(tplSetup.steps[0].bodyMarkdown.includes(boundarySecret), false);
   const { state: tplToolState } = makeRegisterMock(tplTransport);
-  const tplListRes = await tplToolState.tools.get("cosmos_list_webhooks").execute(
-    "r7-tpl-check",
-    { webhookId: "wh-r7-tpl", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const tplListRes = await tplToolState.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "r7-tpl-check",
+      { webhookId: "wh-r7-tpl", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(tplListRes.isError), false);
   assert.equal(tplListRes.content[0].text.includes(boundarySecret), false);
   assert.equal(JSON.stringify(tplListRes.details ?? null).includes(boundarySecret), false);
@@ -3737,7 +5473,9 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     }
     throw new Error(`unexpected ${call.pathname}`);
   });
-  const normOverlapSetup = await getWebhookSetupInstructions(normOverlapTransport, { webhookId: "wh-r7-norm" });
+  const normOverlapSetup = await getWebhookSetupInstructions(normOverlapTransport, {
+    webhookId: "wh-r7-norm",
+  });
   assert.equal(normOverlapSetup.steps[0].bodyMarkdown, "[REDACTED]");
   assert.equal(normOverlapSetup.steps[0].bodyMarkdown.includes(tailToken), false);
 
@@ -3794,8 +5532,14 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
           webhook_url: "https://hooks.example.test/pre-",
           steps: [
             { title: "OscCancel", body_markdown: `\x1b]0;acct-${r8Tail}\x07 acct-\u200b${r8Tail}` },
-            { title: "SelfOverlap", body_markdown: `\x1b]0;${r8Self}\x07 ${r8Self}\u200b_${r8Self.slice(3)}` },
-            { title: "DelimiterCancel", body_markdown: `${UNTRUSTED_WEBHOOK_LABEL} [UNT\u200bRUSTED` },
+            {
+              title: "SelfOverlap",
+              body_markdown: `\x1b]0;${r8Self}\x07 ${r8Self}\u200b_${r8Self.slice(3)}`,
+            },
+            {
+              title: "DelimiterCancel",
+              body_markdown: `${UNTRUSTED_WEBHOOK_LABEL} [UNT\u200bRUSTED`,
+            },
             // R8-2: Overlapping shorter secret across {{webhook_url}} expansion boundary.
             { title: "TplOverlap", body_markdown: `POST {{webhook_url}}acct-${r8Tail} now` },
           ],
@@ -3834,18 +5578,22 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     }
     throw new Error(`unexpected ${call.pathname}`);
   });
-  const paddedOnlySetup = await getWebhookSetupInstructions(paddedOnlyTransport, { webhookId: "wh-r8-padded" });
+  const paddedOnlySetup = await getWebhookSetupInstructions(paddedOnlyTransport, {
+    webhookId: "wh-r8-padded",
+  });
   assert.equal(paddedOnlySetup.steps[0].bodyMarkdown, "[REDACTED]");
   assert.equal(paddedOnlySetup.steps[0].bodyMarkdown.includes(r8Tail), false);
 
   const { state: r8ToolState } = makeRegisterMock(r8Transport);
-  const r8ListRes = await r8ToolState.tools.get("cosmos_list_webhooks").execute(
-    "r8-1-2-check",
-    { webhookId: "wh-r8-1", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const r8ListRes = await r8ToolState.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "r8-1-2-check",
+      { webhookId: "wh-r8-1", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(r8ListRes.isError), false);
   assert.equal(r8ListRes.content[0].text.includes(r8Tail), false);
   assert.equal(JSON.stringify(r8ListRes.details ?? null).includes(r8Tail), false);
@@ -3946,13 +5694,15 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   assert.match(r9WithSetup.setupInstructions.steps[1].bodyMarkdown, /shown once at creation/i);
 
   const { state: r9ToolState } = makeRegisterMock(r9Transport);
-  const r9ListRes = await r9ToolState.tools.get("cosmos_list_webhooks").execute(
-    "r9-1-url-boundary",
-    { webhookId: "wh-r9-url", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const r9ListRes = await r9ToolState.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "r9-1-url-boundary",
+      { webhookId: "wh-r9-url", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(r9ListRes.isError), false);
   assert.equal(r9ListRes.content[0].text.includes(r9Tail), false);
   assert.equal(JSON.stringify(r9ListRes.details ?? null).includes(r9Tail), false);
@@ -3963,16 +5713,18 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   assert.equal(r9Created.setupInstructions?.steps[0].bodyMarkdown.includes(r9Tail), false);
 
   // Create with nested-only webhook_json.url (no top-level data.url) also preserves raw URL for boundary check.
-  const { transport: nestedUrlCreateTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    webhook_json: JSON.stringify({
-      webhook_id: "wh-r9-nested",
-      type: "WEBHOOK_TYPE_GITHUB",
-      url: `https://hooks.example.test/${r9UrlShort}`,
-      active: true,
+  const { transport: nestedUrlCreateTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      webhook_json: JSON.stringify({
+        webhook_id: "wh-r9-nested",
+        type: "WEBHOOK_TYPE_GITHUB",
+        url: `https://hooks.example.test/${r9UrlShort}`,
+        active: true,
+      }),
+      secret: r9UrlShort,
+      setup_instructions_json: r9SetupPayload,
     }),
-    secret: r9UrlShort,
-    setup_instructions_json: r9SetupPayload,
-  }));
+  );
   const nestedCreated = await createWebhook(nestedUrlCreateTransport, { type: "github" });
   assert.equal(nestedCreated.url, REDACTED_VALUE);
   assert.equal(nestedCreated.setupInstructions?.steps[0].bodyMarkdown, REDACTED_VALUE);
@@ -3997,9 +5749,7 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
         webhook_url: isClean
           ? "https://hooks.example.test/clean-endpoint"
           : `https://hooks.example.test/${r9UrlShort}`,
-        steps: [
-          { title: "UrlStep", body_markdown: `POST {{webhook_url}}acct-${r9Tail} now` },
-        ],
+        steps: [{ title: "UrlStep", body_markdown: `POST {{webhook_url}}acct-${r9Tail} now` }],
         fields: [
           { label: "Short", value: r9UrlShort, value_kind: 2, secret: true },
           { label: "Long", value: r9Combined, value_kind: 2, secret: true },
@@ -4012,7 +5762,10 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     creationContext: { secret: r9UrlShort, webhookUrl: REDACTED_VALUE },
   });
   assert.equal(fbClean.webhookUrl, "https://hooks.example.test/clean-endpoint");
-  assert.equal(fbClean.steps[0].bodyMarkdown, `POST https://hooks.example.test/clean-endpointacct-${r9Tail} now`);
+  assert.equal(
+    fbClean.steps[0].bodyMarkdown,
+    `POST https://hooks.example.test/clean-endpointacct-${r9Tail} now`,
+  );
   const fbDirty = await getWebhookSetupInstructions(fallbackWithUrlTransport, {
     webhookId: "wh-r10-dirty",
     creationContext: { secret: r9UrlShort, webhookUrl: REDACTED_VALUE },
@@ -4033,9 +5786,7 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
       { title: "S2", body_markdown: `POST {{webhook_url}}acct-${r10Tail}` },
       { title: "S3", body_markdown: `POST {{webhook_url}}acct-${r10Tail}` },
     ],
-    fields: [
-      { label: "Secret", value: r10BoundarySecret, value_kind: 2, secret: true },
-    ],
+    fields: [{ label: "Secret", value: r10BoundarySecret, value_kind: 2, secret: true }],
   });
   const { transport: r10BudgetTransport } = makeTransportWithFetch((call) => {
     if (call.pathname === "/cloud-webhooks/webhooks/get") {
@@ -4053,18 +5804,22 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     }
     throw new Error(`unexpected ${call.pathname}`);
   });
-  const r10BudgetSetup = await getWebhookSetupInstructions(r10BudgetTransport, { webhookId: "wh-r10-budget" });
+  const r10BudgetSetup = await getWebhookSetupInstructions(r10BudgetTransport, {
+    webhookId: "wh-r10-budget",
+  });
   assert.equal(r10BudgetSetup.steps[0].bodyMarkdown, REDACTED_VALUE);
   assert.equal(r10BudgetSetup.steps[1].bodyMarkdown, REDACTED_VALUE);
   assert.equal(r10BudgetSetup.steps[2].bodyMarkdown, REDACTED_VALUE);
   const { state: r10BudgetState } = makeRegisterMock(r10BudgetTransport);
-  const r10BudgetToolRes = await r10BudgetState.tools.get("cosmos_list_webhooks").execute(
-    "r10-1-budget",
-    { webhookId: "wh-r10-budget", includeSetupInstructions: true },
-    undefined,
-    undefined,
-    makeTuiCtx(),
-  );
+  const r10BudgetToolRes = await r10BudgetState.tools
+    .get("cosmos_list_webhooks")
+    .execute(
+      "r10-1-budget",
+      { webhookId: "wh-r10-budget", includeSetupInstructions: true },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
   assert.equal(Boolean(r10BudgetToolRes.isError), false);
   assert.equal(r10BudgetToolRes.content[0].text.includes(r10Tail), false);
   assert.equal(JSON.stringify(r10BudgetToolRes.details ?? null).includes(r10Tail), false);
@@ -4075,7 +5830,10 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
   const r10FormSecret2 = `AB ${r10Tail}`;
   const r10FormSecret1 = `A ${r10Tail}`;
   assert.equal(scrubKnownSecret(`100%AB%2F${r10Tail}`, r10PctSecret2), REDACTED_VALUE);
-  assert.equal(scrubKnownSecret(`/${r10Tail} /${r10Tail} 100%AB%2F${r10Tail}`, r10PctSecret2), REDACTED_VALUE);
+  assert.equal(
+    scrubKnownSecret(`/${r10Tail} /${r10Tail} 100%AB%2F${r10Tail}`, r10PctSecret2),
+    REDACTED_VALUE,
+  );
   assert.equal(scrubKnownSecret(`100%0A%2F${r10Tail}`, r10PctSecret1), REDACTED_VALUE);
   assert.equal(scrubKnownSecret(`100%AB+${r10Tail}`, r10FormSecret2), REDACTED_VALUE);
   assert.equal(scrubKnownSecret(`100%0A+${r10Tail}`, r10FormSecret1), REDACTED_VALUE);
@@ -4084,25 +5842,26 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     scrubKnownSecret(`100% ok: XB%2F${r10Tail}`, r10PctSecret2),
     `100% ok: XB%2F${r10Tail}`,
   );
-  assert.equal(
-    scrubKnownSecret(`100%ab%2F${r10Tail}`, r10PctSecret2),
-    `100%ab%2F${r10Tail}`,
-  );
-  const { transport: r10PctTransport } = makeTransportWithFetch(() => makeJsonResponse({
-    setup_instructions_json: JSON.stringify({
-      secret_source: 2,
-      steps: [
-        { title: "Pct2", body_markdown: `discount 100%AB%2F${r10Tail}` },
-        { title: "Pct1", body_markdown: `discount 100%0A%2F${r10Tail}` },
-        { title: "Clean", body_markdown: `discount 100% ok: XB%2F${r10Tail}` },
-      ],
-      fields: [
-        { label: "S2", value: r10PctSecret2, value_kind: 2, secret: true },
-        { label: "S1", value: r10PctSecret1, value_kind: 2, secret: true },
-      ],
+  assert.equal(scrubKnownSecret(`100%ab%2F${r10Tail}`, r10PctSecret2), `100%ab%2F${r10Tail}`);
+  const { transport: r10PctTransport } = makeTransportWithFetch(() =>
+    makeJsonResponse({
+      setup_instructions_json: JSON.stringify({
+        secret_source: 2,
+        steps: [
+          { title: "Pct2", body_markdown: `discount 100%AB%2F${r10Tail}` },
+          { title: "Pct1", body_markdown: `discount 100%0A%2F${r10Tail}` },
+          { title: "Clean", body_markdown: `discount 100% ok: XB%2F${r10Tail}` },
+        ],
+        fields: [
+          { label: "S2", value: r10PctSecret2, value_kind: 2, secret: true },
+          { label: "S1", value: r10PctSecret1, value_kind: 2, secret: true },
+        ],
+      }),
     }),
-  }));
-  const r10PctSetup = await getWebhookSetupInstructions(r10PctTransport, { webhookId: "wh-r10-pct" });
+  );
+  const r10PctSetup = await getWebhookSetupInstructions(r10PctTransport, {
+    webhookId: "wh-r10-pct",
+  });
   assert.equal(r10PctSetup.steps[0].bodyMarkdown, REDACTED_VALUE);
   assert.equal(r10PctSetup.steps[1].bodyMarkdown, REDACTED_VALUE);
   assert.equal(r10PctSetup.steps[2].bodyMarkdown, `discount 100% ok: XB%2F${r10Tail}`);
@@ -4125,7 +5884,10 @@ test("cosmos/round4 D-2: whole-field fail-closed redaction is opaque, bounded, a
     REDACTED_VALUE,
   );
   assert.equal(scrubKnownSecret("[R\x00EDACTED] | EDACTED\x00ACTED", "EDACTED"), REDACTED_VALUE);
-  assert.equal(scrubKnownSecret("AB%01_SELF_AB AB\x01_SELF_AB_SELF_AB", "AB\x01_SELF_AB"), REDACTED_VALUE);
+  assert.equal(
+    scrubKnownSecret("AB%01_SELF_AB AB\x01_SELF_AB_SELF_AB", "AB\x01_SELF_AB"),
+    REDACTED_VALUE,
+  );
   assert.equal(scrubKnownSecret("AB_SELF_AB\x01_SELF_AB", "AB_SELF_AB"), REDACTED_VALUE);
 });
 
@@ -4135,32 +5897,35 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   const headers129 = makeHeaders(129);
   const issuedSecret = ["whsec", "r4", "d3", "issued"].join("_");
 
-  const makeMockForHeaders = (headers, secret) => makeTransportWithFetch((call) => {
-    const webhookRow = {
-      webhook_id: "wh-d3",
-      type: "WEBHOOK_TYPE_GITHUB",
-      active: true,
-      captured_headers: headers,
-    };
-    if (call.pathname === "/cloud-webhooks/webhooks/get") {
-      return makeJsonResponse({ webhook_json: JSON.stringify(webhookRow) });
-    }
-    if (call.pathname === "/cloud-webhooks/webhooks/list") {
-      return makeJsonResponse({ webhooks_json: JSON.stringify([webhookRow]) });
-    }
-    if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
-      return makeJsonResponse({ setup_instructions_json: JSON.stringify({ secret_source: 2, fields: [] }) });
-    }
-    if (call.pathname === "/cloud-webhooks/webhooks/create") {
-      return makeJsonResponse({
-        webhook_json: JSON.stringify(webhookRow),
-        url: "https://hooks.example.test/d3",
-        secret,
-        setup_instructions_json: JSON.stringify({ secret_source: 2, fields: [] }),
-      });
-    }
-    return makeJsonResponse({}, 404);
-  });
+  const makeMockForHeaders = (headers, secret) =>
+    makeTransportWithFetch((call) => {
+      const webhookRow = {
+        webhook_id: "wh-d3",
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+        captured_headers: headers,
+      };
+      if (call.pathname === "/cloud-webhooks/webhooks/get") {
+        return makeJsonResponse({ webhook_json: JSON.stringify(webhookRow) });
+      }
+      if (call.pathname === "/cloud-webhooks/webhooks/list") {
+        return makeJsonResponse({ webhooks_json: JSON.stringify([webhookRow]) });
+      }
+      if (call.pathname === "/cloud-webhooks/webhooks/setup-instructions") {
+        return makeJsonResponse({
+          setup_instructions_json: JSON.stringify({ secret_source: 2, fields: [] }),
+        });
+      }
+      if (call.pathname === "/cloud-webhooks/webhooks/create") {
+        return makeJsonResponse({
+          webhook_json: JSON.stringify(webhookRow),
+          url: "https://hooks.example.test/d3",
+          secret,
+          setup_instructions_json: JSON.stringify({ secret_source: 2, fields: [] }),
+        });
+      }
+      return makeJsonResponse({}, 404);
+    });
 
   const is502 = (err) =>
     err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE";
@@ -4173,10 +5938,10 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   await assert.rejects(() => createWebhook(client129NoSecret, { type: "github" }), is502);
 
   const { transport: client129Secret } = makeMockForHeaders(headers129, issuedSecret);
-  assert.deepEqual(
-    await createWebhook(client129Secret, { type: "github" }),
-    { url: "", secret: issuedSecret },
-  );
+  assert.deepEqual(await createWebhook(client129Secret, { type: "github" }), {
+    url: "",
+    secret: issuedSecret,
+  });
 
   // getWebhook and listWebhooks still return all 129 headers.
   assert.equal((await getWebhook(client129NoSecret, "wh-d3")).capturedHeaders.length, 129);
@@ -4185,9 +5950,15 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   // 128 response headers succeed on all three paths.
   const { transport: client128 } = makeMockForHeaders(headers128, issuedSecret);
   assert.equal((await getWebhookWithSetup(client128, "wh-d3")).webhook.capturedHeaders.length, 128);
-  assert.equal((await createWebhook(client128, { type: "github" })).webhook?.capturedHeaders.length, 128);
+  assert.equal(
+    (await createWebhook(client128, { type: "github" })).webhook?.capturedHeaders.length,
+    128,
+  );
   const { transport: client128NoSecret } = makeMockForHeaders(headers128, "");
-  assert.equal((await createWebhook(client128NoSecret, { type: "github" })).webhook?.capturedHeaders.length, 128);
+  assert.equal(
+    (await createWebhook(client128NoSecret, { type: "github" })).webhook?.capturedHeaders.length,
+    128,
+  );
 
   // 129 input headers reject locally before any request (use bearer so create tests the header cap, not bearer-only check).
   const { transport: inputTransport, calls } = makeMockForHeaders([], "");
@@ -4204,12 +5975,14 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   // N-3: LLM cosmos_manage_webhook rejects 129 headers BEFORE approval and HTTP.
   let approveCount = 0;
   let createCalls = 0;
-  const { state: toolState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/create": () => {
-      createCalls += 1;
-      return { url: "", secret: "" };
-    },
-  }).transport);
+  const { state: toolState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/create": () => {
+        createCalls += 1;
+        return { url: "", secret: "" };
+      },
+    }).transport,
+  );
   const tuiCtx = makeTuiCtx({
     ui: {
       custom: async () => undefined,
@@ -4220,13 +5993,15 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
       notify: () => {},
     },
   });
-  const overRes = await toolState.tools.get("cosmos_manage_webhook").execute(
-    "d3-129",
-    { action: "create", type: "bearer", capturedHeaders: headers129 },
-    undefined,
-    undefined,
-    tuiCtx,
-  );
+  const overRes = await toolState.tools
+    .get("cosmos_manage_webhook")
+    .execute(
+      "d3-129",
+      { action: "create", type: "bearer", capturedHeaders: headers129 },
+      undefined,
+      undefined,
+      tuiCtx,
+    );
   assert.equal(overRes.isError, true);
   assert.match(overRes.content[0].text, /128/);
   assert.equal(approveCount, 0);
@@ -4236,16 +6011,30 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   let getCalls = 0;
   let updateCalls = 0;
   let updateApproveCount = 0;
-  const { state: updateToolState } = makeRegisterMock(makeFakeTransport({
-    "/cloud-webhooks/webhooks/get": () => {
-      getCalls += 1;
-      return { webhook_json: JSON.stringify({ webhook_id: "wh-d3", type: "WEBHOOK_TYPE_BEARER", active: true }) };
-    },
-    "/cloud-webhooks/webhooks/update": () => {
-      updateCalls += 1;
-      return { webhook_json: JSON.stringify({ webhook_id: "wh-d3", type: "WEBHOOK_TYPE_BEARER", active: true }) };
-    },
-  }).transport);
+  const { state: updateToolState } = makeRegisterMock(
+    makeFakeTransport({
+      "/cloud-webhooks/webhooks/get": () => {
+        getCalls += 1;
+        return {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-d3",
+            type: "WEBHOOK_TYPE_BEARER",
+            active: true,
+          }),
+        };
+      },
+      "/cloud-webhooks/webhooks/update": () => {
+        updateCalls += 1;
+        return {
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-d3",
+            type: "WEBHOOK_TYPE_BEARER",
+            active: true,
+          }),
+        };
+      },
+    }).transport,
+  );
   const overUpdateRes = await updateToolState.tools.get("cosmos_manage_webhook").execute(
     "d3-129-upd",
     { action: "update", webhookId: "wh-d3", capturedHeaders: headers129 },
@@ -4282,7 +6071,8 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
     makeTuiCtx({
       ui: {
         select: async () => "bearer",
-        input: async (title) => (String(title).toLowerCase().includes("filter") ? "bearer" : "My bearer hook"),
+        input: async (title) =>
+          String(title).toLowerCase().includes("filter") ? "bearer" : "My bearer hook",
         editor: async () => headers129.join("\n"),
         approve: async () => {
           tuiApproveCount += 1;
@@ -4296,7 +6086,10 @@ test("cosmos/round4 D-3: captured header cap fails closed", async () => {
   );
   assert.equal(tuiApproveCount, 0);
   assert.equal(tuiCreateCalls, 0);
-  assert.equal(tuiNotices.some((m) => /128/.test(m)), true);
+  assert.equal(
+    tuiNotices.some((m) => /128/.test(m)),
+    true,
+  );
 });
 
 // ---------- Wave 0 Regression Tests (S3-2) ----------
@@ -4346,7 +6139,9 @@ test("wave0 S3-2: shortening oversized workflow instructions and deleting webhoo
       return { deleted_webhook_ids: body?.webhook_ids ?? [], failed_webhook_ids: [] };
     },
   });
-  const { state } = makeRegisterMock(transport, { settingsOverrides: { enableDestructiveAdminTools: true } });
+  const { state } = makeRegisterMock(transport, {
+    settingsOverrides: { enableDestructiveAdminTools: true },
+  });
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -4356,24 +6151,27 @@ test("wave0 S3-2: shortening oversized workflow instructions and deleting webhoo
     },
   });
 
-  const wfRes = await state.tools.get("cosmos_manage_triggers").execute(
-    "w0-wf-shorten",
-    { action: "update_workflow", workflowId: "wf-w0", expectedResourceVersion: 4, initialInstructions: "short" },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const wfRes = await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "w0-wf-shorten",
+      {
+        action: "update_workflow",
+        workflowId: "wf-w0",
+        expectedResourceVersion: 4,
+        initialInstructions: "short",
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(wfRes.isError, undefined);
   assert.equal(updateWfCalls, 1);
   assert.match(prompts[0].full, /existing remote value truncated/);
 
-  const whRes = await state.tools.get("cosmos_delete_resource").execute(
-    "w0-wh-del",
-    { resourceType: "webhook", id: "wh-w0" },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const whRes = await state.tools
+    .get("cosmos_delete_resource")
+    .execute("w0-wh-del", { resourceType: "webhook", id: "wh-w0" }, undefined, undefined, ctx);
   assert.equal(whRes.isError, undefined);
   assert.equal(deleteWhCalls, 1);
   assert.match(prompts[1].full, /existing remote value truncated/);
@@ -4425,7 +6223,17 @@ test("cosmos/wave4 S2-4: patchEventSource raw RMW preserves unknown fields & sec
 
   // Unknown non-_config field preserved; server-owned metadata stripped.
   assert.equal(sentUpdatePayload.future_unknown_flag, "keep-me");
-  for (const stripped of ["user_id", "userId", "desired_slug", "desiredSlug", "slug", "tenant_id", "created_at", "updated_at", "resource_version"]) {
+  for (const stripped of [
+    "user_id",
+    "userId",
+    "desired_slug",
+    "desiredSlug",
+    "slug",
+    "tenant_id",
+    "created_at",
+    "updated_at",
+    "resource_version",
+  ]) {
     assert.equal(stripped in sentUpdatePayload, false, `expected ${stripped} to be stripped`);
   }
   // Canonical fields re-set, explicit active: false preserved.
@@ -4459,11 +6267,12 @@ test("cosmos/wave4 S2-4: patchEventSource raw RMW preserves unknown fields & sec
     },
   });
   await assert.rejects(
-    () => patchEventSource(noActiveTransport.transport, {
-      eventSourceId: "es-no-active",
-      expectedResourceVersion: 2,
-      name: "Renamed",
-    }),
+    () =>
+      patchEventSource(noActiveTransport.transport, {
+        eventSourceId: "es-no-active",
+        expectedResourceVersion: 2,
+        name: "Renamed",
+      }),
     (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
   );
   assert.equal(updateCalls, 0);
@@ -4477,11 +6286,12 @@ test("cosmos/wave4 S2-4: patchEventSource raw RMW preserves unknown fields & sec
     },
   });
   await assert.rejects(
-    () => createEventSource(createGuard.transport, {
-      name: "Invalid",
-      eventSourceType: "webhook",
-      config: { channel: "ops" },
-    }),
+    () =>
+      createEventSource(createGuard.transport, {
+        name: "Invalid",
+        eventSourceType: "webhook",
+        config: { channel: "ops" },
+      }),
     (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT",
   );
   assert.equal(createPosts, 0);
@@ -4493,11 +6303,21 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
   const { transport } = makeFakeTransport({
     "/cloud-triggers/event-sources/list": () => ({
       event_sources_json: JSON.stringify([
-        { event_source_id: "es-unk", name: "Unknown Trigger", event_source_type: 4, resource_version: 5 },
+        {
+          event_source_id: "es-unk",
+          name: "Unknown Trigger",
+          event_source_type: 4,
+          resource_version: 5,
+        },
       ]),
     }),
     "/cloud-triggers/event-sources/get": () => ({
-      event_source_json: JSON.stringify({ event_source_id: "es-unk", name: "Unknown Trigger", event_source_type: 4, resource_version: 5 }),
+      event_source_json: JSON.stringify({
+        event_source_id: "es-unk",
+        name: "Unknown Trigger",
+        event_source_type: 4,
+        resource_version: 5,
+      }),
     }),
     "/cloud-triggers/event-sources/update": (body) => {
       const parsed = JSON.parse(body.event_source_json);
@@ -4512,7 +6332,13 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
   assert.equal(got.active, undefined);
 
   const { pi, state } = makeMockPi();
-  registerCosmosTools(pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }), transportFactory: async () => transport }));
+  registerCosmosTools(
+    pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: async () => transport,
+    }),
+  );
   const toolCtx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -4521,13 +6347,20 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
       },
     },
   });
-  const res = await state.tools.get("cosmos_manage_triggers").execute(
-    "s2-4-tool",
-    { action: "patch_event_source", eventSourceId: "es-unk", expectedResourceVersion: 5, active: true },
-    undefined,
-    undefined,
-    toolCtx,
-  );
+  const res = await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "s2-4-tool",
+      {
+        action: "patch_event_source",
+        eventSourceId: "es-unk",
+        expectedResourceVersion: 5,
+        active: true,
+      },
+      undefined,
+      undefined,
+      toolCtx,
+    );
   assert.equal(Boolean(res.isError), false);
   assert.match(prompts[0].full, /Current Active:\s*unknown/);
   assert.equal(updatedActive, true);
@@ -4543,8 +6376,10 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
         togglePrompts.push({ title, options });
         toggleStep += 1;
         // 1: pick Unknown Trigger, 2: pick Set active state, 3: choose explicit Disable
-        if (toggleStep === 1) return labelOf(options.find((o) => labelOf(o).startsWith("Unknown Trigger")));
-        if (toggleStep === 2) return labelOf(options.find((o) => labelOf(o) === "Set active state"));
+        if (toggleStep === 1)
+          return labelOf(options.find((o) => labelOf(o).startsWith("Unknown Trigger")));
+        if (toggleStep === 2)
+          return labelOf(options.find((o) => labelOf(o) === "Set active state"));
         if (toggleStep === 3) return labelOf(options.find((o) => labelOf(o).includes("Disable")));
         return undefined;
       },
@@ -4553,11 +6388,25 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
   });
   await browseTriggers(toggleUiCtx, makeFlowDeps(transport).deps, new AbortController().signal);
   assert.match(String(togglePrompts[1].title), /Active:\s*unknown/);
-  const toggleStatePrompt = togglePrompts.find((p) => String(p.title).includes("Current active state is unknown"));
-  assert.ok(toggleStatePrompt, "expected Set active state to prompt explicitly for unknown active state");
-  assert.equal(toggleStatePrompt.options.some((o) => labelOf(o).includes("Keep current")), false);
-  assert.equal(toggleStatePrompt.options.some((o) => labelOf(o).includes("Enable")), true);
-  assert.equal(toggleStatePrompt.options.some((o) => labelOf(o).includes("Disable")), true);
+  const toggleStatePrompt = togglePrompts.find((p) =>
+    String(p.title).includes("Current active state is unknown"),
+  );
+  assert.ok(
+    toggleStatePrompt,
+    "expected Set active state to prompt explicitly for unknown active state",
+  );
+  assert.equal(
+    toggleStatePrompt.options.some((o) => labelOf(o).includes("Keep current")),
+    false,
+  );
+  assert.equal(
+    toggleStatePrompt.options.some((o) => labelOf(o).includes("Enable")),
+    true,
+  );
+  assert.equal(
+    toggleStatePrompt.options.some((o) => labelOf(o).includes("Disable")),
+    true,
+  );
   assert.equal(updatedActive, false);
 
   // UI "Edit trigger" branch also omits "Keep current" and sends nothing when cancelled.
@@ -4571,7 +6420,8 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
         editPrompts.push({ title, options });
         editStep += 1;
         // 1: pick Unknown Trigger, 2: pick Edit trigger, 3: cancel at active-state picker
-        if (editStep === 1) return labelOf(options.find((o) => labelOf(o).startsWith("Unknown Trigger")));
+        if (editStep === 1)
+          return labelOf(options.find((o) => labelOf(o).startsWith("Unknown Trigger")));
         if (editStep === 2) return labelOf(options.find((o) => labelOf(o) === "Edit trigger"));
         return undefined;
       },
@@ -4580,11 +6430,22 @@ test("cosmos/wave4 S2-4: undefined event source active shows 'unknown' in tool a
   });
   await browseTriggers(editUiCtx, makeFlowDeps(transport).deps, new AbortController().signal);
   assert.match(String(editPrompts[1].title), /Active:\s*unknown/);
-  const editStatePrompt = editPrompts.find((p) => String(p.title).includes("Current active state is unknown"));
+  const editStatePrompt = editPrompts.find((p) =>
+    String(p.title).includes("Current active state is unknown"),
+  );
   assert.ok(editStatePrompt, "expected Edit trigger to prompt explicitly for unknown active state");
-  assert.equal(editStatePrompt.options.some((o) => labelOf(o).includes("Keep current")), false);
-  assert.equal(editStatePrompt.options.some((o) => labelOf(o).includes("Enable")), true);
-  assert.equal(editStatePrompt.options.some((o) => labelOf(o).includes("Disable")), true);
+  assert.equal(
+    editStatePrompt.options.some((o) => labelOf(o).includes("Keep current")),
+    false,
+  );
+  assert.equal(
+    editStatePrompt.options.some((o) => labelOf(o).includes("Enable")),
+    true,
+  );
+  assert.equal(
+    editStatePrompt.options.some((o) => labelOf(o).includes("Disable")),
+    true,
+  );
   assert.equal(updatedActive, undefined);
 });
 
@@ -4611,11 +6472,17 @@ test("cosmos/wave4 S2-5 & S2-9: skill resource_version parses string int64 and s
   assert.equal(got.skill.resourceVersion, 7);
 
   await assert.rejects(
-    () => createSkill(transport, { files: [{ path: "SKILL.md", content: "# Hi" }], allSpaces: true }),
+    () =>
+      createSkill(transport, { files: [{ path: "SKILL.md", content: "# Hi" }], allSpaces: true }),
     (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
   );
   await assert.rejects(
-    () => proposeSkillVersion(transport, { skillId: "sk-1", files: [{ path: "SKILL.md", content: "# v2" }], expectedResourceVersion: 7 }),
+    () =>
+      proposeSkillVersion(transport, {
+        skillId: "sk-1",
+        files: [{ path: "SKILL.md", content: "# v2" }],
+        expectedResourceVersion: 7,
+      }),
     (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
   );
 });
@@ -4648,7 +6515,12 @@ test("cosmos/wave4 S2-13 & S1B-6: unknown webhook type normalizes to 'unknown' a
   let updateCalls = 0;
   const { transport } = makeFakeTransport({
     "/cloud-webhooks/webhooks/get": (body) => ({
-      webhook_json: JSON.stringify({ webhook_id: body?.webhook_id, type: webhookType, active: true, captured_headers: [] }),
+      webhook_json: JSON.stringify({
+        webhook_id: body?.webhook_id,
+        type: webhookType,
+        active: true,
+        captured_headers: [],
+      }),
     }),
     "/cloud-webhooks/webhooks/update": () => {
       updateCalls += 1;
@@ -4750,7 +6622,8 @@ test("cosmos/wave4 S2-18: listEventSources treats absent/null/empty event_source
     payload = { event_sources_json: badField };
     await assert.rejects(
       () => listEventSources(transport),
-      (err) => err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
+      (err) =>
+        err instanceof CosmosApiError && err.status === 502 && err.code === "INVALID_RESPONSE",
     );
   }
 });
@@ -4768,8 +6641,14 @@ test("cosmos/wave4r2 A-9: event source alias collisions fail before write while 
     { webhook_config: { channel_id: "a", channelId: "b" } },
   ]) {
     await assert.rejects(
-      () => createEventSource(createTransport.transport, { name: "Alias", eventSourceType: "webhook", config }),
-      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true,
+      () =>
+        createEventSource(createTransport.transport, {
+          name: "Alias",
+          eventSourceType: "webhook",
+          config,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true,
     );
   }
   assert.equal(createPosts, 0);
@@ -4800,19 +6679,26 @@ test("cosmos/wave4r2 A-9: event source alias collisions fail before write while 
     { slack_config: { channel_id: "a", channelId: "b" } },
   ]) {
     await assert.rejects(
-      () => patchEventSource(patchTransport, { eventSourceId: "es-alias-1", expectedResourceVersion: 2, configPatch }),
-      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true,
+      () =>
+        patchEventSource(patchTransport, {
+          eventSourceId: "es-alias-1",
+          expectedResourceVersion: 2,
+          configPatch,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true,
     );
   }
   assert.equal(updatePosts, 0);
 
   // Patching a top-level colliding alias fails with CONFLICT (notDispatched: true).
   await assert.rejects(
-    () => patchEventSource(patchTransport, {
-      eventSourceId: "es-alias-1",
-      expectedResourceVersion: 2,
-      configPatch: { webhook_config: { keep_me: "no" } },
-    }),
+    () =>
+      patchEventSource(patchTransport, {
+        eventSourceId: "es-alias-1",
+        expectedResourceVersion: 2,
+        configPatch: { webhook_config: { keep_me: "no" } },
+      }),
     (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
   );
   assert.equal(updatePosts, 0);
@@ -4824,7 +6710,9 @@ test("cosmos/wave4r2 A-9: event source alias collisions fail before write while 
   };
   delete nestedAliasServer.webhookConfig;
   const { transport: nestedTransport } = makeFakeTransport({
-    "/cloud-triggers/event-sources/get": () => ({ event_source_json: JSON.stringify(nestedAliasServer) }),
+    "/cloud-triggers/event-sources/get": () => ({
+      event_source_json: JSON.stringify(nestedAliasServer),
+    }),
     "/cloud-triggers/event-sources/update": (body) => {
       updatePosts += 1;
       lastUpdatePayload = JSON.parse(body.event_source_json);
@@ -4832,11 +6720,12 @@ test("cosmos/wave4r2 A-9: event source alias collisions fail before write while 
     },
   });
   await assert.rejects(
-    () => patchEventSource(nestedTransport, {
-      eventSourceId: "es-alias-1",
-      expectedResourceVersion: 2,
-      configPatch: { webhook_config: { channel_id: "new" } },
-    }),
+    () =>
+      patchEventSource(nestedTransport, {
+        eventSourceId: "es-alias-1",
+        expectedResourceVersion: 2,
+        configPatch: { webhook_config: { channel_id: "new" } },
+      }),
     (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
   );
   assert.equal(updatePosts, 0);
@@ -4858,15 +6747,37 @@ test("cosmos/wave4r2 A-10/A-17: missing active renders 'unknown', explicit false
   const { transport } = makeFakeTransport({
     "/cloud-triggers/event-sources/list": () => ({
       event_sources_json: JSON.stringify([
-        { event_source_id: "es-unk-1", name: "No Active", event_source_type: 4, resource_version: 1 },
-        { event_source_id: "es-off-1", name: "Explicit Off", event_source_type: 4, active: false, resource_version: 1 },
+        {
+          event_source_id: "es-unk-1",
+          name: "No Active",
+          event_source_type: 4,
+          resource_version: 1,
+        },
+        {
+          event_source_id: "es-off-1",
+          name: "Explicit Off",
+          event_source_type: 4,
+          active: false,
+          resource_version: 1,
+        },
       ]),
     }),
     "/cloud-triggers/event-sources/get": (body) => ({
       event_source_json: JSON.stringify(
         body.event_source_id === "es-off-1"
-          ? { event_source_id: "es-off-1", name: "Explicit Off", event_source_type: 4, active: false, resource_version: 1 }
-          : { event_source_id: "es-unk-1", name: "No Active", event_source_type: 4, resource_version: 1 },
+          ? {
+              event_source_id: "es-off-1",
+              name: "Explicit Off",
+              event_source_type: 4,
+              active: false,
+              resource_version: 1,
+            }
+          : {
+              event_source_id: "es-unk-1",
+              name: "No Active",
+              event_source_type: 4,
+              resource_version: 1,
+            },
       ),
     }),
     "/cloud-triggers/event-sources/update": () => {
@@ -4876,17 +6787,28 @@ test("cosmos/wave4r2 A-10/A-17: missing active renders 'unknown', explicit false
   });
 
   await assert.rejects(
-    () => patchEventSource(transport, { eventSourceId: "es-unk-1", expectedResourceVersion: 1, name: "Renamed" }),
-    (err) => err instanceof CosmosApiError && err.code === "INVALID_RESPONSE" && err.notDispatched === true,
+    () =>
+      patchEventSource(transport, {
+        eventSourceId: "es-unk-1",
+        expectedResourceVersion: 1,
+        name: "Renamed",
+      }),
+    (err) =>
+      err instanceof CosmosApiError &&
+      err.code === "INVALID_RESPONSE" &&
+      err.notDispatched === true,
   );
   assert.equal(updatePosts, 0);
 
   const prompts = [];
   const { pi, state } = makeMockPi();
-  registerCosmosTools(pi, makeToolsRuntime({
-    loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
-    transportFactory: async () => transport,
-  }));
+  registerCosmosTools(
+    pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
+      transportFactory: async () => transport,
+    }),
+  );
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -4896,33 +6818,48 @@ test("cosmos/wave4r2 A-10/A-17: missing active renders 'unknown', explicit false
     },
   });
 
-  const listedRes = await state.tools.get("cosmos_list_triggers").execute("r2-list", {}, undefined, undefined, ctx);
+  const listedRes = await state.tools
+    .get("cosmos_list_triggers")
+    .execute("r2-list", {}, undefined, undefined, ctx);
   const listedText = listedRes.content.map((c) => c.text ?? "").join("\n");
   assert.match(listedText, /"eventSourceId":\s*"es-unk-1"[\s\S]*?"active":\s*"unknown"/);
   assert.match(listedText, /"eventSourceId":\s*"es-off-1"[\s\S]*?"active":\s*false/);
   assert.doesNotMatch(listedText, /"active":\s*undefined/);
 
-  await state.tools.get("cosmos_delete_resource").execute(
-    "r2-del-unk",
-    { resourceType: "event_source", id: "es-unk-1" },
-    undefined,
-    undefined,
-    ctx,
-  );
+  await state.tools
+    .get("cosmos_delete_resource")
+    .execute(
+      "r2-del-unk",
+      { resourceType: "event_source", id: "es-unk-1" },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.match(prompts[0].full, /Active:\s*unknown/);
   assert.doesNotMatch(prompts[0].full, /Active:\s*undefined/);
 
   const promptsBeforePatch = prompts.length;
-  const patchRes = await state.tools.get("cosmos_manage_triggers").execute(
-    "r2-patch-unk",
-    { action: "patch_event_source", eventSourceId: "es-unk-1", expectedResourceVersion: 1, name: "Renamed" },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const patchRes = await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "r2-patch-unk",
+      {
+        action: "patch_event_source",
+        eventSourceId: "es-unk-1",
+        expectedResourceVersion: 1,
+        name: "Renamed",
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(patchRes.isError, true);
   assert.match(patchRes.content[0].text, /unknown active state.*active: true or active: false/i);
-  assert.equal(prompts.length, promptsBeforePatch, "must not prompt for approval when active state is unknown");
+  assert.equal(
+    prompts.length,
+    promptsBeforePatch,
+    "must not prompt for approval when active state is unknown",
+  );
   assert.equal(updatePosts, 0);
 });
 
@@ -4958,15 +6895,55 @@ test("cosmos/wave4r2 A-11/A-23: post-write INVALID_RESPONSE appends hint exactly
   });
 
   const cases = [
-    ["createSkill", () => createSkill(transport, { files: [{ path: "SKILL.md", content: "# Hi" }], allSpaces: true })],
-    ["proposeSkillVersion", () => proposeSkillVersion(transport, { skillId: "sk-1", files: [{ path: "SKILL.md", content: "# Hi" }] })],
-    ["createEventSource", () => createEventSource(transport, { name: "ES", eventSourceType: "webhook", config: { webhook_config: {} } })],
-    ["patchEventSource", () => patchEventSource(transport, { eventSourceId: "es-h1", expectedResourceVersion: 1, name: "ES2" })],
-    ["createWorkflow", () => createWorkflow(transport, { eventSourceId: "es-h1", name: "WF", expertId: "exp-1" })],
-    ["updateWorkflow", () => updateWorkflow(transport, { workflowId: "wf-1", expectedResourceVersion: 1, name: "WF2" })],
+    [
+      "createSkill",
+      () =>
+        createSkill(transport, { files: [{ path: "SKILL.md", content: "# Hi" }], allSpaces: true }),
+    ],
+    [
+      "proposeSkillVersion",
+      () =>
+        proposeSkillVersion(transport, {
+          skillId: "sk-1",
+          files: [{ path: "SKILL.md", content: "# Hi" }],
+        }),
+    ],
+    [
+      "createEventSource",
+      () =>
+        createEventSource(transport, {
+          name: "ES",
+          eventSourceType: "webhook",
+          config: { webhook_config: {} },
+        }),
+    ],
+    [
+      "patchEventSource",
+      () =>
+        patchEventSource(transport, {
+          eventSourceId: "es-h1",
+          expectedResourceVersion: 1,
+          name: "ES2",
+        }),
+    ],
+    [
+      "createWorkflow",
+      () => createWorkflow(transport, { eventSourceId: "es-h1", name: "WF", expertId: "exp-1" }),
+    ],
+    [
+      "updateWorkflow",
+      () =>
+        updateWorkflow(transport, { workflowId: "wf-1", expectedResourceVersion: 1, name: "WF2" }),
+    ],
     ["createWebhook", () => createWebhook(transport, { type: "github" })],
-    ["updateWebhook", () => updateWebhook(transport, { webhookId: "wh-1", description: "Updated" })],
-    ["setWebhookSecret", () => setWebhookSecret(transport, { webhookId: "wh-1", secret: "synth-secret-value-1" })],
+    [
+      "updateWebhook",
+      () => updateWebhook(transport, { webhookId: "wh-1", description: "Updated" }),
+    ],
+    [
+      "setWebhookSecret",
+      () => setWebhookSecret(transport, { webhookId: "wh-1", secret: "synth-secret-value-1" }),
+    ],
   ];
 
   for (const [label, run] of cases) {
@@ -4992,9 +6969,7 @@ test("cosmos/wave5 S3-3: cosmos_manage_skills import previews first, rejects mis
             description: "Alpha skill",
             file_count: 2,
             existing_skill_id: "sk-existing-99",
-            audits: [
-              { name: "secret-scan", status: "warn", message: "potential token pattern" },
-            ],
+            audits: [{ name: "secret-scan", status: "warn", message: "potential token pattern" }],
           },
         ],
       };
@@ -5033,7 +7008,12 @@ test("cosmos/wave5 S3-3: cosmos_manage_skills import previews first, rejects mis
   // Missing path must fail before approval and without POSTing import.
   const badRes = await tool.execute(
     "s3-3-miss",
-    { action: "import", source: "org/repo", paths: ["skills/missing"], spaceIds: [SYNTHETIC_IDS.space] },
+    {
+      action: "import",
+      source: "org/repo",
+      paths: ["skills/missing"],
+      spaceIds: [SYNTHETIC_IDS.space],
+    },
     undefined,
     undefined,
     ctx,
@@ -5047,7 +7027,12 @@ test("cosmos/wave5 S3-3: cosmos_manage_skills import previews first, rejects mis
   // Valid path discloses commitSha, candidate audit findings, and overwrite warning.
   const okRes = await tool.execute(
     "s3-3-ok",
-    { action: "import", source: "org/repo", paths: ["skills/alpha"], spaceIds: [SYNTHETIC_IDS.space] },
+    {
+      action: "import",
+      source: "org/repo",
+      paths: ["skills/alpha"],
+      spaceIds: [SYNTHETIC_IDS.space],
+    },
     undefined,
     undefined,
     ctx,
@@ -5079,7 +7064,13 @@ test("cosmos/wave5 S3-6: cosmos_manage_webhook update rejects capturedHeaders on
     }),
     "/cloud-webhooks/webhooks/update": () => {
       updatePosts += 1;
-      return { webhook_json: JSON.stringify({ webhook_id: "wh-nb-1", type: "WEBHOOK_TYPE_GITHUB", active: true }) };
+      return {
+        webhook_json: JSON.stringify({
+          webhook_id: "wh-nb-1",
+          type: "WEBHOOK_TYPE_GITHUB",
+          active: true,
+        }),
+      };
     },
   });
   const { state } = makeRegisterMock(transport);
@@ -5140,7 +7131,14 @@ test("cosmos/wave5 S3-8: cosmos_manage_triggers create_workflow discloses Expert
     }),
     "/cloud-triggers/workflows/create": (body) => {
       const parsed = JSON.parse(body?.workflow_json ?? "{}");
-      return { workflow_json: JSON.stringify({ ...parsed, workflow_id: "wf-s3-8", enabled: true, resource_version: 0 }) };
+      return {
+        workflow_json: JSON.stringify({
+          ...parsed,
+          workflow_id: "wf-s3-8",
+          enabled: true,
+          resource_version: 0,
+        }),
+      };
     },
   });
   const { state } = makeRegisterMock(transport);
@@ -5153,13 +7151,20 @@ test("cosmos/wave5 S3-8: cosmos_manage_triggers create_workflow discloses Expert
     },
   });
 
-  const res = await state.tools.get("cosmos_manage_triggers").execute(
-    "s3-8-wf",
-    { action: "create_workflow", eventSourceId: "es-s3-8", name: "Auto Triage", expertId: SYNTHETIC_IDS.expert },
-    undefined,
-    undefined,
-    ctx,
-  );
+  const res = await state.tools
+    .get("cosmos_manage_triggers")
+    .execute(
+      "s3-8-wf",
+      {
+        action: "create_workflow",
+        eventSourceId: "es-s3-8",
+        name: "Auto Triage",
+        expertId: SYNTHETIC_IDS.expert,
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
   assert.equal(Boolean(res.isError), false);
   assert.equal(prompts.length, 1);
   const full = prompts[0].full;
@@ -5183,13 +7188,20 @@ test("cosmos/wave5 S3-9: registerMutatingTool distinguishes rejected, notDispatc
     });
     const { state } = makeRegisterMock(transport);
     const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
-    const res = await state.tools.get("cosmos_manage_triggers").execute(
-      "s3-9-403",
-      { action: "create_event_source", name: "GH", eventSourceType: "github", config: { github_config: { event_type: "push" } } },
-      undefined,
-      undefined,
-      ctx,
-    );
+    const res = await state.tools
+      .get("cosmos_manage_triggers")
+      .execute(
+        "s3-9-403",
+        {
+          action: "create_event_source",
+          name: "GH",
+          eventSourceType: "github",
+          config: { github_config: { event_type: "push" } },
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /was rejected by Cosmos \(not applied\)/);
   }
@@ -5211,13 +7223,9 @@ test("cosmos/wave5 S3-9: registerMutatingTool distinguishes rejected, notDispatc
         },
       },
     });
-    const res = await state.tools.get("cosmos_manage_webhook").execute(
-      "s3-9-nd",
-      { action: "create", type: "github" },
-      undefined,
-      undefined,
-      ctx,
-    );
+    const res = await state.tools
+      .get("cosmos_manage_webhook")
+      .execute("s3-9-nd", { action: "create", type: "github" }, undefined, undefined, ctx);
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /was not dispatched \(not applied\)/);
   }
@@ -5232,13 +7240,20 @@ test("cosmos/wave5 S3-9: registerMutatingTool distinguishes rejected, notDispatc
     });
     const { state } = makeRegisterMock(transport);
     const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
-    const res = await state.tools.get("cosmos_manage_triggers").execute(
-      "s3-9-500",
-      { action: "create_event_source", name: "GH", eventSourceType: "github", config: { github_config: { event_type: "push" } } },
-      undefined,
-      undefined,
-      ctx,
-    );
+    const res = await state.tools
+      .get("cosmos_manage_triggers")
+      .execute(
+        "s3-9-500",
+        {
+          action: "create_event_source",
+          name: "GH",
+          eventSourceType: "github",
+          config: { github_config: { event_type: "push" } },
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /the event source may already have been created/);
   }
@@ -5322,13 +7337,15 @@ test("wave5 A-10: cosmos_create_session neutralizes hostile agentName on onUpdat
 
   // 2. Final non-aborted result
   {
-    const res = await state.tools.get("cosmos_create_session").execute(
-      "a10-final",
-      { agentName: "Safe Request Name", wait: false },
-      undefined,
-      undefined,
-      ctx,
-    );
+    const res = await state.tools
+      .get("cosmos_create_session")
+      .execute(
+        "a10-final",
+        { agentName: "Safe Request Name", wait: false },
+        undefined,
+        undefined,
+        ctx,
+      );
     assert.equal(res.isError, undefined);
     assert.equal(res.details.aborted, false);
     assertCleanAgentName(res.details.agentName, "final.details.agentName");
@@ -5342,7 +7359,11 @@ test("wave7 S4-4: webhook ephemeral secret display failure notifies user even wh
   const notifies = [];
   const { transport } = makeFakeTransport({
     "/cloud-webhooks/webhooks/create": {
-      webhook_json: JSON.stringify({ webhook_id: "wh-w7-s44", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+      webhook_json: JSON.stringify({
+        webhook_id: "wh-w7-s44",
+        type: "WEBHOOK_TYPE_GITHUB",
+        active: true,
+      }),
       url: "https://hooks.example.test/w7-s44",
       secret,
     },
@@ -5364,7 +7385,9 @@ test("wave7 S4-4: webhook ephemeral secret display failure notifies user even wh
     ac.signal,
   );
   assert.equal(ac.signal.aborted, true);
-  assert.ok(notifies.some((n) => n.level === "error" && /secret could not be displayed/i.test(n.msg)));
+  assert.ok(
+    notifies.some((n) => n.level === "error" && /secret could not be displayed/i.test(n.msg)),
+  );
   for (const n of notifies) {
     assert.equal(n.msg.includes(secret), false);
   }
@@ -5373,7 +7396,10 @@ test("wave7 S4-4: webhook ephemeral secret display failure notifies user even wh
 test("wave8 S4-4: webhook create aborted right after response (with or without usable webhookId) emits non-silent error without leaking secret", async () => {
   const secret = ["SYNTH", "W8", "WH", "ABORT", "CANARY"].join("-");
   for (const [label, webhookJson] of [
-    ["with-id", JSON.stringify({ webhook_id: "wh-w8-s44", type: "WEBHOOK_TYPE_GITHUB", active: true })],
+    [
+      "with-id",
+      JSON.stringify({ webhook_id: "wh-w8-s44", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+    ],
     ["missing-id", JSON.stringify({ type: "WEBHOOK_TYPE_GITHUB", active: true })],
   ]) {
     const ac = new AbortController();
@@ -5434,7 +7460,11 @@ test("wave7 S4-5: runSetWebhookSecretFlow --from-file resolves relative path aga
       "/cloud-webhooks/webhooks/set-secret": (body) => {
         sentSecret = body?.secret;
         return {
-          webhook_json: JSON.stringify({ webhook_id: "wh-w7-s45", type: "WEBHOOK_TYPE_GITHUB", active: true }),
+          webhook_json: JSON.stringify({
+            webhook_id: "wh-w7-s45",
+            type: "WEBHOOK_TYPE_GITHUB",
+            active: true,
+          }),
         };
       },
     });
@@ -5455,7 +7485,10 @@ test("wave7 S4-5: runSetWebhookSecretFlow --from-file resolves relative path aga
     );
     assert.equal(res?.webhookId, "wh-w7-s45");
     assert.equal(sentSecret, secret);
-    assert.ok(approvalPrompt?.full?.includes(realAbsFile), `expected resolved path ${realAbsFile} in approval prompt`);
+    assert.ok(
+      approvalPrompt?.full?.includes(realAbsFile),
+      `expected resolved path ${realAbsFile} in approval prompt`,
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

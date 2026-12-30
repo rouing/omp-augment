@@ -89,8 +89,7 @@ export type CosmosListSpacesResult = MaybeUnavailable<{
 
 /** Mutually exclusive execution routing target: either a daemon pool or a specific daemon VM. */
 export type CosmosRoutingTarget =
-  | { poolId: string; daemonVmId?: never }
-  | { daemonVmId: string; poolId?: never };
+  { poolId: string; daemonVmId?: never } | { daemonVmId: string; poolId?: never };
 
 export interface CosmosCloneRepo {
   owner: string;

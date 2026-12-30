@@ -553,7 +553,9 @@ async function prepareResidentDelete(
     { label: "Resource Type", value: "resident", exact: true },
     {
       label: "Mode",
-      value: isHardDelete ? "PERMANENT HARD DELETE (cannot be restored)" : "Soft delete (restorable)",
+      value: isHardDelete
+        ? "PERMANENT HARD DELETE (cannot be restored)"
+        : "Soft delete (restorable)",
     },
     { label: "Resident ID", value: resident.residentId, exact: true },
     { label: "Name", value: resident.config?.name ?? "(unnamed)", exact: true },
@@ -579,7 +581,10 @@ async function prepareResidentDelete(
       return {
         deletedIds: res.deletedResidentIds,
         failedIds: res.failedResidentIds,
-        lists: { deletedResidentIds: res.deletedResidentIds, failedResidentIds: res.failedResidentIds },
+        lists: {
+          deletedResidentIds: res.deletedResidentIds,
+          failedResidentIds: res.failedResidentIds,
+        },
       };
     },
   });
@@ -777,7 +782,9 @@ async function prepareBaseImageDelete(
   );
   const baseImage = env?.baseImage;
   if ((env && env.summary.id !== imageId) || (baseImage && baseImage.imageId !== imageId)) {
-    throw new Error(`Preflight base image ID mismatch for requested ID ${cleanId(imageId)}; aborting.`);
+    throw new Error(
+      `Preflight base image ID mismatch for requested ID ${cleanId(imageId)}; aborting.`,
+    );
   }
   const spaceMismatch = checkFetchedSpaceMatch("base_image", input.spaceId, baseImage?.spaceId);
   if (spaceMismatch) return spaceMismatch;
@@ -796,9 +803,14 @@ async function prepareBaseImageDelete(
     },
     {
       label: "Resource Version",
-      value: baseImage?.resourceVersion !== undefined ? String(baseImage.resourceVersion) : "(unknown)",
+      value:
+        baseImage?.resourceVersion !== undefined ? String(baseImage.resourceVersion) : "(unknown)",
     },
-    { label: "Status", value: baseImage?.status ?? env?.summary.status ?? "(unknown)", exact: true },
+    {
+      label: "Status",
+      value: baseImage?.status ?? env?.summary.status ?? "(unknown)",
+      exact: true,
+    },
     { label: "Space ID", value: baseImage?.spaceId ?? "(none)", exact: true },
   ];
   return preparedMutation({
@@ -889,7 +901,9 @@ async function prepareSpaceDelete(
   const spaceId = validateRequiredId(input.id, "id");
   const listed = await listSpaces(transport, signal);
   const space =
-    listed?.unavailable !== true ? listed?.spaces.find((item) => item.spaceId === spaceId) : undefined;
+    listed?.unavailable !== true
+      ? listed?.spaces.find((item) => item.spaceId === spaceId)
+      : undefined;
   if (listed && listed.unavailable !== true && !space) {
     throw new Error(`Space ${cleanId(spaceId)} was not found.`);
   }
@@ -949,7 +963,9 @@ async function prepareProjectDelete(
     throw err;
   });
   if (project && project.projectId !== projectId) {
-    throw new Error(`Preflight project ID mismatch for requested ID ${cleanId(projectId)}; aborting.`);
+    throw new Error(
+      `Preflight project ID mismatch for requested ID ${cleanId(projectId)}; aborting.`,
+    );
   }
   const fields: ApprovalPromptField[] = [
     { label: "Resource Type", value: "project", exact: true },
@@ -1035,7 +1051,9 @@ async function prepareNetworkArchive(
   // Intentionally never read fetched.setupUrl; archive prompts/results must never expose it.
   const network = fetched?.network;
   if (network && network.tunnelId !== networkId) {
-    throw new Error(`Preflight network ID mismatch for requested ID ${cleanId(networkId)}; aborting.`);
+    throw new Error(
+      `Preflight network ID mismatch for requested ID ${cleanId(networkId)}; aborting.`,
+    );
   }
   const activeCaCount = fetched
     ? fetched.cas.filter((ca) => (ca.status ?? "").toUpperCase() === "ACTIVE").length
@@ -1045,9 +1063,15 @@ async function prepareNetworkArchive(
     { label: "Network ID", value: networkId, exact: true },
     { label: "Name", value: network?.name ?? "(unknown)", exact: true },
     { label: "Status", value: network?.status ?? "(unknown)", exact: true },
-    { label: "Version", value: network?.version !== undefined ? String(network.version) : "(unknown)" },
+    {
+      label: "Version",
+      value: network?.version !== undefined ? String(network.version) : "(unknown)",
+    },
     { label: "Source CIDRs", value: network ? String(network.sourceCidrs.length) : "(unknown)" },
-    { label: "Active CAs", value: activeCaCount !== undefined ? String(activeCaCount) : "(unknown)" },
+    {
+      label: "Active CAs",
+      value: activeCaCount !== undefined ? String(activeCaCount) : "(unknown)",
+    },
   ];
   return preparedMutation({
     prompt: buildDeletePrompt(fields, { actionLabel: "Archive Private Network" }),

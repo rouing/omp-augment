@@ -179,8 +179,7 @@ type EnvMenuItem =
   | { readonly kind: "toggle_deleted" };
 
 type TunnelMenuItem =
-  | { readonly kind: "tunnel"; readonly tunnel: CosmosTunnel }
-  | { readonly kind: "open" };
+  { readonly kind: "tunnel"; readonly tunnel: CosmosTunnel } | { readonly kind: "open" };
 
 type NetworkMenuItem =
   | { readonly kind: "network"; readonly network: CosmosPrivateNetwork }
@@ -238,7 +237,10 @@ function notifyNetworkMutationAck(
   successMessage: string,
 ): void {
   if (!ack.recognized) {
-    ctx.ui?.notify?.(cleanOneLine(ack.message, "succeeded, response shape unrecognized"), "warning");
+    ctx.ui?.notify?.(
+      cleanOneLine(ack.message, "succeeded, response shape unrecognized"),
+      "warning",
+    );
     return;
   }
   ctx.ui?.notify?.(successMessage, "info");
@@ -262,7 +264,8 @@ function isAmbiguousStartError(err: unknown, opSignal: AbortSignal): boolean {
       err.code === "NETWORK_ERROR"
     );
   }
-  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) return true;
+  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"))
+    return true;
   if (err instanceof TypeError) return true;
   return hasAmbiguousNetworkCode(err);
 }
@@ -346,15 +349,22 @@ async function promptYesNo(
   );
 }
 
-function formatBudgetedDetailLines(value: unknown, isSecretKey?: (key: string) => boolean): string[] {
+function formatBudgetedDetailLines(
+  value: unknown,
+  isSecretKey?: (key: string) => boolean,
+): string[] {
   const redacted = redactCosmosSecretObject(value, MAX_REDACT_DEPTH, isSecretKey);
   const json = JSON.stringify(redacted, null, 2) ?? "null";
-  return clipTextToBudget(neutralizeUntrustedMarkers(json), MAX_TRANSCRIPT_TOTAL_CHARS).text.split("\n");
+  return clipTextToBudget(neutralizeUntrustedMarkers(json), MAX_TRANSCRIPT_TOTAL_CHARS).text.split(
+    "\n",
+  );
 }
 
 // --- Execution target picker (shared with sessions/experts flows) ---
 
-function formatEnvironmentItem(env: CosmosCloudEnvironment): CosmosListItem<CosmosCloudEnvironment> {
+function formatEnvironmentItem(
+  env: CosmosCloudEnvironment,
+): CosmosListItem<CosmosCloudEnvironment> {
   const baseName = cleanOneLine(env.displayName || env.id, env.id, 60);
   if (env.kind === "daemon_pool") {
     const online = env.poolStatus?.daemonsOnline ?? "?";
@@ -368,7 +378,9 @@ function formatEnvironmentItem(env: CosmosCloudEnvironment): CosmosListItem<Cosm
     };
   }
   if (env.kind === "daemon") {
-    const workspace = env.unpooled?.workspacePath ? cleanOneLine(env.unpooled.workspacePath, "", 80) : "unknown";
+    const workspace = env.unpooled?.workspacePath
+      ? cleanOneLine(env.unpooled.workspacePath, "", 80)
+      : "unknown";
     const current = env.unpooled?.currentAgentCount ?? "?";
     const max = env.unpooled?.maxAgents ?? "?";
     const vmId = env.unpooled?.vmId ?? env.id;
@@ -379,7 +391,10 @@ function formatEnvironmentItem(env: CosmosCloudEnvironment): CosmosListItem<Cosm
       value: env,
     };
   }
-  const versionPart = env.currentVersion !== undefined ? ` · v${cleanOneLine(String(env.currentVersion), "", 20)}` : "";
+  const versionPart =
+    env.currentVersion !== undefined
+      ? ` · v${cleanOneLine(String(env.currentVersion), "", 20)}`
+      : "";
   return {
     label: `${baseName} [base image — info only]`,
     description: `informational only (not selectable)${versionPart} · id:${cleanOneLine(env.id)}`,
@@ -414,8 +429,16 @@ async function promptManualExecutionTarget(
     ctx,
     "Manual Execution Target",
     [
-      { label: "Enter pool ID manually", description: "Route Expert launch to a specific daemon pool", value: "pool" },
-      { label: "Enter daemon VM ID manually", description: "Route Expert launch to a specific daemon VM", value: "daemon" },
+      {
+        label: "Enter pool ID manually",
+        description: "Route Expert launch to a specific daemon pool",
+        value: "pool",
+      },
+      {
+        label: "Enter daemon VM ID manually",
+        description: "Route Expert launch to a specific daemon VM",
+        value: "daemon",
+      },
       { label: "Cancel", description: "Do not set a custom target", value: "cancel" },
     ],
     { noun: "target options", signal: opSignal },
@@ -501,7 +524,11 @@ export async function pickExecutionTarget(
       const reason = res.unavailable
         ? "Cloud environments are unavailable on this tenant."
         : "No cloud environments were returned for this Space.";
-      return promptManualExecutionTarget(ctx, `${reason} Enter a target ID manually or cancel.`, opSignal);
+      return promptManualExecutionTarget(
+        ctx,
+        `${reason} Enter a target ID manually or cancel.`,
+        opSignal,
+      );
     }
     environments = res.environments;
   } catch (err) {
@@ -533,9 +560,13 @@ export async function pickExecutionTarget(
       lines: [
         `ID: ${cleanOneLine(picked.id)}`,
         `Kind: ${cleanOneLine(picked.kind)} (informational only — cannot be selected as a routing target)`,
-        ...(picked.currentVersion !== undefined ? [`Version: ${cleanOneLine(String(picked.currentVersion))}`] : []),
+        ...(picked.currentVersion !== undefined
+          ? [`Version: ${cleanOneLine(String(picked.currentVersion))}`]
+          : []),
         ...(picked.status ? [`Status: ${cleanOneLine(picked.status)}`] : []),
-        ...(picked.description ? [`Description: ${cleanOneLine(picked.description, "", 400)}`] : []),
+        ...(picked.description
+          ? [`Description: ${cleanOneLine(picked.description, "", 400)}`]
+          : []),
       ],
       backLabel: "Back to targets",
       signal: opSignal,
@@ -570,7 +601,9 @@ function serializeReposPrefill(repos: readonly CosmosBaseImageRepo[] | undefined
   return !repos || repos.length === 0 ? "" : JSON.stringify(repos, null, 2);
 }
 
-function parseReposJson(trimmed: string): { ok: true; repos: CosmosBaseImageRepo[] } | { ok: false; error: string } {
+function parseReposJson(
+  trimmed: string,
+): { ok: true; repos: CosmosBaseImageRepo[] } | { ok: false; error: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
@@ -582,7 +615,10 @@ function parseReposJson(trimmed: string): { ok: true; repos: CosmosBaseImageRepo
   for (let i = 0; i < parsed.length; i++) {
     const item: unknown = parsed[i];
     if (!isRecord(item) || typeof item.owner !== "string" || typeof item.name !== "string") {
-      return { ok: false, error: `Invalid repos[${i}]: expected {owner, name, branch?, host?, project?}.` };
+      return {
+        ok: false,
+        error: `Invalid repos[${i}]: expected {owner, name, branch?, host?, project?}.`,
+      };
     }
     const owner = item.owner.trim();
     const name = item.name.trim();
@@ -603,7 +639,9 @@ function parseReposJson(trimmed: string): { ok: true; repos: CosmosBaseImageRepo
   return { ok: true, repos };
 }
 
-function parseReposText(raw: string): { ok: true; repos: CosmosBaseImageRepo[] } | { ok: false; error: string } {
+function parseReposText(
+  raw: string,
+): { ok: true; repos: CosmosBaseImageRepo[] } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { ok: true, repos: [] };
   if (trimmed.startsWith("[")) return parseReposJson(trimmed);
@@ -619,7 +657,13 @@ function parseReposText(raw: string): { ok: true; repos: CosmosBaseImageRepo[] }
     const [seg0, seg1, seg2] = segments;
     if (!hasEmptySegment && segments.length === 2 && seg0 !== undefined && seg1 !== undefined) {
       repos.push({ owner: seg0, name: seg1, ...(branch ? { branch } : {}) });
-    } else if (!hasEmptySegment && segments.length === 3 && seg0 !== undefined && seg1 !== undefined && seg2 !== undefined) {
+    } else if (
+      !hasEmptySegment &&
+      segments.length === 3 &&
+      seg0 !== undefined &&
+      seg1 !== undefined &&
+      seg2 !== undefined
+    ) {
       repos.push({ host: seg0, owner: seg1, name: seg2, ...(branch ? { branch } : {}) });
     } else {
       return {
@@ -670,8 +714,12 @@ function formatBaseImageDetailLines(img: BaseImageDisplay): string[] {
     `Env Var Names: ${img.envVarNames.length > 0 ? img.envVarNames.map((n) => cleanOneLine(n)).join(", ") : "(none)"}`,
     `Tags: ${formatTagsSummary(img.tags)}`,
     ...(img.baseImage ? [`Base Image: ${cleanOneLine(img.baseImage)}`] : []),
-    ...(img.refreshEnabled !== undefined ? [`Refresh Enabled: ${img.refreshEnabled ? "yes" : "no"}`] : []),
-    ...(img.sandboxProviderId ? [`Sandbox Provider ID: ${cleanOneLine(img.sandboxProviderId)}`] : []),
+    ...(img.refreshEnabled !== undefined
+      ? [`Refresh Enabled: ${img.refreshEnabled ? "yes" : "no"}`]
+      : []),
+    ...(img.sandboxProviderId
+      ? [`Sandbox Provider ID: ${cleanOneLine(img.sandboxProviderId)}`]
+      : []),
     ...(img.description ? [`Description: ${cleanOneLine(img.description, "", 400)}`] : []),
   ];
 }
@@ -690,8 +738,11 @@ function formatOperationDetailLines(op: CosmosEnvironmentOperation): string[] {
     lines.push(`Result Resource Version: ${String(op.result.resourceVersion)}`);
   }
   if (op.error) {
-    lines.push(`Error Code: ${String(op.error.code)} (retryable: ${op.error.retryable ? "yes" : "no"})`);
-    const safeMsg = op.error.message.trim().length > 0 ? sanitizeCosmosErrorMessage(op.error.message) : "(none)";
+    lines.push(
+      `Error Code: ${String(op.error.code)} (retryable: ${op.error.retryable ? "yes" : "no"})`,
+    );
+    const safeMsg =
+      op.error.message.trim().length > 0 ? sanitizeCosmosErrorMessage(op.error.message) : "(none)";
     lines.push(`Error Message: ${cleanOneLine(safeMsg, "(none)", 400)}`);
   }
   if (op.createdAt) lines.push(`Created At: ${cleanOneLine(op.createdAt)}`);
@@ -787,7 +838,10 @@ function toEnvironmentSummaryDisplay(raw: unknown): EnvironmentSummaryDisplay {
   };
 }
 
-function toBaseImageDisplay(raw: unknown, safeTags: Readonly<Record<string, string>>): BaseImageDisplay {
+function toBaseImageDisplay(
+  raw: unknown,
+  safeTags: Readonly<Record<string, string>>,
+): BaseImageDisplay {
   const obj: JsonRecord = isPlainObject(raw) ? raw : {};
   const repos = Array.isArray(obj.repos)
     ? obj.repos.filter(isPlainObject).map((r) => ({
@@ -920,13 +974,18 @@ async function watchEnvironmentOperation(
   }
 
   if (res.outcome === "succeeded") {
-    const versionPart = res.operation?.result?.version ? ` (version ${cleanOneLine(res.operation.result.version)})` : "";
+    const versionPart = res.operation?.result?.version
+      ? ` (version ${cleanOneLine(res.operation.result.version)})`
+      : "";
     ctx.ui?.notify?.(`${cleanOneLine(label)} succeeded${versionPart}.`, "info");
     return res;
   }
   if (res.outcome === "failed") {
     const rawErr = res.operation?.error?.message;
-    const msg = rawErr && rawErr.trim().length > 0 ? `: ${cleanOneLine(sanitizeCosmosErrorMessage(rawErr), "", 240)}` : "";
+    const msg =
+      rawErr && rawErr.trim().length > 0
+        ? `: ${cleanOneLine(sanitizeCosmosErrorMessage(rawErr), "", 240)}`
+        : "";
     ctx.ui?.notify?.(`${cleanOneLine(label)} failed${msg}`, "error");
     return res;
   }
@@ -935,9 +994,10 @@ async function watchEnvironmentOperation(
     return res;
   }
   if (res.outcome === "aborted") return res;
-  const reason = res.outcome === "unknownStateLimit"
-    ? "reported unknown state repeatedly"
-    : "timed out while still running";
+  const reason =
+    res.outcome === "unknownStateLimit"
+      ? "reported unknown state repeatedly"
+      : "timed out while still running";
   const next = await pickFromList(
     ctx,
     `Operation ${cleanOneLine(operationId, operationId, 48)} ${reason}`,
@@ -972,7 +1032,9 @@ async function runCancelOperationFlow(
         ? `Cancel requested for ${cleanOneLine(operationId)} (state: ${cleanOneLine(res.operation.state)}).`
         : undefined,
   });
-  return outcome.executed && outcome.result.kind === "operation" ? outcome.result.operation : undefined;
+  return outcome.executed && outcome.result.kind === "operation"
+    ? outcome.result.operation
+    : undefined;
 }
 
 async function runEnvMutationWithWatch(opts: {
@@ -1015,7 +1077,10 @@ async function runEnvMutationWithWatch(opts: {
 async function collectEnvVarUpserts(
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
-): Promise<{ readonly ok: true; readonly upserts: CosmosEnvVarUpsert[] } | { readonly ok: false; readonly reason: string }> {
+): Promise<
+  | { readonly ok: true; readonly upserts: CosmosEnvVarUpsert[] }
+  | { readonly ok: false; readonly reason: string }
+> {
   const upserts: CosmosEnvVarUpsert[] = [];
   const clearAll = () => {
     for (const entry of upserts) entry.value = "";
@@ -1024,7 +1089,9 @@ async function collectEnvVarUpserts(
   for (;;) {
     const rawName = await promptOptionalLineInput(
       ctx,
-      upserts.length === 0 ? "Env var name (blank to skip)" : "Another env var name (blank when done)",
+      upserts.length === 0
+        ? "Env var name (blank to skip)"
+        : "Another env var name (blank when done)",
       { placeholder: "MY_SECRET_VAR", signal: opSignal },
     );
     if (rawName.cancelled) {
@@ -1037,7 +1104,12 @@ async function collectEnvVarUpserts(
       clearAll();
       return { ok: false, reason: `Invalid env var name: must match ${ENV_VAR_NAME_RE.source}.` };
     }
-    const secretRes = await requestMaskedSecretInput(ctx, `Value for ${name} (masked — TUI only)`, undefined, opSignal);
+    const secretRes = await requestMaskedSecretInput(
+      ctx,
+      `Value for ${name} (masked — TUI only)`,
+      undefined,
+      opSignal,
+    );
     if (!secretRes.ok) {
       clearAll();
       return { ok: false, reason: secretRes.reason };
@@ -1045,7 +1117,10 @@ async function collectEnvVarUpserts(
     const trimmedSecret = secretRes.value.trim();
     if (trimmedSecret === REDACTED_VALUE || REDACTION_MARKER_RE.test(trimmedSecret)) {
       clearAll();
-      return { ok: false, reason: "Rejected placeholder secret value (cannot store redaction marker)." };
+      return {
+        ok: false,
+        reason: "Rejected placeholder secret value (cannot store redaction marker).",
+      };
     }
     upserts.push({ name, value: secretRes.value });
   }
@@ -1072,14 +1147,21 @@ async function runUpsertBaseImageEnvVarFlow(
         namePlaceholder: "MY_SECRET_VAR",
       });
       if (!entryOutcome.ok) return entryOutcome;
-      const entry: CosmosEnvVarUpsert = { name: entryOutcome.prepared.name, value: entryOutcome.prepared.value };
+      const entry: CosmosEnvVarUpsert = {
+        name: entryOutcome.prepared.name,
+        value: entryOutcome.prepared.value,
+      };
       preparedRef.entry = entry;
       return preparedMutation({
         prompt: {
           actionLabel: "Upsert Base Image Env Var (TUI-only)",
           fields: [
             { label: "Image ID", value: img.imageId, exact: true },
-            { label: "Expected Resource Version", value: String(expectedResourceVersion), exact: true },
+            {
+              label: "Expected Resource Version",
+              value: String(expectedResourceVersion),
+              exact: true,
+            },
             { label: "Current Env Var Names", value: "", kind: "json", json: img.envVarNames },
             { label: "Env Var Name", value: entry.name, exact: true },
             { label: "Env Var Value", value: MASKED_SECRET_APPROVAL_PLACEHOLDER },
@@ -1175,7 +1257,8 @@ async function runManageBaseImageEnvVarsFlow(
       ctx,
       transport,
       opSignal,
-      notifyMessage: () => `Deleted env var ${cleanOneLine(varName)} from ${cleanOneLine(img.imageId)}.`,
+      notifyMessage: () =>
+        `Deleted env var ${cleanOneLine(varName)} from ${cleanOneLine(img.imageId)}.`,
     });
     return;
   }
@@ -1186,7 +1269,10 @@ async function promptOptionalReposEdit(
   ctx: CosmosCommandContextLike,
   currentRepos: readonly CosmosBaseImageRepo[] | undefined,
   opSignal: AbortSignal,
-): Promise<{ readonly cancelled: true } | { readonly cancelled: false; readonly value: CosmosBaseImageRepo[] | undefined }> {
+): Promise<
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly value: CosmosBaseImageRepo[] | undefined }
+> {
   const prefill = serializeReposPrefill(currentRepos);
   const raw = await promptTextContent(
     ctx,
@@ -1194,7 +1280,10 @@ async function promptOptionalReposEdit(
     prefill,
     opSignal,
     prefill.length > 0
-      ? { inputPlaceholder: "Leave blank to keep current, or enter [] / JSON…", blankKeepsPrefill: true }
+      ? {
+          inputPlaceholder: "Leave blank to keep current, or enter [] / JSON…",
+          blankKeepsPrefill: true,
+        }
       : undefined,
   );
   if (raw === undefined || opSignal.aborted) return { cancelled: true };
@@ -1211,7 +1300,10 @@ async function promptOptionalTagsEdit(
   ctx: CosmosCommandContextLike,
   currentTags: Readonly<Record<string, string>>,
   opSignal: AbortSignal,
-): Promise<{ readonly cancelled: true } | { readonly cancelled: false; readonly value: Record<string, string> | undefined }> {
+): Promise<
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly value: Record<string, string> | undefined }
+> {
   const prefill = serializeTagsPrefill(currentTags);
   const raw = await promptTextContent(
     ctx,
@@ -1219,7 +1311,10 @@ async function promptOptionalTagsEdit(
     prefill,
     opSignal,
     prefill.length > 0
-      ? { inputPlaceholder: "Leave blank to keep current, or enter {} / JSON…", blankKeepsPrefill: true }
+      ? {
+          inputPlaceholder: "Leave blank to keep current, or enter {} / JSON…",
+          blankKeepsPrefill: true,
+        }
       : undefined,
   );
   if (raw === undefined || opSignal.aborted) return { cancelled: true };
@@ -1272,10 +1367,13 @@ async function runEditBaseImageFlow(
   const nextRepos = reposRes.value;
   const nextTags = tagsRes.value;
   const nextDisplayName =
-    displayNameRes.value !== undefined && displayNameRes.value !== img.displayName ? displayNameRes.value : undefined;
+    displayNameRes.value !== undefined && displayNameRes.value !== img.displayName
+      ? displayNameRes.value
+      : undefined;
   const nextDescription =
     descRes.value !== undefined && descRes.value !== img.description ? descRes.value : undefined;
-  const nextVisibility = visChoice === "keep" || visChoice === img.visibility ? undefined : visChoice;
+  const nextVisibility =
+    visChoice === "keep" || visChoice === img.visibility ? undefined : visChoice;
   if (
     nextDisplayName === undefined &&
     nextDescription === undefined &&
@@ -1348,12 +1446,19 @@ async function runCreateBaseImageWithSecrets(
             { label: "Base Image Ref", value: draft.baseImage ?? "(default)" },
             { label: "Refresh Enabled", value: draft.refreshEnabled ? "yes" : "no" },
             { label: "Space ID", value: draft.spaceId ?? "(none)", exact: true },
-            { label: "Registry Credential", value: draft.registryCredentialName ?? "(none)", exact: true },
+            {
+              label: "Registry Credential",
+              value: draft.registryCredentialName ?? "(none)",
+              exact: true,
+            },
             { label: "Repos", value: formatReposSummary(draft.repos) },
             { label: "Tags", value: formatTagsSummary(draft.tags) },
             {
               label: "Secret Env Var Names (TUI-only)",
-              value: collected.upserts.length > 0 ? collected.upserts.map((e) => e.name).join(", ") : "(none)",
+              value:
+                collected.upserts.length > 0
+                  ? collected.upserts.map((e) => e.name).join(", ")
+                  : "(none)",
             },
             { label: "Idempotency Key", value: draft.idempotencyKey, exact: true },
           ],
@@ -1363,21 +1468,28 @@ async function runCreateBaseImageWithSecrets(
           const payloadEnvVars = collected.upserts.map((e) => ({ name: e.name, value: e.value }));
           clearRef();
           try {
-            return await runWithSameKeyRetry(ctx, "Create base image", draft.idempotencyKey, dispatchSignal, (key) =>
-              startCreateBaseImage(transport, {
-                displayName: draft.displayName,
-                ...(draft.description ? { description: draft.description } : {}),
-                visibility: draft.visibility,
-                ...(draft.baseImage ? { baseImage: draft.baseImage } : {}),
-                refreshEnabled: draft.refreshEnabled,
-                ...(draft.repos.length > 0 ? { repos: draft.repos } : {}),
-                ...(payloadEnvVars.length > 0 ? { envVarUpserts: payloadEnvVars } : {}),
-                ...(Object.keys(draft.tags).length > 0 ? { tags: draft.tags } : {}),
-                ...(draft.spaceId ? { spaceId: draft.spaceId } : {}),
-                ...(draft.registryCredentialName ? { registryCredentialName: draft.registryCredentialName } : {}),
-                idempotencyKey: key,
-                signal: dispatchSignal,
-              }),
+            return await runWithSameKeyRetry(
+              ctx,
+              "Create base image",
+              draft.idempotencyKey,
+              dispatchSignal,
+              (key) =>
+                startCreateBaseImage(transport, {
+                  displayName: draft.displayName,
+                  ...(draft.description ? { description: draft.description } : {}),
+                  visibility: draft.visibility,
+                  ...(draft.baseImage ? { baseImage: draft.baseImage } : {}),
+                  refreshEnabled: draft.refreshEnabled,
+                  ...(draft.repos.length > 0 ? { repos: draft.repos } : {}),
+                  ...(payloadEnvVars.length > 0 ? { envVarUpserts: payloadEnvVars } : {}),
+                  ...(Object.keys(draft.tags).length > 0 ? { tags: draft.tags } : {}),
+                  ...(draft.spaceId ? { spaceId: draft.spaceId } : {}),
+                  ...(draft.registryCredentialName
+                    ? { registryCredentialName: draft.registryCredentialName }
+                    : {}),
+                  idempotencyKey: key,
+                  signal: dispatchSignal,
+                }),
             );
           } finally {
             for (const e of payloadEnvVars) e.value = "";
@@ -1411,18 +1523,29 @@ async function promptCreateBaseImageDraft(
   opSignal: AbortSignal,
   defaultSpaceId?: string,
 ): Promise<{ readonly draft: CreateBaseImageDraft; readonly addEnvVars: boolean } | undefined> {
-  const displayName = await promptRequiredLineInput(ctx, "Base image display name", { placeholder: "my-env", signal: opSignal, displayName: true });
+  const displayName = await promptRequiredLineInput(ctx, "Base image display name", {
+    placeholder: "my-env",
+    signal: opSignal,
+    displayName: true,
+  });
   if (!displayName) return undefined;
-  const descRes = await promptOptionalLineInput(ctx, "Description (optional)", { signal: opSignal });
+  const descRes = await promptOptionalLineInput(ctx, "Description (optional)", {
+    signal: opSignal,
+  });
   if (descRes.cancelled) return undefined;
   const visChoice = await pickFromList<CosmosBaseImageVisibility>(
     ctx,
     "Visibility",
-    [{ label: "tenant", value: "tenant" }, { label: "user", value: "user" }],
+    [
+      { label: "tenant", value: "tenant" },
+      { label: "user", value: "user" },
+    ],
     { noun: "visibility", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
   );
   if (!visChoice || opSignal.aborted) return undefined;
-  const baseImageRes = await promptOptionalLineInput(ctx, "Base image ref (optional)", { signal: opSignal });
+  const baseImageRes = await promptOptionalLineInput(ctx, "Base image ref (optional)", {
+    signal: opSignal,
+  });
   if (baseImageRes.cancelled) return undefined;
   const refreshEnabled = await promptYesNo(ctx, "Enable automatic refresh?", "Yes", "No", opSignal);
   if (refreshEnabled === undefined || opSignal.aborted) return undefined;
@@ -1432,16 +1555,28 @@ async function promptCreateBaseImageDraft(
     { placeholder: defaultSpaceId ?? "", signal: opSignal },
   );
   if (spaceRes.cancelled) return undefined;
-  const regCredRes = await promptOptionalLineInput(ctx, "Registry credential name (optional)", { signal: opSignal });
+  const regCredRes = await promptOptionalLineInput(ctx, "Registry credential name (optional)", {
+    signal: opSignal,
+  });
   if (regCredRes.cancelled) return undefined;
-  const reposRaw = await promptTextContent(ctx, "Repositories (optional — owner/name[@branch] per line)", "", opSignal);
+  const reposRaw = await promptTextContent(
+    ctx,
+    "Repositories (optional — owner/name[@branch] per line)",
+    "",
+    opSignal,
+  );
   if (reposRaw === undefined || opSignal.aborted) return undefined;
   const parsedRepos = parseReposText(reposRaw);
   if (!parsedRepos.ok) {
     ctx.ui?.notify?.(parsedRepos.error, "warning");
     return undefined;
   }
-  const tagsRaw = await promptTextContent(ctx, "Tags (optional — key=value per line)", "", opSignal);
+  const tagsRaw = await promptTextContent(
+    ctx,
+    "Tags (optional — key=value per line)",
+    "",
+    opSignal,
+  );
   if (tagsRaw === undefined || opSignal.aborted) return undefined;
   let tags: Record<string, string>;
   try {
@@ -1450,7 +1585,13 @@ async function promptCreateBaseImageDraft(
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
     return undefined;
   }
-  const addEnvVars = await promptYesNo(ctx, "Add TUI-only secret env vars?", "Yes (masked input)", "No", opSignal);
+  const addEnvVars = await promptYesNo(
+    ctx,
+    "Add TUI-only secret env vars?",
+    "Yes (masked input)",
+    "No",
+    opSignal,
+  );
   if (addEnvVars === undefined || opSignal.aborted) return undefined;
   return {
     addEnvVars,
@@ -1495,7 +1636,9 @@ async function runCreateBaseImageFlow(
       ...(draft.repos.length > 0 ? { repos: draft.repos } : {}),
       ...(Object.keys(draft.tags).length > 0 ? { tags: draft.tags } : {}),
       ...(draft.spaceId ? { spaceId: draft.spaceId } : {}),
-      ...(draft.registryCredentialName ? { registryCredentialName: draft.registryCredentialName } : {}),
+      ...(draft.registryCredentialName
+        ? { registryCredentialName: draft.registryCredentialName }
+        : {}),
       idempotencyKey: draft.idempotencyKey,
     },
     retryLabel: "Create base image",
@@ -1515,11 +1658,19 @@ async function runRebuildBaseImageAction(
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const baseRefRes = await promptOptionalLineInput(ctx, "Base image ref override (optional)", { signal: opSignal });
+  const baseRefRes = await promptOptionalLineInput(ctx, "Base image ref override (optional)", {
+    signal: opSignal,
+  });
   if (baseRefRes.cancelled) return;
-  const regRes = await promptOptionalLineInput(ctx, "Registry credential name (optional)", { signal: opSignal });
+  const regRes = await promptOptionalLineInput(ctx, "Registry credential name (optional)", {
+    signal: opSignal,
+  });
   if (regRes.cancelled) return;
-  const provRes = await promptOptionalLineInput(ctx, "Provision script? (leave blank to skip, type 'edit' to open editor)", { signal: opSignal });
+  const provRes = await promptOptionalLineInput(
+    ctx,
+    "Provision script? (leave blank to skip, type 'edit' to open editor)",
+    { signal: opSignal },
+  );
   if (provRes.cancelled) return;
   let provisionScript: string | undefined;
   if (provRes.value?.toLowerCase() === "edit") {
@@ -1601,7 +1752,10 @@ async function runReconcileReposAction(
     reposPrefill,
     opSignal,
     reposPrefill.length > 0
-      ? { inputPlaceholder: "Leave blank to keep current, or enter [] / JSON…", blankKeepsPrefill: true }
+      ? {
+          inputPlaceholder: "Leave blank to keep current, or enter [] / JSON…",
+          blankKeepsPrefill: true,
+        }
       : undefined,
   );
   if (reposRaw === undefined || opSignal.aborted) return;
@@ -1620,8 +1774,12 @@ async function runReconcileReposAction(
       action: "reconcile_repositories",
       environmentId: img.imageId,
       idempotencyKey,
-      ...(img.resourceVersion !== undefined ? { expectedResourceVersion: img.resourceVersion } : {}),
-      ...(img.currentVersion !== undefined ? { expectedCurrentVersion: String(img.currentVersion) } : {}),
+      ...(img.resourceVersion !== undefined
+        ? { expectedResourceVersion: img.resourceVersion }
+        : {}),
+      ...(img.currentVersion !== undefined
+        ? { expectedCurrentVersion: String(img.currentVersion) }
+        : {}),
       ...(nextRepos !== undefined ? { repos: nextRepos } : {}),
     },
     retryLabel: "Reconcile repos",
@@ -1714,7 +1872,11 @@ async function runDuplicateBaseImageAction(
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const newName = await promptRequiredLineInput(ctx, "New display name", { placeholder: `${img.displayName}-copy`, signal: opSignal, displayName: true });
+  const newName = await promptRequiredLineInput(ctx, "New display name", {
+    placeholder: `${img.displayName}-copy`,
+    signal: opSignal,
+    displayName: true,
+  });
   if (!newName) return;
   const visChoice = await pickFromList<VisibilityChoice>(
     ctx,
@@ -1740,7 +1902,8 @@ async function runDuplicateBaseImageAction(
     ctx,
     transport,
     opSignal,
-    notifyMessage: (res) => (res.kind === "base_image" ? `Duplicated to ${cleanOneLine(res.image.imageId)}.` : undefined),
+    notifyMessage: (res) =>
+      res.kind === "base_image" ? `Duplicated to ${cleanOneLine(res.image.imageId)}.` : undefined,
   });
 }
 
@@ -1766,7 +1929,14 @@ async function runActiveOperationAction(
     signal: opSignal,
   });
   if (opAction === "accept") {
-    await watchEnvironmentOperation(transport, ctx, deps, opSignal, op.operationId, `Op ${op.operationType}`);
+    await watchEnvironmentOperation(
+      transport,
+      ctx,
+      deps,
+      opSignal,
+      op.operationId,
+      `Op ${op.operationType}`,
+    );
   } else if (opAction === "cancel") {
     await runCancelOperationFlow(transport, ctx, deps, opSignal, op.operationId);
   }
@@ -1831,7 +2001,9 @@ async function dispatchBaseImageAction(
         transport,
         opSignal,
         notifyMessage: (res) =>
-          res.kind === "base_image" ? `Restored base image ${cleanOneLine(res.image.imageId)}.` : undefined,
+          res.kind === "base_image"
+            ? `Restored base image ${cleanOneLine(res.image.imageId)}.`
+            : undefined,
       });
       return "continue";
     case "delete": {
@@ -1903,7 +2075,10 @@ async function promptPoolConnectorXor(
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
   modeKind: PoolConnectorXorMode,
-): Promise<{ cancelled: true } | { cancelled: false; connectorUserId?: string; connectorServiceAccount?: string }> {
+): Promise<
+  | { cancelled: true }
+  | { cancelled: false; connectorUserId?: string; connectorServiceAccount?: string }
+> {
   const options: Array<CosmosListItem<PoolConnectorSelection>> = [
     modeKind === "edit"
       ? { label: "Keep current connector", value: "keep" }
@@ -1919,10 +2094,18 @@ async function promptPoolConnectorXor(
   if (!mode || opSignal.aborted) return { cancelled: true };
   if (mode === "keep" || mode === "none") return { cancelled: false };
   if (mode === "user") {
-    const userId = await promptRequiredLineInput(ctx, "Connector user ID", { placeholder: "user-id", signal: opSignal, id: true });
+    const userId = await promptRequiredLineInput(ctx, "Connector user ID", {
+      placeholder: "user-id",
+      signal: opSignal,
+      id: true,
+    });
     return userId ? { cancelled: false, connectorUserId: userId } : { cancelled: true };
   }
-  const sa = await promptRequiredLineInput(ctx, "Connector service account name", { placeholder: "sa-name", signal: opSignal, id: true });
+  const sa = await promptRequiredLineInput(ctx, "Connector service account name", {
+    placeholder: "sa-name",
+    signal: opSignal,
+    id: true,
+  });
   return sa ? { cancelled: false, connectorServiceAccount: sa } : { cancelled: true };
 }
 
@@ -1933,14 +2116,23 @@ async function runCreateDaemonPoolFlow(
   opSignal: AbortSignal,
   defaultSpaceId?: string,
 ): Promise<void> {
-  const displayName = await promptRequiredLineInput(ctx, "Daemon pool display name", { placeholder: "my-pool", signal: opSignal, displayName: true });
+  const displayName = await promptRequiredLineInput(ctx, "Daemon pool display name", {
+    placeholder: "my-pool",
+    signal: opSignal,
+    displayName: true,
+  });
   if (!displayName) return;
-  const descRes = await promptOptionalLineInput(ctx, "Description (optional)", { signal: opSignal });
+  const descRes = await promptOptionalLineInput(ctx, "Description (optional)", {
+    signal: opSignal,
+  });
   if (descRes.cancelled) return;
   const visChoice = await pickFromList<CosmosBaseImageVisibility>(
     ctx,
     "Visibility",
-    [{ label: "tenant", value: "tenant" }, { label: "user", value: "user" }],
+    [
+      { label: "tenant", value: "tenant" },
+      { label: "user", value: "user" },
+    ],
     { noun: "visibility", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
   );
   if (!visChoice || opSignal.aborted) return;
@@ -1973,14 +2165,17 @@ async function runCreateDaemonPoolFlow(
       visibility: visChoice,
       workspaceIsolationPolicy: isolation,
       ...(connector.connectorUserId ? { connectorUserId: connector.connectorUserId } : {}),
-      ...(connector.connectorServiceAccount ? { connectorServiceAccount: connector.connectorServiceAccount } : {}),
+      ...(connector.connectorServiceAccount
+        ? { connectorServiceAccount: connector.connectorServiceAccount }
+        : {}),
       ...(spaceId ? { spaceId } : {}),
     },
     deps,
     ctx,
     transport,
     opSignal,
-    notifyMessage: (res) => (res.kind === "pool" ? `Created daemon pool ${cleanOneLine(res.pool.id)}.` : undefined),
+    notifyMessage: (res) =>
+      res.kind === "pool" ? `Created daemon pool ${cleanOneLine(res.pool.id)}.` : undefined,
   });
 }
 
@@ -2044,7 +2239,12 @@ async function runEditDaemonPoolAction(
   }
   await runUiMutation({
     spec: manageEnvironmentMutationSpec,
-    input: { action: "update_pool", poolId: pool.id, expectedResourceVersion: pool.resourceVersion, ...patch },
+    input: {
+      action: "update_pool",
+      poolId: pool.id,
+      expectedResourceVersion: pool.resourceVersion,
+      ...patch,
+    },
     deps,
     ctx,
     transport,
@@ -2060,21 +2260,38 @@ function buildDaemonPoolPatch(
     readonly description: string | undefined;
     readonly visibility: VisibilityChoice;
     readonly isolation: IsolationChoice;
-    readonly connector: { readonly connectorUserId?: string; readonly connectorServiceAccount?: string };
+    readonly connector: {
+      readonly connectorUserId?: string;
+      readonly connectorServiceAccount?: string;
+    };
   },
 ): Record<string, unknown> | undefined {
-  const nextName = draft.displayName !== undefined && draft.displayName !== pool.displayName ? draft.displayName : undefined;
-  const nextDesc = draft.description !== undefined && draft.description !== pool.description ? draft.description : undefined;
-  const nextVis = draft.visibility === "keep" || draft.visibility === pool.visibility ? undefined : draft.visibility;
-  const nextIso = draft.isolation === "keep" || draft.isolation === pool.workspaceIsolation ? undefined : draft.isolation;
+  const nextName =
+    draft.displayName !== undefined && draft.displayName !== pool.displayName
+      ? draft.displayName
+      : undefined;
+  const nextDesc =
+    draft.description !== undefined && draft.description !== pool.description
+      ? draft.description
+      : undefined;
+  const nextVis =
+    draft.visibility === "keep" || draft.visibility === pool.visibility
+      ? undefined
+      : draft.visibility;
+  const nextIso =
+    draft.isolation === "keep" || draft.isolation === pool.workspaceIsolation
+      ? undefined
+      : draft.isolation;
   const nextConnUser =
     draft.connector.connectorUserId !== undefined &&
-    (draft.connector.connectorUserId !== pool.daemonConnectorUserId || pool.daemonConnectorServiceAccountName !== undefined)
+    (draft.connector.connectorUserId !== pool.daemonConnectorUserId ||
+      pool.daemonConnectorServiceAccountName !== undefined)
       ? draft.connector.connectorUserId
       : undefined;
   const nextConnSa =
     draft.connector.connectorServiceAccount !== undefined &&
-    (draft.connector.connectorServiceAccount !== pool.daemonConnectorServiceAccountName || pool.daemonConnectorUserId !== undefined)
+    (draft.connector.connectorServiceAccount !== pool.daemonConnectorServiceAccountName ||
+      pool.daemonConnectorUserId !== undefined)
       ? draft.connector.connectorServiceAccount
       : undefined;
   if (
@@ -2168,7 +2385,11 @@ async function runCheckOperationByIdFlow(
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const opId = await promptRequiredLineInput(ctx, "Environment Operation ID", { placeholder: "op-id", signal: opSignal, id: true });
+  const opId = await promptRequiredLineInput(ctx, "Environment Operation ID", {
+    placeholder: "op-id",
+    signal: opSignal,
+    id: true,
+  });
   if (!opId) return;
   const op = await getEnvironmentOperation(transport, opId, opSignal);
   if (opSignal.aborted) return;
@@ -2181,7 +2402,14 @@ async function runCheckOperationByIdFlow(
     signal: opSignal,
   });
   if (opAction === "accept") {
-    await watchEnvironmentOperation(transport, ctx, deps, opSignal, op.operationId, `Op ${op.operationType}`);
+    await watchEnvironmentOperation(
+      transport,
+      ctx,
+      deps,
+      opSignal,
+      op.operationId,
+      `Op ${op.operationType}`,
+    );
   } else if (opAction === "cancel") {
     await runCancelOperationFlow(transport, ctx, deps, opSignal, op.operationId);
   }
@@ -2202,7 +2430,11 @@ export async function browseEnvironments(
   const spaceId = resolveUiSpaceId(settings, deps.runtime);
   let includeDeleted = false;
   for (;;) {
-    const res = await listCloudEnvironments(transport, { spaceId, includeDeleted, signal: opSignal });
+    const res = await listCloudEnvironments(transport, {
+      spaceId,
+      includeDeleted,
+      signal: opSignal,
+    });
     if (opSignal.aborted) return;
     if (res.unavailable) {
       ctx.ui?.notify?.("Cloud environments are unavailable on this tenant.", "info");
@@ -2213,16 +2445,32 @@ export async function browseEnvironments(
         const formatted = formatEnvironmentItem(env);
         return {
           ...formatted,
-          label: env.kind === "base_image"
-            ? `${cleanOneLine(env.displayName || env.id, env.id, 60)} [base image]`
-            : formatted.label,
+          label:
+            env.kind === "base_image"
+              ? `${cleanOneLine(env.displayName || env.id, env.id, 60)} [base image]`
+              : formatted.label,
           value: { kind: "env" as const, env },
         };
       }),
-      { label: "+ Create base image", description: "Async create with live polling", value: { kind: "create_image" } },
-      { label: "+ Create daemon pool", description: "Configure connector XOR and isolation", value: { kind: "create_pool" } },
-      { label: "Check operation by ID", description: "Inspect, watch, or cancel an environment operation", value: { kind: "check_op" } },
-      { label: `Toggle include deleted (currently: ${includeDeleted ? "on" : "off"})`, value: { kind: "toggle_deleted" } },
+      {
+        label: "+ Create base image",
+        description: "Async create with live polling",
+        value: { kind: "create_image" },
+      },
+      {
+        label: "+ Create daemon pool",
+        description: "Configure connector XOR and isolation",
+        value: { kind: "create_pool" },
+      },
+      {
+        label: "Check operation by ID",
+        description: "Inspect, watch, or cancel an environment operation",
+        value: { kind: "check_op" },
+      },
+      {
+        label: `Toggle include deleted (currently: ${includeDeleted ? "on" : "off"})`,
+        value: { kind: "toggle_deleted" },
+      },
     ];
     const picked = await pickFromList(ctx, "Cosmos Environments", items, {
       noun: "environments",
@@ -2286,7 +2534,11 @@ async function runOpenTunnelFlow(
   deps: CosmosUiFlowDeps,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const rawPort = await promptRequiredLineInput(ctx, "Local port (1-65535)", { placeholder: "3000", signal: opSignal, id: true });
+  const rawPort = await promptRequiredLineInput(ctx, "Local port (1-65535)", {
+    placeholder: "3000",
+    signal: opSignal,
+    id: true,
+  });
   if (!rawPort) return;
   if (!/^[0-9]+$/.test(rawPort)) {
     ctx.ui?.notify?.("Invalid localPort: must be an integer between 1 and 65535.", "warning");
@@ -2297,7 +2549,10 @@ async function runOpenTunnelFlow(
     ctx.ui?.notify?.("Invalid localPort: must be an integer between 1 and 65535.", "warning");
     return;
   }
-  const hostRes = await promptOptionalLineInput(ctx, "VM loopback host (default: 127.0.0.1)", { placeholder: "127.0.0.1", signal: opSignal });
+  const hostRes = await promptOptionalLineInput(ctx, "VM loopback host (default: 127.0.0.1)", {
+    placeholder: "127.0.0.1",
+    signal: opSignal,
+  });
   if (hostRes.cancelled) return;
   let localHost: string;
   try {
@@ -2366,7 +2621,11 @@ export async function browseTunnels(
     agentId = deps.runtime.getAttachment()?.agentId ?? undefined;
   }
   if (!agentId) {
-    agentId = await promptRequiredLineInput(ctx, "Agent ID for tunnels", { placeholder: "agent-id", signal: opSignal, id: true });
+    agentId = await promptRequiredLineInput(ctx, "Agent ID for tunnels", {
+      placeholder: "agent-id",
+      signal: opSignal,
+      id: true,
+    });
     if (!agentId) return;
   }
   for (;;) {
@@ -2379,13 +2638,22 @@ export async function browseTunnels(
         searchText: `${t.tunnelId} ${t.label} ${t.host} ${t.status}`,
         value: { kind: "tunnel" as const, tunnel: t },
       })),
-      { label: "+ Open tunnel", description: "Expose a loopback port on this session", value: { kind: "open" } },
+      {
+        label: "+ Open tunnel",
+        description: "Expose a loopback port on this session",
+        value: { kind: "open" },
+      },
     ];
-    const picked = await pickFromList(ctx, `Tunnels: ${cleanOneLine(agentId, agentId, 40)}`, items, {
-      noun: "tunnels",
-      signal: opSignal,
-      filterThreshold: NO_FILTER_VALUE,
-    });
+    const picked = await pickFromList(
+      ctx,
+      `Tunnels: ${cleanOneLine(agentId, agentId, 40)}`,
+      items,
+      {
+        noun: "tunnels",
+        signal: opSignal,
+        filterThreshold: NO_FILTER_VALUE,
+      },
+    );
     if (!picked || opSignal.aborted) return;
     if (picked.kind === "open") {
       await runOpenTunnelFlow(agentId, transport, ctx, deps, opSignal);
@@ -2400,7 +2668,9 @@ export async function browseTunnels(
       signal: opSignal,
     });
     if (opSignal.aborted || cardChoice !== "accept") continue;
-    const reasonRes = await promptOptionalLineInput(ctx, "Close reason (optional)", { signal: opSignal });
+    const reasonRes = await promptOptionalLineInput(ctx, "Close reason (optional)", {
+      signal: opSignal,
+    });
     if (reasonRes.cancelled) continue;
     await runUiMutation({
       spec: manageTunnelMutationSpec,
@@ -2421,7 +2691,9 @@ export async function browseTunnels(
 // --- Public Flow 3 & 4: Private Networks & TUI-only Install Token ---
 
 function formatPrincipal(p: CosmosNetworkGrant): string {
-  return p.principalId ? `${cleanOneLine(p.principalType)}:${cleanOneLine(p.principalId)}` : cleanOneLine(p.principalType);
+  return p.principalId
+    ? `${cleanOneLine(p.principalType)}:${cleanOneLine(p.principalId)}`
+    : cleanOneLine(p.principalType);
 }
 
 function formatReplicaDetailLines(replicas: readonly CosmosPrivateNetworkReplica[]): string[] {
@@ -2445,13 +2717,18 @@ function formatReplicaDetailLines(replicas: readonly CosmosPrivateNetworkReplica
       const parts = [cleanOneLine(route.route, "(route)")];
       if (route.egress) parts.push(`egress=${cleanOneLine(route.egress)}`);
       if (route.lastErrorReason && route.lastErrorReason.trim().length > 0) {
-        parts.push(`lastError=${cleanOneLine(sanitizeCosmosErrorMessage(route.lastErrorReason), "", 200)}`);
+        parts.push(
+          `lastError=${cleanOneLine(sanitizeCosmosErrorMessage(route.lastErrorReason), "", 200)}`,
+        );
       }
       if (route.lastErrorAt) parts.push(`lastErrorAt=${cleanOneLine(route.lastErrorAt)}`);
       lines.push(`    - ${parts.join(" · ")}`);
     }
   }
-  return clipTextToBudget(neutralizeUntrustedMarkers(lines.join("\n")), MAX_TRANSCRIPT_TOTAL_CHARS).text.split("\n");
+  return clipTextToBudget(
+    neutralizeUntrustedMarkers(lines.join("\n")),
+    MAX_TRANSCRIPT_TOTAL_CHARS,
+  ).text.split("\n");
 }
 
 function formatPrivateNetworkDetailLines(detail: PrivateNetworkDetailDisplay): string[] {
@@ -2491,7 +2768,11 @@ async function promptNetworkPrincipal(
   if (!principalType || opSignal.aborted) return undefined;
   let principalId = "";
   if (principalType !== "SELF" && principalType !== "TENANT") {
-    const entered = await promptRequiredLineInput(ctx, `Principal ID for ${principalType}`, { placeholder: "principal-id", signal: opSignal, id: true });
+    const entered = await promptRequiredLineInput(ctx, `Principal ID for ${principalType}`, {
+      placeholder: "principal-id",
+      signal: opSignal,
+      id: true,
+    });
     if (!entered) return undefined;
     principalId = entered;
   }
@@ -2527,7 +2808,11 @@ async function revokeUnviewedInstallToken(
 ): Promise<RevocationOutcome> {
   const cleanupSignal = AbortSignal.timeout(INSTALL_TOKEN_CLEANUP_TIMEOUT_MS);
   try {
-    const ack = await revokePrivateNetworkInstallToken(transport, { tunnelId, tokenId, signal: cleanupSignal });
+    const ack = await revokePrivateNetworkInstallToken(transport, {
+      tunnelId,
+      tokenId,
+      signal: cleanupSignal,
+    });
     if (
       ack.recognized &&
       isPlainObject(ack.data) &&
@@ -2565,9 +2850,10 @@ async function cleanupUnviewedInstallToken(
   }
   const outcome = await revokeUnviewedInstallToken(transport, tunnelId, validTokenId);
   const safeTokenId = cleanOneLine(validTokenId);
-  const suffix = outcome === "confirmed"
-    ? `Automatic revocation of token ${safeTokenId} is confirmed.`
-    : `Automatic revocation of token ${safeTokenId} is unconfirmed; check and revoke it manually in /cosmos networks install tokens.`;
+  const suffix =
+    outcome === "confirmed"
+      ? `Automatic revocation of token ${safeTokenId} is confirmed.`
+      : `Automatic revocation of token ${safeTokenId} is unconfirmed; check and revoke it manually in /cosmos networks install tokens.`;
   ctx.ui?.notify?.(
     `Install token was issued for ${safeTunnelId} but could not be displayed (${cleanOneLine(displayReason)}). ${suffix}`,
     "error",
@@ -2589,7 +2875,10 @@ function buildCreateInstallTokenSpec(
             actionLabel: "Create One-Time Private Network Install Token (TUI-only)",
             header: NETWORK_SECURITY_WARNING,
             fields: [
-              { label: "Warning", value: `${NETWORK_SECURITY_WARNING}: issues a one-time install credential for this network.` },
+              {
+                label: "Warning",
+                value: `${NETWORK_SECURITY_WARNING}: issues a one-time install credential for this network.`,
+              },
               { label: "Tunnel ID", value: validTunnelId, exact: true },
               {
                 label: "Auto-Revocation Authorization",
@@ -2598,14 +2887,25 @@ function buildCreateInstallTokenSpec(
               },
             ],
           },
-          ambiguousNote: "an install token may already have been issued; check /cosmos networks install tokens",
+          ambiguousNote:
+            "an install token may already have been issued; check /cosmos networks install tokens",
           dispatch: async (_freshSettings, dispatchSignal) => {
-            const secretRes = await createPrivateNetworkInstallToken(transport, validTunnelId, dispatchSignal);
+            const secretRes = await createPrivateNetworkInstallToken(
+              transport,
+              validTunnelId,
+              dispatchSignal,
+            );
             issuedRef.secret = secretRes;
             if (dispatchSignal.aborted) {
               secretRes.installToken = "";
               issuedRef.cleanupDone = true;
-              await cleanupUnviewedInstallToken(transport, ctx, validTunnelId, secretRes.tokenId, "cancelled before display");
+              await cleanupUnviewedInstallToken(
+                transport,
+                ctx,
+                validTunnelId,
+                secretRes.tokenId,
+                "cancelled before display",
+              );
             }
             return {
               tokenId: secretRes.tokenId ?? "",
@@ -2635,7 +2935,10 @@ export async function runCreateNetworkInstallTokenFlow(
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
     return undefined;
   }
-  const issuedRef: { secret: CosmosPrivateNetworkInstallTokenSecret | undefined; cleanupDone: boolean } = {
+  const issuedRef: {
+    secret: CosmosPrivateNetworkInstallTokenSecret | undefined;
+    cleanupDone: boolean;
+  } = {
     secret: undefined,
     cleanupDone: false,
   };
@@ -2655,7 +2958,9 @@ export async function runCreateNetworkInstallTokenFlow(
         try {
           shown = await showEphemeralSecretOnce(ctx, {
             title: "Private Network Install Token",
-            label: res.tokenId ? `Network ${validTunnelId} · token ${res.tokenId}` : `Network ${validTunnelId}`,
+            label: res.tokenId
+              ? `Network ${validTunnelId} · token ${res.tokenId}`
+              : `Network ${validTunnelId}`,
             secret: res.installToken,
             signal: opSignal,
           });
@@ -2664,7 +2969,13 @@ export async function runCreateNetworkInstallTokenFlow(
         }
         if (!shown.shown) {
           issuedRef.cleanupDone = true;
-          await cleanupUnviewedInstallToken(transport, ctx, validTunnelId, res.tokenId, shown.reason);
+          await cleanupUnviewedInstallToken(
+            transport,
+            ctx,
+            validTunnelId,
+            res.tokenId,
+            shown.reason,
+          );
         }
       },
     });
@@ -2707,12 +3018,17 @@ async function runSetDefaultGrantsAction(
         { label: "Add principal", value: "add" as const },
         {
           label: nextPrincipals.length === 0 ? "Clear all" : "Done",
-          description: nextPrincipals.length === 0
-            ? "Proceed to approval with empty default grants list"
-            : `Proceed to approval with ${nextPrincipals.length} staged principal(s)`,
+          description:
+            nextPrincipals.length === 0
+              ? "Proceed to approval with empty default grants list"
+              : `Proceed to approval with ${nextPrincipals.length} staged principal(s)`,
           value: "done" as const,
         },
-        { label: "Cancel", description: "Return to menu without changes", value: "cancel" as const },
+        {
+          label: "Cancel",
+          description: "Return to menu without changes",
+          value: "cancel" as const,
+        },
       ],
       { noun: "actions", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
     );
@@ -2822,7 +3138,11 @@ async function runNetworkRoutesSubmenu(
       transport,
       opSignal,
       presentResult: ({ result }) =>
-        notifyNetworkResultAck(ctx, result, `${granted ? "Granted" : "Revoked"} route ${cleanOneLine(route.name)}.`),
+        notifyNetworkResultAck(
+          ctx,
+          result,
+          `${granted ? "Granted" : "Revoked"} route ${cleanOneLine(route.name)}.`,
+        ),
     });
   }
 }
@@ -2849,11 +3169,16 @@ async function runNetworkInstallTokensSubmenu(
         value: { kind: "create" },
       },
     ];
-    const picked = await pickFromList(ctx, `Install Tokens: ${cleanOneLine(tunnelId, tunnelId, 40)}`, items, {
-      noun: "install tokens",
-      signal: opSignal,
-      filterThreshold: NO_FILTER_VALUE,
-    });
+    const picked = await pickFromList(
+      ctx,
+      `Install Tokens: ${cleanOneLine(tunnelId, tunnelId, 40)}`,
+      items,
+      {
+        noun: "install tokens",
+        signal: opSignal,
+        filterThreshold: NO_FILTER_VALUE,
+      },
+    );
     if (!picked || opSignal.aborted) return;
     if (picked.kind === "create") {
       await runCreateNetworkInstallTokenFlow(tunnelId, ctx, deps, opSignal);
@@ -2904,7 +3229,10 @@ async function runCaFingerprintActionFlow(opts: {
   });
 }
 
-function appendResolvedFilePath(fields: readonly ApprovalPromptField[], resolvedPath: string | undefined): ApprovalPromptField[] {
+function appendResolvedFilePath(
+  fields: readonly ApprovalPromptField[],
+  resolvedPath: string | undefined,
+): ApprovalPromptField[] {
   return resolvedPath !== undefined
     ? [...fields, { label: "Resolved File Path", value: resolvedPath, exact: true }]
     : [...fields];
@@ -2916,8 +3244,15 @@ async function readLocalUtf8Input(
   placeholder: string,
   maxBytes: number,
   signal: AbortSignal,
-): Promise<{ readonly ok: true; readonly text: string; readonly resolvedPath: string } | { readonly ok: false; readonly reason: string }> {
-  const filePath = await promptRequiredLineInput(ctx, promptTitle, { placeholder, signal, id: true });
+): Promise<
+  | { readonly ok: true; readonly text: string; readonly resolvedPath: string }
+  | { readonly ok: false; readonly reason: string }
+> {
+  const filePath = await promptRequiredLineInput(ctx, promptTitle, {
+    placeholder,
+    signal,
+    id: true,
+  });
   if (!filePath || signal.aborted) return { ok: false, reason: "Cancelled." };
   try {
     const fileRes = await readBoundedUtf8File(filePath, maxBytes, ctx, signal);
@@ -2951,14 +3286,21 @@ async function runRegisterNetworkCaFlow(
       let pemRaw: string | undefined;
       let resolvedPath: string | undefined;
       if (source === "file") {
-        const readRes = await readLocalUtf8Input(ctx, "PEM file path", "/path/to/ca.pem", MAX_NETWORK_PEM_BYTES, signal);
+        const readRes = await readLocalUtf8Input(
+          ctx,
+          "PEM file path",
+          "/path/to/ca.pem",
+          MAX_NETWORK_PEM_BYTES,
+          signal,
+        );
         if (!readRes.ok) return cancelledMutation(readRes.reason);
         pemRaw = readRes.text;
         resolvedPath = readRes.resolvedPath;
       } else {
         pemRaw = await promptTextContent(ctx, "Certificate PEM", "", signal);
       }
-      if (pemRaw === undefined || signal.aborted) return cancelledMutation("CA registration cancelled.");
+      if (pemRaw === undefined || signal.aborted)
+        return cancelledMutation("CA registration cancelled.");
       let certificatePem: string;
       try {
         certificatePem = validateCertificatePem(pemRaw, NETWORK_CA_ENDPOINT);
@@ -2991,7 +3333,11 @@ async function runRegisterNetworkCaFlow(
     opSignal,
     presentResult: ({ result }) => {
       if (result.kind === "ack") {
-        notifyNetworkMutationAck(ctx, result.ack, `CA registration submitted: ${cleanOneLine(result.ack.message, "ok")}.`);
+        notifyNetworkMutationAck(
+          ctx,
+          result.ack,
+          `CA registration submitted: ${cleanOneLine(result.ack.message, "ok")}.`,
+        );
       }
     },
   });
@@ -3026,7 +3372,11 @@ async function runNetworkCasSubmenu(
     return;
   }
   if (picked.kind === "revoke_server_cert") {
-    const fingerprint = await promptRequiredLineInput(ctx, "Server certificate fingerprint", { placeholder: "sha256:...", signal: opSignal, id: true });
+    const fingerprint = await promptRequiredLineInput(ctx, "Server certificate fingerprint", {
+      placeholder: "sha256:...",
+      signal: opSignal,
+      id: true,
+    });
     if (!fingerprint) return;
     await runUiMutation({
       spec: manageNetworkMutationSpec,
@@ -3066,19 +3416,35 @@ async function promptFederationRuleInput(
   ctx: CosmosCommandContextLike,
   signal: AbortSignal,
 ): Promise<
-  | { readonly ok: true; readonly issuer: string; readonly subject: string; readonly jwksJson?: string; readonly resolvedPath?: string }
+  | {
+      readonly ok: true;
+      readonly issuer: string;
+      readonly subject: string;
+      readonly jwksJson?: string;
+      readonly resolvedPath?: string;
+    }
   | { readonly ok: false; readonly reason: string }
 > {
-  const rawIssuer = await promptRequiredLineInput(ctx, "OIDC issuer URL (https://...)", { placeholder: "https://issuer.example.com", signal, id: true });
-  if (!rawIssuer || signal.aborted) return { ok: false, reason: "Federation rule creation cancelled." };
+  const rawIssuer = await promptRequiredLineInput(ctx, "OIDC issuer URL (https://...)", {
+    placeholder: "https://issuer.example.com",
+    signal,
+    id: true,
+  });
+  if (!rawIssuer || signal.aborted)
+    return { ok: false, reason: "Federation rule creation cancelled." };
   let issuer: string;
   try {
     issuer = validateOidcIssuerUrl(rawIssuer, NETWORK_FEDERATION_ENDPOINT);
   } catch (err) {
     return { ok: false, reason: sanitizeCosmosErrorMessage(err) };
   }
-  const subject = await promptRequiredLineInput(ctx, "Subject", { placeholder: "system:serviceaccount:ns:sa", signal, id: true });
-  if (!subject || signal.aborted) return { ok: false, reason: "Federation rule creation cancelled." };
+  const subject = await promptRequiredLineInput(ctx, "Subject", {
+    placeholder: "system:serviceaccount:ns:sa",
+    signal,
+    id: true,
+  });
+  if (!subject || signal.aborted)
+    return { ok: false, reason: "Federation rule creation cancelled." };
   const jwksSource = await pickFromList<JwksSource>(
     ctx,
     "JWKS JSON (optional)",
@@ -3089,17 +3455,25 @@ async function promptFederationRuleInput(
     ],
     { noun: "options", signal, filterThreshold: NO_FILTER_VALUE },
   );
-  if (!jwksSource || signal.aborted) return { ok: false, reason: "Federation rule creation cancelled." };
+  if (!jwksSource || signal.aborted)
+    return { ok: false, reason: "Federation rule creation cancelled." };
   let jwksJson: string | undefined;
   let resolvedPath: string | undefined;
   if (jwksSource === "file") {
-    const readRes = await readLocalUtf8Input(ctx, "JWKS JSON file path", "/path/to/jwks.json", MAX_NETWORK_JWKS_BYTES, signal);
+    const readRes = await readLocalUtf8Input(
+      ctx,
+      "JWKS JSON file path",
+      "/path/to/jwks.json",
+      MAX_NETWORK_JWKS_BYTES,
+      signal,
+    );
     if (!readRes.ok) return readRes;
     jwksJson = readRes.text;
     resolvedPath = readRes.resolvedPath;
   } else if (jwksSource === "editor") {
     const edited = await promptTextContent(ctx, "JWKS JSON", "", signal);
-    if (edited === undefined || signal.aborted) return { ok: false, reason: "Federation rule creation cancelled." };
+    if (edited === undefined || signal.aborted)
+      return { ok: false, reason: "Federation rule creation cancelled." };
     if (edited.trim().length > 0) jwksJson = edited;
   }
   if (jwksJson !== undefined) {
@@ -3144,12 +3518,19 @@ async function runCreateFederationRuleFlow(
       const inner = prep.prepared;
       return preparedMutation({
         ...inner,
-        prompt: { ...inner.prompt, fields: appendResolvedFilePath(inner.prompt.fields, collected.resolvedPath) },
+        prompt: {
+          ...inner.prompt,
+          fields: appendResolvedFilePath(inner.prompt.fields, collected.resolvedPath),
+        },
         dispatch:
           inner.afterApplied === undefined
             ? (freshSettings, dispatchSignal) =>
-                runWithSameKeyRetry(ctx, "Create federation rule", idempotencyKey, dispatchSignal, () =>
-                  inner.dispatch(freshSettings, dispatchSignal),
+                runWithSameKeyRetry(
+                  ctx,
+                  "Create federation rule",
+                  idempotencyKey,
+                  dispatchSignal,
+                  () => inner.dispatch(freshSettings, dispatchSignal),
                 )
             : inner.dispatch,
       });
@@ -3241,7 +3622,10 @@ async function runSetNetworkSourceCidrsAction(
     opSignal,
   );
   if (rawCidrs === undefined || opSignal.aborted) return;
-  const entries = rawCidrs.split(/[\r\n,]+/).map((s) => s.trim()).filter((s) => s.length > 0);
+  const entries = rawCidrs
+    .split(/[\r\n,]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
   if (entries.length > MAX_SOURCE_CIDRS) {
     ctx.ui?.notify?.(`Too many CIDRs: max ${MAX_SOURCE_CIDRS}.`, "warning");
     return;
@@ -3256,7 +3640,9 @@ async function runSetNetworkSourceCidrsAction(
   const clearsAll = sourceCidrs.length === 0;
   const cidrChoice = await pickFromList(
     ctx,
-    clearsAll ? "Source CIDRs (empty — removes all restrictions)" : `Source CIDRs (${sourceCidrs.length} staged)`,
+    clearsAll
+      ? "Source CIDRs (empty — removes all restrictions)"
+      : `Source CIDRs (${sourceCidrs.length} staged)`,
     [
       {
         label: clearsAll ? "Clear all" : "Done",
@@ -3315,7 +3701,8 @@ async function runUpdatePrivateNetworkAction(
     { noun: "options", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
   );
   if (!autoApproveChoice || opSignal.aborted) return;
-  const nextName = nameRes.value !== undefined && nameRes.value !== net.name ? nameRes.value : undefined;
+  const nextName =
+    nameRes.value !== undefined && nameRes.value !== net.name ? nameRes.value : undefined;
   const nextAutoApproveCa =
     autoApproveChoice === "keep" || (autoApproveChoice === "on") === net.autoApproveCa
       ? undefined
@@ -3366,7 +3753,11 @@ async function dispatchNetworkAction(
     case "activity": {
       let pageToken: string | undefined;
       for (;;) {
-        const res = await listPrivateNetworkActivity(transport, { tunnelId, pageToken, signal: opSignal });
+        const res = await listPrivateNetworkActivity(transport, {
+          tunnelId,
+          pageToken,
+          signal: opSignal,
+        });
         if (opSignal.aborted) return "exit";
         const choice = await showDetailCard(ctx, {
           title: `Activity: ${cleanOneLine(net.name || tunnelId, tunnelId, 44)}`,
@@ -3481,7 +3872,10 @@ export async function browseNetworks(
       })),
       { label: "+ Create private network", value: { kind: "create" } },
       { label: "View connector policy", value: { kind: "policy" } },
-      { label: `Toggle include archived (currently: ${includeArchived ? "on" : "off"})`, value: { kind: "toggle_archived" } },
+      {
+        label: `Toggle include archived (currently: ${includeArchived ? "on" : "off"})`,
+        value: { kind: "toggle_archived" },
+      },
     ];
     const picked = await pickFromList(ctx, "Cosmos Private Networks", items, {
       noun: "private networks",
@@ -3505,12 +3899,27 @@ export async function browseNetworks(
       continue;
     }
     if (picked.kind === "create") {
-      const name = await promptRequiredLineInput(ctx, "Private network name", { placeholder: "corp-net", signal: opSignal, displayName: true });
+      const name = await promptRequiredLineInput(ctx, "Private network name", {
+        placeholder: "corp-net",
+        signal: opSignal,
+        displayName: true,
+      });
       if (!name) continue;
-      const autoApproveCa = await promptYesNo(ctx, "Auto-approve connector CAs?", "Yes", "No", opSignal);
+      const autoApproveCa = await promptYesNo(
+        ctx,
+        "Auto-approve connector CAs?",
+        "Yes",
+        "No",
+        opSignal,
+      );
       if (autoApproveCa === undefined || opSignal.aborted) continue;
       const idempotencyKey = randomUUID();
-      const spec = wrapSameKeyRetrySpec(manageNetworkMutationSpec, ctx, "Create private network", idempotencyKey);
+      const spec = wrapSameKeyRetrySpec(
+        manageNetworkMutationSpec,
+        ctx,
+        "Create private network",
+        idempotencyKey,
+      );
       await runUiMutation({
         spec,
         input: { action: "create", name, autoApproveCa, idempotencyKey },
@@ -3518,7 +3927,10 @@ export async function browseNetworks(
         ctx,
         transport,
         opSignal,
-        notifyMessage: (r) => (r.kind === "network" ? `Created private network ${cleanOneLine(r.network.tunnelId)}.` : undefined),
+        notifyMessage: (r) =>
+          r.kind === "network"
+            ? `Created private network ${cleanOneLine(r.network.tunnelId)}.`
+            : undefined,
       });
       continue;
     }
@@ -3536,8 +3948,10 @@ function formatEnvironmentSummaryDetailLines(env: EnvironmentSummaryDisplay): st
     `Visibility: ${cleanOneLine(env.visibility, "unknown")}`,
     `Status: ${cleanOneLine(env.status, "unknown")}`,
   ];
-  if (env.sandboxProviderId) lines.push(`Sandbox Provider ID: ${cleanOneLine(env.sandboxProviderId)}`);
-  if (env.currentVersion !== undefined) lines.push(`Current Version: ${cleanOneLine(String(env.currentVersion))}`);
+  if (env.sandboxProviderId)
+    lines.push(`Sandbox Provider ID: ${cleanOneLine(env.sandboxProviderId)}`);
+  if (env.currentVersion !== undefined)
+    lines.push(`Current Version: ${cleanOneLine(String(env.currentVersion))}`);
   if (env.poolStatus) {
     lines.push(
       `Pool Status: daemonsOnline:${env.poolStatus.daemonsOnline ?? "?"} · slots:${env.poolStatus.slotsInUse ?? "?"}/${env.poolStatus.slotsTotal ?? "?"}`,
@@ -3545,9 +3959,12 @@ function formatEnvironmentSummaryDetailLines(env: EnvironmentSummaryDisplay): st
   }
   if (env.unpooled) {
     if (env.unpooled.vmId) lines.push(`VM ID: ${cleanOneLine(env.unpooled.vmId)}`);
-    if (env.unpooled.workspacePath) lines.push(`Workspace Path: ${cleanOneLine(env.unpooled.workspacePath, "", 200)}`);
+    if (env.unpooled.workspacePath)
+      lines.push(`Workspace Path: ${cleanOneLine(env.unpooled.workspacePath, "", 200)}`);
     if (env.unpooled.currentAgentCount !== undefined || env.unpooled.maxAgents !== undefined) {
-      lines.push(`Agents: ${env.unpooled.currentAgentCount ?? "?"}/${env.unpooled.maxAgents ?? "?"}`);
+      lines.push(
+        `Agents: ${env.unpooled.currentAgentCount ?? "?"}/${env.unpooled.maxAgents ?? "?"}`,
+      );
     }
   }
   if (env.description) lines.push(`Description: ${cleanOneLine(env.description, "", 400)}`);
@@ -3566,13 +3983,18 @@ export function inspectCosmosEnvironment(
 ): Promise<void> {
   return runLinkInspection(ctx, deps, opSignal, "a Cosmos environment", async (transport) => {
     const validId = validateRequiredId(envId, "environmentId");
-    const listRes = await listCloudEnvironments(transport, { includeDeleted: true, signal: opSignal });
+    const listRes = await listCloudEnvironments(transport, {
+      includeDeleted: true,
+      signal: opSignal,
+    });
     if (opSignal.aborted) return undefined;
     if (listRes.unavailable) {
       ctx.ui?.notify?.("Cloud environments are unavailable on this tenant.", "info");
       return undefined;
     }
-    const matched = listRes.environments.find((env) => env.id === validId || env.unpooled?.vmId === validId);
+    const matched = listRes.environments.find(
+      (env) => env.id === validId || env.unpooled?.vmId === validId,
+    );
     if (!matched) {
       ctx.ui?.notify?.("Cosmos environment not found.", "info");
       return undefined;
@@ -3584,13 +4006,17 @@ export function inspectCosmosEnvironment(
       try {
         const res = await getEnvironment(
           transport,
-          matched.kind === "base_image" ? { baseImageId: matched.id } : { daemonPoolId: matched.id },
+          matched.kind === "base_image"
+            ? { baseImageId: matched.id }
+            : { daemonPoolId: matched.id },
           opSignal,
         );
         if (opSignal.aborted) return undefined;
         const rawImage = res.baseImage;
         if (matched.kind === "base_image" && rawImage) {
-          const safeTags = asStringRecord(redactCosmosSecretObject(rawImage.tags, MAX_REDACT_DEPTH, isRedactedOutputKey));
+          const safeTags = asStringRecord(
+            redactCosmosSecretObject(rawImage.tags, MAX_REDACT_DEPTH, isRedactedOutputKey),
+          );
           const safeImage = toBaseImageDisplay(redactSecretLeaves(rawImage), safeTags);
           title = `Environment: ${cleanOneLine(safeImage.displayName || safeImage.imageId, safeImage.imageId, 50)}`;
           detailLines = ["Kind: base_image", ...formatBaseImageDetailLines(safeImage)];
@@ -3601,7 +4027,10 @@ export function inspectCosmosEnvironment(
           if (matched.kind === "daemon_pool" && isPlainObject(safeRes.pool)) {
             const safePool = toDaemonPoolDisplay(safeRes.pool);
             title = `Environment: ${cleanOneLine(safePool.displayName || safePool.id, safePool.id, 50)}`;
-            detailLines = ["Kind: daemon_pool", ...formatDaemonPoolDetailLines(safePool, safeSummary)];
+            detailLines = [
+              "Kind: daemon_pool",
+              ...formatDaemonPoolDetailLines(safePool, safeSummary),
+            ];
           } else {
             title = `Environment: ${cleanOneLine(safeSummary.displayName || safeSummary.id, safeSummary.id, 50)}`;
             detailLines = formatEnvironmentSummaryDetailLines(safeSummary);
@@ -3609,7 +4038,8 @@ export function inspectCosmosEnvironment(
         }
       } catch (err) {
         if (opSignal.aborted) return undefined;
-        const isNotFound = err instanceof CosmosApiError && (err.status === 404 || err.code === "NOT_FOUND");
+        const isNotFound =
+          err instanceof CosmosApiError && (err.status === 404 || err.code === "NOT_FOUND");
         if (!isNotFound) throw err;
       }
     }
@@ -3642,7 +4072,9 @@ function appendInspectedNetworkRoutes(lines: string[], rawRoutes: unknown): void
       ...(status ? [cleanOneLine(status, "", 32)] : []),
       ...(upstream ? [`upstream:${cleanOneLine(upstream, "", 120)}`] : []),
     ];
-    lines.push(`  - ${cleanOneLine(asRawString(route.name) ?? "", "(route)", 60)} (${parts.join(" · ")})`);
+    lines.push(
+      `  - ${cleanOneLine(asRawString(route.name) ?? "", "(route)", 60)} (${parts.join(" · ")})`,
+    );
   }
   if (routes.length > MAX_INSPECT_ROUTES) {
     lines.push(`  … (+${routes.length - MAX_INSPECT_ROUTES} more)`);

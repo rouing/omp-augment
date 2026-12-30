@@ -208,7 +208,14 @@ const MANAGE_ENV_UPDATE_POOL_KEYS = new Set([
   "spaceId",
 ]);
 
-const TUNNEL_OPEN_KEYS = new Set(["action", "agentId", "localPort", "localHost", "label", "activate"]);
+const TUNNEL_OPEN_KEYS = new Set([
+  "action",
+  "agentId",
+  "localPort",
+  "localHost",
+  "label",
+  "activate",
+]);
 const TUNNEL_CLOSE_KEYS = new Set(["action", "tunnelId", "reason"]);
 
 const NET_CREATE_KEYS = new Set(["action", "name", "autoApproveCa", "idempotencyKey"]);
@@ -267,7 +274,11 @@ export type ManageTunnelResult =
 
 /** Discriminated result union for `manageNetworkMutationSpec`, carrying `idempotencyKey` when supplied or generated. */
 export type ManageNetworkResult =
-  | { readonly kind: "network"; readonly network: CosmosPrivateNetwork; readonly idempotencyKey?: string }
+  | {
+      readonly kind: "network";
+      readonly network: CosmosPrivateNetwork;
+      readonly idempotencyKey?: string;
+    }
   | {
       readonly kind: "ack";
       readonly ack: CosmosPrivateNetworkMutationAck;
@@ -308,7 +319,8 @@ function buildAmbiguousNote(
 ): string {
   const parts = [baseNote];
   if (expectedResourceVersion !== undefined) {
-    const rv = cleanMetadata(String(expectedResourceVersion), MAX_RESOURCE_VERSION_CHARS) ?? "(invalid)";
+    const rv =
+      cleanMetadata(String(expectedResourceVersion), MAX_RESOURCE_VERSION_CHARS) ?? "(invalid)";
     parts.push(`expected resource version: ${rv}`);
   }
   if (idempotencyKey !== undefined) {
@@ -330,7 +342,9 @@ function parseVisibility(raw: unknown): CosmosBaseImageVisibility | 1 | 2 | unde
 function parseWorkspaceIsolation(raw: unknown): CosmosPoolWorkspaceIsolation | undefined {
   if (raw === undefined) return undefined;
   if (raw === "unspecified" || raw === "isolated" || raw === "shared") return raw;
-  throw new Error('Invalid workspaceIsolationPolicy: expected "unspecified", "isolated", or "shared".');
+  throw new Error(
+    'Invalid workspaceIsolationPolicy: expected "unspecified", "isolated", or "shared".',
+  );
 }
 
 /** Validates an optimistic-concurrency resource version (non-negative safe integer or bounded single-line string). */
@@ -344,7 +358,10 @@ export function parseResourceVersion(raw: unknown, fieldName: string): string | 
   });
 }
 
-function parseOptionalResourceVersion(raw: unknown, fieldName: string): string | number | undefined {
+function parseOptionalResourceVersion(
+  raw: unknown,
+  fieldName: string,
+): string | number | undefined {
   if (raw === undefined) return undefined;
   return parseResourceVersion(raw, fieldName);
 }
@@ -352,7 +369,9 @@ function parseOptionalResourceVersion(raw: unknown, fieldName: string): string |
 function parseOptionalEnvIdempotencyKey(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !IDEMPOTENCY_KEY_RE.test(raw)) {
-    throw new Error("Invalid idempotencyKey: must be 1..128 printable non-whitespace ASCII characters.");
+    throw new Error(
+      "Invalid idempotencyKey: must be 1..128 printable non-whitespace ASCII characters.",
+    );
   }
   return raw;
 }
@@ -428,7 +447,11 @@ function parseConnectorXor(params: Record<string, unknown>): {
   return { connectorUserId, connectorServiceAccount };
 }
 
-function parseSinglePrincipal(raw: unknown, endpoint: string, fieldName: string): CosmosNetworkPrincipal {
+function parseSinglePrincipal(
+  raw: unknown,
+  endpoint: string,
+  fieldName: string,
+): CosmosNetworkPrincipal {
   if (!isPlainObject(raw)) {
     throw new Error(
       `Invalid ${fieldName}: expected a plain object with principalType and optional principalId.`,
@@ -538,14 +561,30 @@ function buildOptionalBaseImageFields(opts: {
   spaceId?: string;
 }): ApprovalPromptField[] {
   return [
-    ...(opts.displayName !== undefined ? [{ label: "Display Name", value: opts.displayName, exact: true }] : []),
-    ...(opts.description !== undefined ? [{ label: "Description", value: opts.description, kind: "payload" as const }] : []),
-    ...(opts.visibility !== undefined ? [{ label: "Visibility", value: String(opts.visibility), exact: true }] : []),
-    ...(opts.sandboxProviderId !== undefined ? [{ label: "Sandbox Provider ID", value: opts.sandboxProviderId, exact: true }] : []),
-    ...(opts.baseImage !== undefined ? [{ label: "Base Image", value: opts.baseImage, exact: true }] : []),
-    ...(opts.refreshEnabled !== undefined ? [{ label: "Refresh Enabled", value: String(opts.refreshEnabled), exact: true }] : []),
-    ...(opts.tags !== undefined ? [{ label: "Tags", value: "", kind: "json" as const, json: opts.tags }] : []),
-    ...(opts.spaceId !== undefined ? [{ label: "Space ID", value: opts.spaceId, exact: true }] : []),
+    ...(opts.displayName !== undefined
+      ? [{ label: "Display Name", value: opts.displayName, exact: true }]
+      : []),
+    ...(opts.description !== undefined
+      ? [{ label: "Description", value: opts.description, kind: "payload" as const }]
+      : []),
+    ...(opts.visibility !== undefined
+      ? [{ label: "Visibility", value: String(opts.visibility), exact: true }]
+      : []),
+    ...(opts.sandboxProviderId !== undefined
+      ? [{ label: "Sandbox Provider ID", value: opts.sandboxProviderId, exact: true }]
+      : []),
+    ...(opts.baseImage !== undefined
+      ? [{ label: "Base Image", value: opts.baseImage, exact: true }]
+      : []),
+    ...(opts.refreshEnabled !== undefined
+      ? [{ label: "Refresh Enabled", value: String(opts.refreshEnabled), exact: true }]
+      : []),
+    ...(opts.tags !== undefined
+      ? [{ label: "Tags", value: "", kind: "json" as const, json: opts.tags }]
+      : []),
+    ...(opts.spaceId !== undefined
+      ? [{ label: "Space ID", value: opts.spaceId, exact: true }]
+      : []),
   ];
 }
 
@@ -579,16 +618,30 @@ function prepareCreateBaseImage({ input, transport }: EnvPrepareArgs): EnvPrepar
     );
   }
   const idempotencyKey = sync ? undefined : (suppliedIdempotencyKey ?? randomUUID());
-  const baseFields = { displayName, description, visibility, sandboxProviderId, baseImage, refreshEnabled, repos, tags, spaceId };
+  const baseFields = {
+    displayName,
+    description,
+    visibility,
+    sandboxProviderId,
+    baseImage,
+    refreshEnabled,
+    repos,
+    tags,
+    spaceId,
+  };
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "create_base_image", exact: true },
     { label: "Mode", value: sync ? "sync" : "async (/start)", exact: true },
     ...buildOptionalBaseImageFields(baseFields),
-    ...(repos !== undefined ? [{ label: "Repos", value: "", kind: "json" as const, json: repos }] : []),
+    ...(repos !== undefined
+      ? [{ label: "Repos", value: "", kind: "json" as const, json: repos }]
+      : []),
     ...(registryCredentialName !== undefined
       ? [{ label: "Registry Credential", value: registryCredentialName, exact: true }]
       : []),
-    ...(idempotencyKey !== undefined ? [{ label: "Idempotency Key", value: idempotencyKey, exact: true }] : []),
+    ...(idempotencyKey !== undefined
+      ? [{ label: "Idempotency Key", value: idempotencyKey, exact: true }]
+      : []),
   ];
   return preparedMutation({
     prompt: { actionLabel: "Create Cosmos Base Image", fields },
@@ -599,7 +652,10 @@ function prepareCreateBaseImage({ input, transport }: EnvPrepareArgs): EnvPrepar
     ),
     dispatch: async (_freshSettings, opSignal) => {
       if (sync) {
-        return { kind: "base_image", image: await createBaseImage(transport, { ...baseFields, signal: opSignal }) };
+        return {
+          kind: "base_image",
+          image: await createBaseImage(transport, { ...baseFields, signal: opSignal }),
+        };
       }
       const started = await startCreateBaseImage(transport, {
         ...baseFields,
@@ -640,7 +696,11 @@ function buildUpdateBaseImageFields(
     { label: "Expected Resource Version", value: String(expectedResourceVersion), exact: true },
     ...(patch.displayName !== undefined
       ? [
-          { label: "Current Display Name", value: current?.displayName ?? "(unknown)", exact: true },
+          {
+            label: "Current Display Name",
+            value: current?.displayName ?? "(unknown)",
+            exact: true,
+          },
           { label: "New Display Name", value: patch.displayName, exact: true },
         ]
       : []),
@@ -663,7 +723,11 @@ function buildUpdateBaseImageFields(
       : []),
     ...(patch.sandboxProviderId !== undefined
       ? [
-          { label: "Current Sandbox Provider", value: current?.sandboxProviderId ?? "(none)", exact: true },
+          {
+            label: "Current Sandbox Provider",
+            value: current?.sandboxProviderId ?? "(none)",
+            exact: true,
+          },
           { label: "New Sandbox Provider", value: patch.sandboxProviderId, exact: true },
         ]
       : []),
@@ -675,7 +739,11 @@ function buildUpdateBaseImageFields(
       : []),
     ...(patch.refreshEnabled !== undefined
       ? [
-          { label: "Current Refresh Enabled", value: String(current?.refreshEnabled ?? "unknown"), exact: true },
+          {
+            label: "Current Refresh Enabled",
+            value: String(current?.refreshEnabled ?? "unknown"),
+            exact: true,
+          },
           { label: "New Refresh Enabled", value: String(patch.refreshEnabled), exact: true },
         ]
       : []),
@@ -687,8 +755,18 @@ function buildUpdateBaseImageFields(
       : []),
     ...(patch.envVarDeletes !== undefined && patch.envVarDeletes.length > 0
       ? [
-          { label: "Current Env Var Names", value: "", kind: "json" as const, json: current?.envVarNames ?? [] },
-          { label: "Delete Env Var Names", value: "", kind: "json" as const, json: patch.envVarDeletes },
+          {
+            label: "Current Env Var Names",
+            value: "",
+            kind: "json" as const,
+            json: current?.envVarNames ?? [],
+          },
+          {
+            label: "Delete Env Var Names",
+            value: "",
+            kind: "json" as const,
+            json: patch.envVarDeletes,
+          },
         ]
       : []),
     ...(patch.tags !== undefined
@@ -706,10 +784,17 @@ function buildUpdateBaseImageFields(
   ];
 }
 
-async function prepareUpdateBaseImage({ input, transport, signal }: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
+async function prepareUpdateBaseImage({
+  input,
+  transport,
+  signal,
+}: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
   assertAllowedKeys(input, MANAGE_ENV_UPDATE_IMAGE_KEYS, "update_base_image");
   const imageId = validateRequiredId(input.imageId, "imageId");
-  const suppliedRv = parseOptionalResourceVersion(input.expectedResourceVersion, "expectedResourceVersion");
+  const suppliedRv = parseOptionalResourceVersion(
+    input.expectedResourceVersion,
+    "expectedResourceVersion",
+  );
   const sandboxProviderId = validateOptionalId(input.sandboxProviderId, "sandboxProviderId");
   const displayName = validateSingleLineInput(input.displayName, "displayName", {
     maxLength: MAX_METADATA_FIELD_CHARS,
@@ -799,7 +884,9 @@ function prepareDuplicateBaseImage({ input, transport }: EnvPrepareArgs): EnvPre
         { label: "Action", value: "duplicate_base_image", exact: true },
         { label: "Source Image ID", value: sourceImageId, exact: true },
         { label: "New Display Name", value: newDisplayName, exact: true },
-        ...(visibility !== undefined ? [{ label: "Visibility", value: String(visibility), exact: true }] : []),
+        ...(visibility !== undefined
+          ? [{ label: "Visibility", value: String(visibility), exact: true }]
+          : []),
       ],
     },
     ambiguousNote: "the remote action may already have taken effect",
@@ -815,7 +902,11 @@ function prepareDuplicateBaseImage({ input, transport }: EnvPrepareArgs): EnvPre
   });
 }
 
-async function prepareRestoreBaseImage({ input, transport, signal }: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
+async function prepareRestoreBaseImage({
+  input,
+  transport,
+  signal,
+}: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
   assertAllowedKeys(input, MANAGE_ENV_RESTORE_IMAGE_KEYS, "restore_base_image");
   const imageId = validateRequiredId(input.imageId, "imageId");
   const fields: ApprovalPromptField[] = [
@@ -833,7 +924,11 @@ async function prepareRestoreBaseImage({ input, transport, signal }: EnvPrepareA
     if (targetRv !== undefined) {
       fields.push({ label: "Resource Version", value: String(targetRv), exact: true });
       try {
-        const ver = await getBaseImageVersion(transport, { imageId, resourceVersion: targetRv, signal });
+        const ver = await getBaseImageVersion(transport, {
+          imageId,
+          resourceVersion: targetRv,
+          signal,
+        });
         fields.push(
           { label: "Version Change Type", value: ver.changeType, exact: true },
           { label: "Version Modified By", value: ver.modifiedBy, exact: true },
@@ -882,23 +977,33 @@ function prepareRebuildBaseImage({ input, transport }: EnvPrepareArgs): EnvPrepa
     );
   }
   if (!sync && useDefaultScripts !== undefined) {
-    throw new Error("Invalid rebuild_base_image: useDefaultScripts is only supported when sync is true.");
+    throw new Error(
+      "Invalid rebuild_base_image: useDefaultScripts is only supported when sync is true.",
+    );
   }
   const idempotencyKey = sync ? undefined : (suppliedIdempotencyKey ?? randomUUID());
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "rebuild_base_image", exact: true },
     { label: "Mode", value: sync ? "sync" : "async (/start)", exact: true },
     { label: "Image ID", value: imageId, exact: true },
-    ...(baseImageRef !== undefined ? [{ label: "Base Image Ref", value: baseImageRef, exact: true }] : []),
+    ...(baseImageRef !== undefined
+      ? [{ label: "Base Image Ref", value: baseImageRef, exact: true }]
+      : []),
     ...(useDefaultScripts !== undefined
       ? [{ label: "Use Default Scripts", value: String(useDefaultScripts), exact: true }]
       : []),
     ...(registryCredentialName !== undefined
       ? [{ label: "Registry Credential", value: registryCredentialName, exact: true }]
       : []),
-    ...(idempotencyKey !== undefined ? [{ label: "Idempotency Key", value: idempotencyKey, exact: true }] : []),
-    ...(provisionScript !== undefined ? scriptApprovalFields("Provision Script", provisionScript) : []),
-    ...(vmStartupScript !== undefined ? scriptApprovalFields("VM Startup Script", vmStartupScript) : []),
+    ...(idempotencyKey !== undefined
+      ? [{ label: "Idempotency Key", value: idempotencyKey, exact: true }]
+      : []),
+    ...(provisionScript !== undefined
+      ? scriptApprovalFields("Provision Script", provisionScript)
+      : []),
+    ...(vmStartupScript !== undefined
+      ? scriptApprovalFields("VM Startup Script", vmStartupScript)
+      : []),
   ];
   return preparedMutation({
     prompt: {
@@ -947,7 +1052,9 @@ function prepareRefreshBaseImage({ input, transport }: EnvPrepareArgs): EnvPrepa
   const imageId = validateRequiredId(input.imageId, "imageId");
   const suppliedIdempotencyKey = parseOptionalEnvIdempotencyKey(input.idempotencyKey);
   if (sync && suppliedIdempotencyKey !== undefined) {
-    throw new Error("Invalid refresh_base_image: idempotencyKey is only supported when sync is false.");
+    throw new Error(
+      "Invalid refresh_base_image: idempotencyKey is only supported when sync is false.",
+    );
   }
   const idempotencyKey = sync ? undefined : (suppliedIdempotencyKey ?? randomUUID());
   return preparedMutation({
@@ -957,7 +1064,9 @@ function prepareRefreshBaseImage({ input, transport }: EnvPrepareArgs): EnvPrepa
         { label: "Action", value: "refresh_base_image", exact: true },
         { label: "Mode", value: sync ? "sync" : "async (/start)", exact: true },
         { label: "Image ID", value: imageId, exact: true },
-        ...(idempotencyKey !== undefined ? [{ label: "Idempotency Key", value: idempotencyKey, exact: true }] : []),
+        ...(idempotencyKey !== undefined
+          ? [{ label: "Idempotency Key", value: idempotencyKey, exact: true }]
+          : []),
       ],
     },
     ambiguousNote: buildAmbiguousNote(
@@ -1098,10 +1207,24 @@ async function prepareReconcileRepositories({
     { label: "Idempotency Key", value: idempotencyKey, exact: true },
     ...buildOptionalBaseImageFields(patch),
     { label: "Current Repos", value: "", kind: "json" as const, json: current?.repos ?? [] },
-    ...(patch.repos !== undefined ? [{ label: "New Repos", value: "", kind: "json" as const, json: patch.repos }] : []),
-    { label: "Current Env Var Names", value: "", kind: "json" as const, json: current?.envVarNames ?? [] },
+    ...(patch.repos !== undefined
+      ? [{ label: "New Repos", value: "", kind: "json" as const, json: patch.repos }]
+      : []),
+    {
+      label: "Current Env Var Names",
+      value: "",
+      kind: "json" as const,
+      json: current?.envVarNames ?? [],
+    },
     ...(patch.envVarDeletes !== undefined && patch.envVarDeletes.length > 0
-      ? [{ label: "Delete Env Var Names", value: "", kind: "json" as const, json: patch.envVarDeletes }]
+      ? [
+          {
+            label: "Delete Env Var Names",
+            value: "",
+            kind: "json" as const,
+            json: patch.envVarDeletes,
+          },
+        ]
       : []),
   ];
   return preparedMutation({
@@ -1134,7 +1257,11 @@ async function prepareReconcileRepositories({
   });
 }
 
-async function prepareCancelOperation({ input, transport, signal }: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
+async function prepareCancelOperation({
+  input,
+  transport,
+  signal,
+}: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
   assertAllowedKeys(input, MANAGE_ENV_CANCEL_OP_KEYS, "cancel_operation");
   const operationId = validateRequiredId(input.operationId, "operationId");
   const fields: ApprovalPromptField[] = [
@@ -1148,8 +1275,12 @@ async function prepareCancelOperation({ input, transport, signal }: EnvPrepareAr
       { label: "Operation Type", value: op.operationType, exact: true },
       { label: "State", value: op.state, exact: true },
       { label: "Phase", value: op.phase, exact: true },
-      ...(op.createdAt !== undefined ? [{ label: "Created At", value: op.createdAt, exact: true }] : []),
-      ...(op.updatedAt !== undefined ? [{ label: "Updated At", value: op.updatedAt, exact: true }] : []),
+      ...(op.createdAt !== undefined
+        ? [{ label: "Created At", value: op.createdAt, exact: true }]
+        : []),
+      ...(op.updatedAt !== undefined
+        ? [{ label: "Updated At", value: op.updatedAt, exact: true }]
+        : []),
     );
   } catch (err) {
     if (signal.aborted) throw err;
@@ -1183,9 +1314,15 @@ function prepareCreatePool({ input, transport }: EnvPrepareArgs): EnvPrepareOutc
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "create_pool", exact: true },
     { label: "Display Name", value: displayName, exact: true },
-    ...(description !== undefined ? [{ label: "Description", value: description, kind: "payload" as const }] : []),
-    ...(visibility !== undefined ? [{ label: "Visibility", value: String(visibility), exact: true }] : []),
-    ...(connectorUserId !== undefined ? [{ label: "Connector User ID", value: connectorUserId, exact: true }] : []),
+    ...(description !== undefined
+      ? [{ label: "Description", value: description, kind: "payload" as const }]
+      : []),
+    ...(visibility !== undefined
+      ? [{ label: "Visibility", value: String(visibility), exact: true }]
+      : []),
+    ...(connectorUserId !== undefined
+      ? [{ label: "Connector User ID", value: connectorUserId, exact: true }]
+      : []),
     ...(connectorServiceAccount !== undefined
       ? [{ label: "Connector Service Account", value: connectorServiceAccount, exact: true }]
       : []),
@@ -1238,7 +1375,11 @@ function buildUpdatePoolFields(
     { label: "Expected Resource Version", value: String(expectedResourceVersion), exact: true },
     ...(patch.displayName !== undefined
       ? [
-          { label: "Current Display Name", value: current?.displayName ?? "(unknown)", exact: true },
+          {
+            label: "Current Display Name",
+            value: current?.displayName ?? "(unknown)",
+            exact: true,
+          },
           { label: "New Display Name", value: patch.displayName, exact: true },
         ]
       : []),
@@ -1268,7 +1409,11 @@ function buildUpdatePoolFields(
     ...(patch.connectorServiceAccount !== undefined
       ? [
           { label: "Current Connector", value: currentConnector, exact: true },
-          { label: "New Connector", value: `serviceAccount:${patch.connectorServiceAccount}`, exact: true },
+          {
+            label: "New Connector",
+            value: `serviceAccount:${patch.connectorServiceAccount}`,
+            exact: true,
+          },
         ]
       : []),
     ...(patch.workspaceIsolationPolicy !== undefined
@@ -1290,10 +1435,17 @@ function buildUpdatePoolFields(
   ];
 }
 
-async function prepareUpdatePool({ input, transport, signal }: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
+async function prepareUpdatePool({
+  input,
+  transport,
+  signal,
+}: EnvPrepareArgs): Promise<EnvPrepareOutcome> {
   assertAllowedKeys(input, MANAGE_ENV_UPDATE_POOL_KEYS, "update_pool");
   const poolId = validateRequiredId(input.poolId, "poolId");
-  const suppliedRv = parseOptionalResourceVersion(input.expectedResourceVersion, "expectedResourceVersion");
+  const suppliedRv = parseOptionalResourceVersion(
+    input.expectedResourceVersion,
+    "expectedResourceVersion",
+  );
   const patch = {
     displayName: validateSingleLineInput(input.displayName, "displayName", {
       maxLength: MAX_METADATA_FIELD_CHARS,
@@ -1392,13 +1544,18 @@ function prepareOpenTunnel({ input, transport }: TunnelPrepareArgs): TunnelPrepa
   assertAllowedKeys(input, TUNNEL_OPEN_KEYS, "open");
   const agentId = validateRequiredId(input.agentId, "agentId");
   const localPort = parsePort(input.localPort);
-  const rawHost = input.localHost !== undefined ? readOptionalString(input, "localHost") : undefined;
+  const rawHost =
+    input.localHost !== undefined ? readOptionalString(input, "localHost") : undefined;
   const localHost =
     rawHost !== undefined
       ? validateLoopbackTunnelHost(rawHost, "/cloud-tunnels/tunnels/open")
       : "127.0.0.1";
-  const hostPort = localHost.includes(":") ? `[${localHost}]:${localPort}` : `${localHost}:${localPort}`;
-  const label = validateSingleLineInput(input.label, "label", { maxLength: MAX_METADATA_FIELD_CHARS });
+  const hostPort = localHost.includes(":")
+    ? `[${localHost}]:${localPort}`
+    : `${localHost}:${localPort}`;
+  const label = validateSingleLineInput(input.label, "label", {
+    maxLength: MAX_METADATA_FIELD_CHARS,
+  });
   const activate = readOptionalBoolean(input, "activate") ?? true;
   return preparedMutation({
     prompt: {
@@ -1431,15 +1588,20 @@ function prepareOpenTunnel({ input, transport }: TunnelPrepareArgs): TunnelPrepa
 function prepareCloseTunnel({ input, transport }: TunnelPrepareArgs): TunnelPrepareOutcome {
   assertAllowedKeys(input, TUNNEL_CLOSE_KEYS, "close");
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
-  const reason = validateSingleLineInput(input.reason, "reason", { maxLength: MAX_METADATA_FIELD_CHARS });
+  const reason = validateSingleLineInput(input.reason, "reason", {
+    maxLength: MAX_METADATA_FIELD_CHARS,
+  });
   return preparedMutation({
     prompt: {
       actionLabel: "Close Cosmos Poseidon Tunnel",
-      header: "NETWORK EXPOSURE: Closing a Poseidon tunnel terminates active forwarded connections.",
+      header:
+        "NETWORK EXPOSURE: Closing a Poseidon tunnel terminates active forwarded connections.",
       fields: [
         { label: "Action", value: "close", exact: true },
         { label: "Tunnel ID", value: tunnelId, exact: true },
-        ...(reason !== undefined ? [{ label: "Reason", value: reason, kind: "payload" as const }] : []),
+        ...(reason !== undefined
+          ? [{ label: "Reason", value: reason, kind: "payload" as const }]
+          : []),
       ],
     },
     ambiguousNote: "the tunnel may already be closed",
@@ -1483,9 +1645,17 @@ function parseX509CertificateFields(certificatePem: string): ApprovalPromptField
   return [
     { label: "Certificate Subject", value: cleanOneLine(cert.subject, "(empty)"), exact: true },
     { label: "Certificate Issuer", value: cleanOneLine(cert.issuer, "(empty)"), exact: true },
-    { label: "Certificate Valid From", value: cleanOneLine(cert.validFrom, "(unknown)"), exact: true },
+    {
+      label: "Certificate Valid From",
+      value: cleanOneLine(cert.validFrom, "(unknown)"),
+      exact: true,
+    },
     { label: "Certificate Valid To", value: cleanOneLine(cert.validTo, "(unknown)"), exact: true },
-    { label: "Certificate SHA-256", value: cleanOneLine(cert.fingerprint256, "(unknown)"), exact: true },
+    {
+      label: "Certificate SHA-256",
+      value: cleanOneLine(cert.fingerprint256, "(unknown)"),
+      exact: true,
+    },
   ];
 }
 
@@ -1533,11 +1703,21 @@ async function resolveCaRowFields(
       return fields;
     }
     fields.push(
-      ...(matched.status !== undefined ? [{ label: "CA Status", value: matched.status, exact: true }] : []),
-      ...(matched.subject !== undefined ? [{ label: "CA Subject", value: matched.subject, exact: true }] : []),
-      ...(matched.issuer !== undefined ? [{ label: "CA Issuer", value: matched.issuer, exact: true }] : []),
-      ...(matched.notBefore !== undefined ? [{ label: "CA Valid From", value: matched.notBefore, exact: true }] : []),
-      ...(matched.notAfter !== undefined ? [{ label: "CA Valid To", value: matched.notAfter, exact: true }] : []),
+      ...(matched.status !== undefined
+        ? [{ label: "CA Status", value: matched.status, exact: true }]
+        : []),
+      ...(matched.subject !== undefined
+        ? [{ label: "CA Subject", value: matched.subject, exact: true }]
+        : []),
+      ...(matched.issuer !== undefined
+        ? [{ label: "CA Issuer", value: matched.issuer, exact: true }]
+        : []),
+      ...(matched.notBefore !== undefined
+        ? [{ label: "CA Valid From", value: matched.notBefore, exact: true }]
+        : []),
+      ...(matched.notAfter !== undefined
+        ? [{ label: "CA Valid To", value: matched.notAfter, exact: true }]
+        : []),
     );
     return fields;
   } catch (err) {
@@ -1585,11 +1765,21 @@ async function resolveInstallTokenRowFields(
       return fields;
     }
     fields.push(
-      ...(matched.status !== undefined ? [{ label: "Token Status", value: matched.status, exact: true }] : []),
-      ...(matched.createdAt !== undefined ? [{ label: "Created At", value: matched.createdAt, exact: true }] : []),
-      ...(matched.expiresAt !== undefined ? [{ label: "Expires At", value: matched.expiresAt, exact: true }] : []),
-      ...(matched.usedAt !== undefined ? [{ label: "Used At", value: matched.usedAt, exact: true }] : []),
-      ...(matched.createdBy !== undefined ? [{ label: "Created By", value: matched.createdBy, exact: true }] : []),
+      ...(matched.status !== undefined
+        ? [{ label: "Token Status", value: matched.status, exact: true }]
+        : []),
+      ...(matched.createdAt !== undefined
+        ? [{ label: "Created At", value: matched.createdAt, exact: true }]
+        : []),
+      ...(matched.expiresAt !== undefined
+        ? [{ label: "Expires At", value: matched.expiresAt, exact: true }]
+        : []),
+      ...(matched.usedAt !== undefined
+        ? [{ label: "Used At", value: matched.usedAt, exact: true }]
+        : []),
+      ...(matched.createdBy !== undefined
+        ? [{ label: "Created By", value: matched.createdBy, exact: true }]
+        : []),
     );
     return fields;
   } catch (err) {
@@ -1618,7 +1808,9 @@ async function resolveFederationRuleRowFields(
       { label: "Rule Issuer", value: matched.issuer, exact: true },
       { label: "Rule Subject", value: matched.subject, exact: true },
       { label: "Has JWKS", value: String(matched.hasJwks), exact: true },
-      ...(matched.createdAt !== undefined ? [{ label: "Created At", value: matched.createdAt, exact: true }] : []),
+      ...(matched.createdAt !== undefined
+        ? [{ label: "Created At", value: matched.createdAt, exact: true }]
+        : []),
     );
     return fields;
   } catch (err) {
@@ -1653,7 +1845,8 @@ const NET_CERT_FP_ACTIONS: Readonly<
     invoke: revokePrivateNetworkCa,
     title: "Revoke Cosmos Private Network CA",
     fingerprintLabel: "CA Fingerprint",
-    header: "NETWORK SECURITY: Revoking this CA distrusts certificates signed by it on this private network.",
+    header:
+      "NETWORK SECURITY: Revoking this CA distrusts certificates signed by it on this private network.",
     pastState: "the CA may already be revoked",
   },
   revoke_server_cert: {
@@ -1674,7 +1867,10 @@ function prepareCreateNetwork({ input, transport }: NetworkPrepareArgs): Network
     displayName: true,
   });
   const autoApproveCa = readOptionalBoolean(input, "autoApproveCa");
-  const idempotencyKey = validateIdempotencyKey(input.idempotencyKey, "/cloud-networks/networks/create");
+  const idempotencyKey = validateIdempotencyKey(
+    input.idempotencyKey,
+    "/cloud-networks/networks/create",
+  );
   return preparedMutation({
     prompt: {
       actionLabel: "Create Cosmos Private Network",
@@ -1707,7 +1903,11 @@ function prepareCreateNetwork({ input, transport }: NetworkPrepareArgs): Network
   });
 }
 
-async function prepareUpdateNetwork({ input, transport, signal }: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
+async function prepareUpdateNetwork({
+  input,
+  transport,
+  signal,
+}: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
   assertAllowedKeys(input, NET_UPDATE_KEYS, "update");
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
   const name = validateSingleLineInput(input.name, "name", {
@@ -1720,10 +1920,18 @@ async function prepareUpdateNetwork({ input, transport, signal }: NetworkPrepare
   }
   const suppliedVersion =
     input.expectedVersion !== undefined
-      ? requirePositiveSafeInt(input.expectedVersion, "expectedVersion", "/cloud-networks/networks/update")
+      ? requirePositiveSafeInt(
+          input.expectedVersion,
+          "expectedVersion",
+          "/cloud-networks/networks/update",
+        )
       : undefined;
   const current = await getPrivateNetwork(transport, tunnelId, signal);
-  const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
+  const expectedVersion = resolveExpectedVersion(
+    suppliedVersion,
+    current.network.version,
+    "version",
+  );
   const fields: ApprovalPromptField[] = [
     { label: "Action", value: "update", exact: true },
     { label: "Tunnel ID", value: tunnelId, exact: true },
@@ -1769,7 +1977,11 @@ async function prepareUpdateNetwork({ input, transport, signal }: NetworkPrepare
   });
 }
 
-async function prepareSetSourceCidrs({ input, transport, signal }: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
+async function prepareSetSourceCidrs({
+  input,
+  transport,
+  signal,
+}: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
   assertAllowedKeys(input, NET_SET_CIDRS_KEYS, "set_source_cidrs");
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
   const endpoint = "/cloud-networks/networks/set-source-cidrs";
@@ -1779,7 +1991,11 @@ async function prepareSetSourceCidrs({ input, transport, signal }: NetworkPrepar
       ? requirePositiveSafeInt(input.expectedVersion, "expectedVersion", endpoint)
       : undefined;
   const current = await getPrivateNetwork(transport, tunnelId, signal);
-  const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
+  const expectedVersion = resolveExpectedVersion(
+    suppliedVersion,
+    current.network.version,
+    "version",
+  );
   return preparedMutation({
     prompt: {
       actionLabel: "Set Cosmos Private Network Source CIDRs",
@@ -1792,7 +2008,12 @@ async function prepareSetSourceCidrs({ input, transport, signal }: NetworkPrepar
         { label: "Tunnel ID", value: tunnelId, exact: true },
         { label: "Network Name", value: current.network.name, exact: true },
         { label: "Expected Version", value: String(expectedVersion), exact: true },
-        { label: "Current Source CIDRs", value: "", kind: "json", json: current.network.sourceCidrs },
+        {
+          label: "Current Source CIDRs",
+          value: "",
+          kind: "json",
+          json: current.network.sourceCidrs,
+        },
         { label: "New Source CIDRs", value: "", kind: "json", json: sourceCidrs },
       ],
     },
@@ -1843,7 +2064,10 @@ async function prepareRevokeInstallToken(args: NetworkPrepareArgs): Promise<Netw
 function prepareRegisterCa({ input, transport }: NetworkPrepareArgs): NetworkPrepareOutcome {
   assertAllowedKeys(input, NET_REGISTER_CA_KEYS, "register_ca");
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
-  const certificatePem = validateCertificatePem(input.certificatePem, "/cloud-networks/cas/register");
+  const certificatePem = validateCertificatePem(
+    input.certificatePem,
+    "/cloud-networks/cas/register",
+  );
   const x509Fields = parseX509CertificateFields(certificatePem);
   if (!x509Fields) {
     return cancelledMutation("Invalid certificatePem: failed to parse X.509 certificate.");
@@ -1906,7 +2130,10 @@ async function prepareCertFingerprintAction(
   });
 }
 
-function prepareCreateFederationRule({ input, transport }: NetworkPrepareArgs): NetworkPrepareOutcome {
+function prepareCreateFederationRule({
+  input,
+  transport,
+}: NetworkPrepareArgs): NetworkPrepareOutcome {
   assertAllowedKeys(input, NET_CREATE_FED_RULE_KEYS, "create_federation_rule");
   const endpoint = "/cloud-networks/federation-rules/create";
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
@@ -1915,7 +2142,8 @@ function prepareCreateFederationRule({ input, transport }: NetworkPrepareArgs): 
     required: true,
     maxLength: MAX_METADATA_FIELD_CHARS,
   });
-  const jwksJson = input.jwksJson !== undefined ? validateJwksJson(input.jwksJson, endpoint) : undefined;
+  const jwksJson =
+    input.jwksJson !== undefined ? validateJwksJson(input.jwksJson, endpoint) : undefined;
   const idempotencyKey = validateIdempotencyKey(input.idempotencyKey, endpoint);
   const jwksResult = jwksJson !== undefined ? parseJwksDisclosureFields(jwksJson) : [];
   if (typeof jwksResult === "string") {
@@ -1956,7 +2184,9 @@ function prepareCreateFederationRule({ input, transport }: NetworkPrepareArgs): 
   });
 }
 
-async function prepareDeleteFederationRule(args: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
+async function prepareDeleteFederationRule(
+  args: NetworkPrepareArgs,
+): Promise<NetworkPrepareOutcome> {
   assertAllowedKeys(args.input, NET_DELETE_FED_RULE_KEYS, "delete_federation_rule");
   const tunnelId = validateRequiredId(args.input.tunnelId, "tunnelId");
   const ruleId = validateRequiredId(args.input.ruleId, "ruleId");
@@ -1985,7 +2215,11 @@ async function prepareDeleteFederationRule(args: NetworkPrepareArgs): Promise<Ne
   });
 }
 
-async function prepareGrantRoute({ input, transport, signal }: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
+async function prepareGrantRoute({
+  input,
+  transport,
+  signal,
+}: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
   assertAllowedKeys(input, NET_GRANT_ROUTE_KEYS, "grant_route");
   const endpoint = "/cloud-networks/routes/grant";
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
@@ -2025,7 +2259,12 @@ async function prepareGrantRoute({ input, transport, signal }: NetworkPrepareArg
         { label: "Tunnel ID", value: tunnelId, exact: true },
         { label: "Route", value: routeName, exact: true },
         { label: "Expected Route Generation", value: String(expectedRouteGeneration), exact: true },
-        { label: "Current Route Grants", value: "", kind: "json", json: matched.grants.map(formatPrincipal) },
+        {
+          label: "Current Route Grants",
+          value: "",
+          kind: "json",
+          json: matched.grants.map(formatPrincipal),
+        },
         { label: "Principal", value: formatPrincipal(principal), exact: true },
         { label: "Granted", value: String(granted), exact: true },
       ],
@@ -2045,7 +2284,11 @@ async function prepareGrantRoute({ input, transport, signal }: NetworkPrepareArg
   });
 }
 
-async function prepareSetDefaultGrants({ input, transport, signal }: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
+async function prepareSetDefaultGrants({
+  input,
+  transport,
+  signal,
+}: NetworkPrepareArgs): Promise<NetworkPrepareOutcome> {
   assertAllowedKeys(input, NET_SET_DEFAULT_GRANTS_KEYS, "set_default_grants");
   const endpoint = "/cloud-networks/routes/default-grant";
   const tunnelId = validateRequiredId(input.tunnelId, "tunnelId");
@@ -2055,7 +2298,11 @@ async function prepareSetDefaultGrants({ input, transport, signal }: NetworkPrep
       ? requirePositiveSafeInt(input.expectedVersion, "expectedVersion", endpoint)
       : undefined;
   const current = await getPrivateNetwork(transport, tunnelId, signal);
-  const expectedVersion = resolveExpectedVersion(suppliedVersion, current.network.version, "version");
+  const expectedVersion = resolveExpectedVersion(
+    suppliedVersion,
+    current.network.version,
+    "version",
+  );
   return preparedMutation({
     prompt: {
       actionLabel: "Set Cosmos Private Network Default Grants",
@@ -2071,7 +2318,12 @@ async function prepareSetDefaultGrants({ input, transport, signal }: NetworkPrep
           kind: "json",
           json: current.defaultGrants.map(formatPrincipal),
         },
-        { label: "New Default Grants", value: "", kind: "json", json: principals.map(formatPrincipal) },
+        {
+          label: "New Default Grants",
+          value: "",
+          kind: "json",
+          json: principals.map(formatPrincipal),
+        },
       ],
     },
     ambiguousNote: "the grants may already have been updated",

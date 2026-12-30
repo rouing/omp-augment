@@ -86,8 +86,9 @@ export type CosmosExtensionUiLike = Partial<
   Pick<ExtensionUIContext, "approve" | "notify" | "setStatus" | "custom">
 >;
 
-export interface CosmosExtensionContextLike
-  extends Partial<Pick<ExtensionContext, "hasUI" | "mode" | "cwd" | "modelRegistry">> {
+export interface CosmosExtensionContextLike extends Partial<
+  Pick<ExtensionContext, "hasUI" | "mode" | "cwd" | "modelRegistry">
+> {
   agent?: CosmosAgentIdentityLike;
   ui?: CosmosExtensionUiLike;
 }
@@ -129,9 +130,7 @@ export interface RunGuardedTuiOnlyMutationOptions<T, TPrepared = undefined> {
   getSessionEpoch: () => number;
   signal?: AbortSignal;
   prepare?: () =>
-    | Promise<TPrepared | CosmosGuardedMutationCancel>
-    | TPrepared
-    | CosmosGuardedMutationCancel;
+    Promise<TPrepared | CosmosGuardedMutationCancel> | TPrepared | CosmosGuardedMutationCancel;
   buildPrompt: (prepared: TPrepared) => CosmosApprovalPrompt;
   execute: (prepared: TPrepared) => Promise<T> | T;
 }
@@ -195,15 +194,13 @@ export async function requestOneShotApproval(
   if (typeof approve !== "function") {
     return {
       approved: false,
-      reason: "Blocked Cosmos mutation: interactive ctx.ui.approve is unavailable (no confirm fallback).",
+      reason:
+        "Blocked Cosmos mutation: interactive ctx.ui.approve is unavailable (no confirm fallback).",
     };
   }
   let answer: unknown;
   try {
-    answer = await approve(
-      { full: prompt.full, compact: prompt.compact },
-      { signal },
-    );
+    answer = await approve({ full: prompt.full, compact: prompt.compact }, { signal });
   } catch (err) {
     const detail = err instanceof Error ? sanitizeErrorSnippet(err.message) : "";
     const message = signal?.aborted
@@ -241,7 +238,11 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
     return { ok: false, reason: initialOwnerGate.reason };
   }
   if (opts.signal?.aborted) {
-    return { executed: false, cancelled: true, reason: `Blocked ${opts.action}: cancelled before preparation (signal aborted).` };
+    return {
+      executed: false,
+      cancelled: true,
+      reason: `Blocked ${opts.action}: cancelled before preparation (signal aborted).`,
+    };
   }
   const initialEpoch = opts.getSessionEpoch();
 
@@ -251,7 +252,11 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
   }
   const prepared = preparedResult;
   if (opts.signal?.aborted) {
-    return { executed: false, cancelled: true, reason: `Blocked ${opts.action}: cancelled before approval (signal aborted).` };
+    return {
+      executed: false,
+      cancelled: true,
+      reason: `Blocked ${opts.action}: cancelled before approval (signal aborted).`,
+    };
   }
   const preApprovalOwnerGate = assertInteractiveTuiMainSession(opts.getOwnerContext(), opts.action);
   if (!preApprovalOwnerGate.ok) {
@@ -272,7 +277,11 @@ export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
     return { ok: false, reason: `Blocked ${opts.action}: session changed during approval.` };
   }
   if (opts.signal?.aborted) {
-    return { executed: false, cancelled: true, reason: `Blocked ${opts.action}: cancelled (signal aborted during approval).` };
+    return {
+      executed: false,
+      cancelled: true,
+      reason: `Blocked ${opts.action}: cancelled (signal aborted during approval).`,
+    };
   }
   if (!approval.approved) {
     return { ok: false, reason: approval.reason };
@@ -291,9 +300,7 @@ export type CosmosGuardSettings = Pick<
   | "enableLocalFileUploadTool"
 >;
 
-const OPT_IN_TIER_SETTINGS: Readonly<
-  Partial<Record<CosmosToolTier, keyof CosmosGuardSettings>>
-> = {
+const OPT_IN_TIER_SETTINGS: Readonly<Partial<Record<CosmosToolTier, keyof CosmosGuardSettings>>> = {
   resident_lifecycle: "enableResidentLifecycleTools",
   destructive_session: "enableDestructiveSessionTools",
   destructive_admin: "enableDestructiveAdminTools",
@@ -330,9 +337,7 @@ export async function syncCosmosActiveTools(
 ): Promise<string[]> {
   const current = pi.getActiveTools();
   const desired = computeDesiredCosmosTools(ctx, settings);
-  const next = current.filter(
-    (name) => !isCosmosToolName(name) || desired.delete(name),
-  );
+  const next = current.filter((name) => !isCosmosToolName(name) || desired.delete(name));
   next.push(...desired);
 
   const changed = next.length !== current.length || next.some((name, idx) => name !== current[idx]);

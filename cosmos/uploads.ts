@@ -72,7 +72,7 @@ const DENIED_EXACT_NAMES: Readonly<Record<string, true>> = {
   "secrets.yml": true,
   "token.json": true,
   ".vault-token": true,
-  "kubeconfig": true,
+  kubeconfig: true,
   ".htpasswd": true,
   ".netrc": true,
   ".npmrc": true,
@@ -215,7 +215,8 @@ const MARKDOWN_URL_FORBIDDEN_RE = /[\s()[\]\\]/;
 const MARKDOWN_NAME_FORBIDDEN_RE = /[[\]()\\]/g;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9_-]{1,40}$/;
-const CLEANUP_FAILURE_WARNING = "Cleanup of uploaded artifact(s) failed; link(s) may still be live.";
+const CLEANUP_FAILURE_WARNING =
+  "Cleanup of uploaded artifact(s) failed; link(s) may still be live.";
 
 const FORBIDDEN_AUTH_HEADERS: Readonly<Record<string, true>> = {
   authorization: true,
@@ -309,9 +310,7 @@ function buildBlockedGlobalIpv6List(): BlockList {
  */
 export function isBlockedIpAddress(rawAddress: string): boolean {
   const unbracketed =
-    rawAddress.startsWith("[") && rawAddress.endsWith("]")
-      ? rawAddress.slice(1, -1)
-      : rawAddress;
+    rawAddress.startsWith("[") && rawAddress.endsWith("]") ? rawAddress.slice(1, -1) : rawAddress;
   if (unbracketed.length === 0 || unbracketed.includes("%")) return true;
   const addr = unbracketed.toLowerCase();
   const family = isIP(addr);
@@ -505,9 +504,7 @@ function makePinnedLookup(validated: ValidatedUploadUrl): NonNullable<RequestOpt
  * Uploads `bytes` via HTTPS PUT using a DNS-pinned lookup derived from {@link validateSignedUploadUrl}.
  * Rejects immediately if `signal` is already aborted; defaults timeout to {@link DEFAULT_UPLOAD_PUT_TIMEOUT_MS}.
  */
-export async function putSignedArtifactBytes(
-  params: PutSignedArtifactBytesParams,
-): Promise<void> {
+export async function putSignedArtifactBytes(params: PutSignedArtifactBytesParams): Promise<void> {
   if (params.signal?.aborted) {
     throw new Error("Artifact upload aborted.");
   }
@@ -671,7 +668,9 @@ export function decodeAndValidateImageAttachment(
     throw new Error(`Image attachment ${index + 1} is not valid base64.`);
   }
   if (raw.data.length > MAX_IMAGE_BASE64_CHARS) {
-    throw new Error(`Image attachment ${index + 1} exceeds ${MAX_IMAGE_BYTES} byte limit or is empty.`);
+    throw new Error(
+      `Image attachment ${index + 1} exceeds ${MAX_IMAGE_BYTES} byte limit or is empty.`,
+    );
   }
   if (!STRICT_BASE64_RE.test(raw.data)) {
     throw new Error(`Image attachment ${index + 1} is not valid base64.`);
@@ -679,11 +678,15 @@ export function decodeAndValidateImageAttachment(
   const padding = raw.data.endsWith("==") ? 2 : raw.data.endsWith("=") ? 1 : 0;
   const estimatedBytes = (raw.data.length / 4) * 3 - padding;
   if (estimatedBytes <= 0 || estimatedBytes > MAX_IMAGE_BYTES) {
-    throw new Error(`Image attachment ${index + 1} exceeds ${MAX_IMAGE_BYTES} byte limit or is empty.`);
+    throw new Error(
+      `Image attachment ${index + 1} exceeds ${MAX_IMAGE_BYTES} byte limit or is empty.`,
+    );
   }
   const bytes = Buffer.from(raw.data, "base64");
   if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
-    throw new Error(`Image attachment ${index + 1} exceeds ${MAX_IMAGE_BYTES} byte limit or is empty.`);
+    throw new Error(
+      `Image attachment ${index + 1} exceeds ${MAX_IMAGE_BYTES} byte limit or is empty.`,
+    );
   }
   const sha256Hex = createHash("sha256").update(bytes).digest("hex");
   const ext = IMAGE_EXT_BY_MIME[mediaType] ?? "bin";
@@ -784,7 +787,9 @@ export async function readLocalFileForLlmUpload(
     filePath.trim().length === 0 ||
     SINGLE_LINE_DISALLOWED_RE.test(filePath)
   ) {
-    throw new Error("Blocked local file upload: file path must be non-empty and free of control characters.");
+    throw new Error(
+      "Blocked local file upload: file path must be non-empty and free of control characters.",
+    );
   }
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     throw new Error("Blocked local file upload: maxBytes must be a positive safe integer.");
@@ -827,7 +832,9 @@ export async function readLocalFileForLlmUpload(
         : // eslint-disable-next-line security/detect-non-literal-fs-filename -- candidatePath verified inside cwdReal above
           await realpath(candidatePath);
     if (!isStrictlyInsideDir(fdReal, cwdReal)) {
-      throw new Error("Blocked local file upload: resolved file path escapes the working directory.");
+      throw new Error(
+        "Blocked local file upload: resolved file path escapes the working directory.",
+      );
     }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- fdReal verified inside cwdReal and compared against open handle dev/ino
     const realSt = await stat(fdReal);
@@ -901,8 +908,7 @@ async function uploadSingleArtifact(
   params: UploadHostedBytesParams,
   onCreated: (hostedArtifactId: string) => void,
 ): Promise<CosmosHostedArtifact> {
-  const sha256Hex =
-    params.sha256Hex ?? createHash("sha256").update(params.bytes).digest("hex");
+  const sha256Hex = params.sha256Hex ?? createHash("sha256").update(params.bytes).digest("hex");
   const init = await createArtifactUpload(params.transport, {
     mediaType: params.mediaType,
     sizeBytes: params.bytes.length,

@@ -84,49 +84,221 @@ interface ModelPricingEntry {
 }
 
 const PRICING_ENTRIES: readonly ModelPricingEntry[] = [
-  { ids: ["claude-fable-5-2"], displayNames: ["Claude Fable 5.2"], cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 } },
-  { ids: ["claude-fable-5-1"], displayNames: ["Claude Fable 5.1"], cost: { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 } },
-  { ids: ["claude-fable-5"], displayNames: ["Claude Fable 5"], cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } },
-  { ids: ["claude-opus-5-6"], displayNames: ["Claude Opus 5.6"], cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 } },
-  { ids: ["claude-opus-5-5"], displayNames: ["Claude Opus 5.5"], cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 } },
-  { ids: ["claude-opus-5"], displayNames: ["Claude Opus 5"], cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } },
-  { ids: ["claude-opus-4-8"], displayNames: ["Claude Opus 4.8"], cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } },
-  { ids: ["claude-opus-4-7"], displayNames: ["Claude Opus 4.7"], cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } },
-  { ids: ["claude-opus-4-6"], displayNames: ["Claude Opus 4.6"], cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } },
-  { ids: ["claude-sonnet-5-6"], displayNames: ["Claude Sonnet 5.6"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
-  { ids: ["claude-sonnet-5-5"], displayNames: ["Claude Sonnet 5.5"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
-  { ids: ["claude-sonnet-5"], displayNames: ["Claude Sonnet 5"], cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } },
-  { ids: ["claude-sonnet-4-6"], displayNames: ["Claude Sonnet 4.6"], cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
-  { ids: ["claude-haiku-5-5"], displayNames: ["Claude Haiku 5.5"], cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 } },
-  { ids: ["claude-haiku-4-5"], displayNames: ["Claude Haiku 4.5"], cost: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 } },
-  { ids: ["deepseek-4-1-flash-1214", "deepseek-4-1-flash-1017", "deepseek-4-1-flash"], displayNames: ["DeepSeek V4.1 Flash 1214", "DeepSeek V4.1 Flash 1017", "DeepSeek V4.1 Flash"], cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0.15 } },
-  { ids: ["gemini-4-carbon"], displayNames: ["Gemini 4 Carbon"], cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 } },
-  { ids: ["gemini-4-argon"], displayNames: ["Gemini 4 Argon"], cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 } },
-  { ids: ["gemini-4-neon"], displayNames: ["Gemini 4 Neon"], cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3 } },
-  { ids: ["gemini-helium"], displayNames: ["Gemini Helium"], cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 } },
-  { ids: ["gemini-4-flash"], displayNames: ["Gemini 4 Hydrogen"], cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 } },
-  { ids: ["gemini-3-8-flash"], displayNames: ["Gemini 3.8 Flash"], cost: { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 } },
-  { ids: ["gemini-3-7-flash"], displayNames: ["Gemini 3.7 Flash"], cost: { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 } },
-  { ids: ["gemini-3-1-pro-preview"], displayNames: ["Gemini 3.1 Pro"], cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2 } },
-  { ids: ["glm-5-4"], displayNames: ["GLM 5.4"], cost: { input: 1.4, output: 4.4, cacheRead: 0.18, cacheWrite: 1.4 } },
-  { ids: ["glm-5-3"], displayNames: ["GLM 5.3 Flash"], cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0.15 } },
-  { ids: ["gpt-6-3-astra"], displayNames: ["GPT-6.3 Astra"], cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 } },
-  { ids: ["gpt-6-2-astra"], displayNames: ["GPT-6.2 Astra"], cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 } },
-  { ids: ["gpt-6-2-sol"], displayNames: ["GPT-6.2 Sol"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
-  { ids: ["gpt-6-astra"], displayNames: ["GPT-6 Astra"], cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } },
-  { ids: ["gpt-6-1-sol"], displayNames: ["GPT-6.1 Sol"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
-  { ids: ["gpt-6-1-terra"], displayNames: ["GPT-6.1 Terra"], cost: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 } },
-  { ids: ["gpt-6-sol"], displayNames: ["GPT-6 Sol"], cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } },
-  { ids: ["gpt-6-luna"], displayNames: ["GPT-6 Luna"], cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 } },
-  { ids: ["gpt-5-6-sol"], displayNames: ["GPT-5.6 Sol"], cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 } },
-  { ids: ["gpt-5-6-terra"], displayNames: ["GPT-5.6 Terra"], cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 } },
-  { ids: ["gpt-5-6-luna"], displayNames: ["GPT-5.6 Luna"], cost: { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 } },
-  { ids: ["gpt-5-5"], displayNames: ["GPT-5.5"], cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 5 } },
-  { ids: ["grok-4-7"], displayNames: ["Grok 4.7"], cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 2 } },
-  { ids: ["grok-4-6"], displayNames: ["Grok 4.6"], cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 2 } },
-  { ids: ["grok-4-5"], displayNames: ["Grok 4.5"], cost: { input: 2, output: 6, cacheRead: 0.3, cacheWrite: 2 } },
-  { ids: ["kimi-k3p1-pro"], displayNames: ["Kimi K3.1 Pro"], cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 } },
-  { ids: ["kimi-k3"], displayNames: ["Kimi K3"], cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 } },
+  {
+    ids: ["claude-fable-5-2"],
+    displayNames: ["Claude Fable 5.2"],
+    cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+  },
+  {
+    ids: ["claude-fable-5-1"],
+    displayNames: ["Claude Fable 5.1"],
+    cost: { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
+  },
+  {
+    ids: ["claude-fable-5"],
+    displayNames: ["Claude Fable 5"],
+    cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
+  },
+  {
+    ids: ["claude-opus-5-6"],
+    displayNames: ["Claude Opus 5.6"],
+    cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  },
+  {
+    ids: ["claude-opus-5-5"],
+    displayNames: ["Claude Opus 5.5"],
+    cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  },
+  {
+    ids: ["claude-opus-5"],
+    displayNames: ["Claude Opus 5"],
+    cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  },
+  {
+    ids: ["claude-opus-4-8"],
+    displayNames: ["Claude Opus 4.8"],
+    cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  },
+  {
+    ids: ["claude-opus-4-7"],
+    displayNames: ["Claude Opus 4.7"],
+    cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  },
+  {
+    ids: ["claude-opus-4-6"],
+    displayNames: ["Claude Opus 4.6"],
+    cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  },
+  {
+    ids: ["claude-sonnet-5-6"],
+    displayNames: ["Claude Sonnet 5.6"],
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["claude-sonnet-5-5"],
+    displayNames: ["Claude Sonnet 5.5"],
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["claude-sonnet-5"],
+    displayNames: ["Claude Sonnet 5"],
+    cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["claude-sonnet-4-6"],
+    displayNames: ["Claude Sonnet 4.6"],
+    cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  },
+  {
+    ids: ["claude-haiku-5-5"],
+    displayNames: ["Claude Haiku 5.5"],
+    cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  },
+  {
+    ids: ["claude-haiku-4-5"],
+    displayNames: ["Claude Haiku 4.5"],
+    cost: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+  },
+  {
+    ids: ["deepseek-4-1-flash-1214", "deepseek-4-1-flash-1017", "deepseek-4-1-flash"],
+    displayNames: ["DeepSeek V4.1 Flash 1214", "DeepSeek V4.1 Flash 1017", "DeepSeek V4.1 Flash"],
+    cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0.15 },
+  },
+  {
+    ids: ["gemini-4-carbon"],
+    displayNames: ["Gemini 4 Carbon"],
+    cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
+  },
+  {
+    ids: ["gemini-4-argon"],
+    displayNames: ["Gemini 4 Argon"],
+    cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
+  },
+  {
+    ids: ["gemini-4-neon"],
+    displayNames: ["Gemini 4 Neon"],
+    cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3 },
+  },
+  {
+    ids: ["gemini-helium"],
+    displayNames: ["Gemini Helium"],
+    cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 },
+  },
+  {
+    ids: ["gemini-4-flash"],
+    displayNames: ["Gemini 4 Hydrogen"],
+    cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 },
+  },
+  {
+    ids: ["gemini-3-8-flash"],
+    displayNames: ["Gemini 3.8 Flash"],
+    cost: { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
+  },
+  {
+    ids: ["gemini-3-7-flash"],
+    displayNames: ["Gemini 3.7 Flash"],
+    cost: { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
+  },
+  {
+    ids: ["gemini-3-1-pro-preview"],
+    displayNames: ["Gemini 3.1 Pro"],
+    cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2 },
+  },
+  {
+    ids: ["glm-5-4"],
+    displayNames: ["GLM 5.4"],
+    cost: { input: 1.4, output: 4.4, cacheRead: 0.18, cacheWrite: 1.4 },
+  },
+  {
+    ids: ["glm-5-3"],
+    displayNames: ["GLM 5.3 Flash"],
+    cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0.15 },
+  },
+  {
+    ids: ["gpt-6-3-astra"],
+    displayNames: ["GPT-6.3 Astra"],
+    cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+  },
+  {
+    ids: ["gpt-6-2-astra"],
+    displayNames: ["GPT-6.2 Astra"],
+    cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+  },
+  {
+    ids: ["gpt-6-2-sol"],
+    displayNames: ["GPT-6.2 Sol"],
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["gpt-6-astra"],
+    displayNames: ["GPT-6 Astra"],
+    cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
+  },
+  {
+    ids: ["gpt-6-1-sol"],
+    displayNames: ["GPT-6.1 Sol"],
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["gpt-6-1-terra"],
+    displayNames: ["GPT-6.1 Terra"],
+    cost: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+  },
+  {
+    ids: ["gpt-6-sol"],
+    displayNames: ["GPT-6 Sol"],
+    cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["gpt-6-luna"],
+    displayNames: ["GPT-6 Luna"],
+    cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  },
+  {
+    ids: ["gpt-5-6-sol"],
+    displayNames: ["GPT-5.6 Sol"],
+    cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+  },
+  {
+    ids: ["gpt-5-6-terra"],
+    displayNames: ["GPT-5.6 Terra"],
+    cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
+  },
+  {
+    ids: ["gpt-5-6-luna"],
+    displayNames: ["GPT-5.6 Luna"],
+    cost: { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
+  },
+  {
+    ids: ["gpt-5-5"],
+    displayNames: ["GPT-5.5"],
+    cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 5 },
+  },
+  {
+    ids: ["grok-4-7"],
+    displayNames: ["Grok 4.7"],
+    cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 2 },
+  },
+  {
+    ids: ["grok-4-6"],
+    displayNames: ["Grok 4.6"],
+    cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 2 },
+  },
+  {
+    ids: ["grok-4-5"],
+    displayNames: ["Grok 4.5"],
+    cost: { input: 2, output: 6, cacheRead: 0.3, cacheWrite: 2 },
+  },
+  {
+    ids: ["kimi-k3p1-pro"],
+    displayNames: ["Kimi K3.1 Pro"],
+    cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
+  },
+  {
+    ids: ["kimi-k3"],
+    displayNames: ["Kimi K3"],
+    cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 },
+  },
 ];
 
 const MODEL_COST_BY_ID = new Map<string, Readonly<AugmentModelCost>>();
@@ -183,9 +355,9 @@ export function isDeprecatedInLA(deprecationDate: unknown, now: Date = new Date(
   const day = Number(match[3]);
   const parsed = new Date(Date.UTC(year, month - 1, day));
   if (
-    parsed.getUTCFullYear() !== year
-    || parsed.getUTCMonth() + 1 !== month
-    || parsed.getUTCDate() !== day
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() + 1 !== month ||
+    parsed.getUTCDate() !== day
   ) {
     return false;
   }
@@ -200,13 +372,13 @@ export function resolveLimits(entry: { maxContextTokens?: unknown; maxOutputToke
   const ctx = entry.maxContextTokens;
   const out = entry.maxOutputTokens;
   if (
-    typeof ctx === "number"
-    && typeof out === "number"
-    && Number.isSafeInteger(ctx)
-    && Number.isSafeInteger(out)
-    && ctx > 0
-    && out > 0
-    && ctx > out
+    typeof ctx === "number" &&
+    typeof out === "number" &&
+    Number.isSafeInteger(ctx) &&
+    Number.isSafeInteger(out) &&
+    ctx > 0 &&
+    out > 0 &&
+    ctx > out
   ) {
     return { contextWindow: ctx, maxTokens: out };
   }
@@ -276,9 +448,10 @@ export function parseModelRegistry(
     }
     const thinking = resolveThinkingConfig(entry.effortLevels, entry.defaultEffortLevel);
     const name = nonEmptyString(entry.displayName) ?? nonEmptyString(entry.shortName) ?? id;
-    const priority = typeof entry.priority === "number" && Number.isFinite(entry.priority)
-      ? entry.priority
-      : Number.MAX_SAFE_INTEGER;
+    const priority =
+      typeof entry.priority === "number" && Number.isFinite(entry.priority)
+        ? entry.priority
+        : Number.MAX_SAFE_INTEGER;
     const { contextWindow, maxTokens } = resolveLimits(entry);
     const model: AugmentModelConfig = {
       id,
@@ -345,7 +518,11 @@ export async function fetchAugmentModels(
   }
   const featureFlags = isPlainObject(body) ? body.feature_flags : undefined;
   const rawRegistry = isPlainObject(featureFlags) ? featureFlags.model_info_registry : undefined;
-  if (rawRegistry === undefined || rawRegistry === null || (typeof rawRegistry === "string" && rawRegistry.trim().length === 0)) {
+  if (
+    rawRegistry === undefined ||
+    rawRegistry === null ||
+    (typeof rawRegistry === "string" && rawRegistry.trim().length === 0)
+  ) {
     throw new Error("Augment /get-models response is missing model_info_registry");
   }
   return parseModelRegistry(rawRegistry, origin, opts?.now);

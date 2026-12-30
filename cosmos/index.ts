@@ -16,10 +16,7 @@ import { loadCosmosSettings, type CosmosSettingSource, type CosmosSettings } fro
 import { CosmosSubagentTracker } from "./subagent.ts";
 import { AttachedTurnLock } from "./turn-lock.ts";
 import type { CosmosTransport } from "./client-core.ts";
-import {
-  createCosmosToolCallGuard,
-  registerCosmosTools,
-} from "./tools.ts";
+import { createCosmosToolCallGuard, registerCosmosTools } from "./tools.ts";
 import type { CosmosAttachmentEntry } from "./types.ts";
 import {
   createCosmosCommandHandler,
@@ -49,7 +46,10 @@ export interface CosmosExtensionRuntimeOverrides {
     settings: CosmosSettings;
     sources: Record<keyof CosmosSettings, CosmosSettingSource>;
   };
-  transportFactory?: (ctx: CosmosExtensionContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  transportFactory?: (
+    ctx: CosmosExtensionContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
   checkAuth?: (ctx: CosmosExtensionContextLike) => Promise<boolean>;
 }
 
@@ -87,8 +87,12 @@ export function createCosmosExtensionRuntime(
   const loadSettingsWithSources = (ctx?: CosmosExtensionContextLike) =>
     overrides.loadSettings ? overrides.loadSettings(ctx) : loadCosmosSettings({ cwd: ctx?.cwd });
 
-  const syncFooterStatus = (ctx?: CosmosExtensionContextLike, preloadedSettings?: CosmosSettings): void => {
-    const showStatusBar = (preloadedSettings ?? loadSettingsWithSources(ctx).settings).showStatusBar;
+  const syncFooterStatus = (
+    ctx?: CosmosExtensionContextLike,
+    preloadedSettings?: CosmosSettings,
+  ): void => {
+    const showStatusBar = (preloadedSettings ?? loadSettingsWithSources(ctx).settings)
+      .showStatusBar;
     const text = showStatusBar ? formatCosmosFooterStatus(attachedSession) : undefined;
     ctx?.ui?.setStatus?.("cosmos", text);
   };
@@ -98,19 +102,28 @@ export function createCosmosExtensionRuntime(
     lifecycleController = new AbortController();
   };
 
-  const rehydrateFromBranch = (ctx?: CosmosCommandContextLike, preloadedSettings?: CosmosSettings): void => {
+  const rehydrateFromBranch = (
+    ctx?: CosmosCommandContextLike,
+    preloadedSettings?: CosmosSettings,
+  ): void => {
     const settings = preloadedSettings ?? loadSettingsWithSources(ctx).settings;
-    const branch = typeof ctx?.sessionManager?.getBranch === "function"
-      ? ctx.sessionManager.getBranch()
-      : [];
+    const branch =
+      typeof ctx?.sessionManager?.getBranch === "function" ? ctx.sessionManager.getBranch() : [];
     attachedSession = reconstructAttachmentState(branch);
     syncFooterStatus(ctx, settings);
     syncAttachedComposerCue(ctx, attachedSession, composerCueState);
     syncOmpSessionName(pi, attachedSession);
   };
 
-  const syncActive = async (ctx?: CosmosExtensionContextLike, preloadedSettings?: CosmosSettings): Promise<void> => {
-    await syncCosmosActiveTools(pi, ctx, preloadedSettings ?? loadSettingsWithSources(ctx).settings);
+  const syncActive = async (
+    ctx?: CosmosExtensionContextLike,
+    preloadedSettings?: CosmosSettings,
+  ): Promise<void> => {
+    await syncCosmosActiveTools(
+      pi,
+      ctx,
+      preloadedSettings ?? loadSettingsWithSources(ctx).settings,
+    );
   };
 
   const handleBranchTransition = async (reason: string, ctx: ExtensionContext): Promise<void> => {
@@ -139,7 +152,9 @@ export function createCosmosExtensionRuntime(
         { customType: "cosmos-attachment", data: entry },
       ]);
     } else {
-      attachedSession = reconstructAttachmentState([{ customType: "cosmos-attachment", data: entry }]);
+      attachedSession = reconstructAttachmentState([
+        { customType: "cosmos-attachment", data: entry },
+      ]);
     }
     const nextAgentId = entry.action === "detach" ? null : (attachedSession?.agentId ?? null);
     if (nextAgentId !== prevAgentId) {
@@ -199,15 +214,20 @@ export function createCosmosExtensionRuntime(
   pi.registerComposerShape?.(createCosmosAttachedComposerShape(() => attachedSession));
   pi.registerLinkScheme?.(COSMOS_LINK_SCHEME);
   pi.on("link_activate", createCosmosLinkActivateHandler(createCosmosLinkInspectors(uiRuntime)));
-  const registeredShortcut = registerCosmosHubShortcut(pi, loadSettingsWithSources().settings, async (ctx) => {
-    lastCtx = ctx;
-    ownerCtx = ctx;
-    await commandHandler("", ctx);
-  });
+  const registeredShortcut = registerCosmosHubShortcut(
+    pi,
+    loadSettingsWithSources().settings,
+    async (ctx) => {
+      lastCtx = ctx;
+      ownerCtx = ctx;
+      await commandHandler("", ctx);
+    },
+  );
   uiRuntime.registeredShortcut = registeredShortcut;
 
   pi.registerCommand("cosmos", {
-    description: "Manage Augment Cosmos Sessions, VFS, KB, Experts, Residents, Automation, Environments, Tunnels, Networks, and Org",
+    description:
+      "Manage Augment Cosmos Sessions, VFS, KB, Experts, Residents, Automation, Environments, Tunnels, Networks, and Org",
     getArgumentCompletions: getCosmosCommandCompletions,
     handler: async (args, ctx) => {
       lastCtx = ctx;

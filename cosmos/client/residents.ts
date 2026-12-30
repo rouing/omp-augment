@@ -86,7 +86,10 @@ function assertObject(value: unknown, fieldName: string, endpoint: string): void
 }
 
 function assertNonEmptyPatch(patch: JsonRecord, fieldName: string, endpoint: string): void {
-  if (Object.keys(patch).length === 0 || Object.values(patch).every((value) => value === undefined)) {
+  if (
+    Object.keys(patch).length === 0 ||
+    Object.values(patch).every((value) => value === undefined)
+  ) {
     throw makeInputError(`Invalid ${fieldName}: patch must specify at least one field.`, endpoint);
   }
 }
@@ -107,16 +110,28 @@ function serializeEnvironmentOverride(
   if (record.type === "base_image") {
     const vmConfig: JsonRecord = {};
     if (record.baseImageId !== undefined) {
-      const baseImageId = validateSingleLineText(record.baseImageId, "overrides.environment.baseImageId", endpoint);
+      const baseImageId = validateSingleLineText(
+        record.baseImageId,
+        "overrides.environment.baseImageId",
+        endpoint,
+      );
       if (baseImageId) vmConfig.base_image_id = baseImageId;
     }
     if (record.cpuCores !== undefined || record.memoryMib !== undefined) {
       const resources: JsonRecord = {};
       if (record.cpuCores !== undefined) {
-        resources.cpu_cores = requirePositiveSafeInt(record.cpuCores, "overrides.environment.cpuCores", endpoint);
+        resources.cpu_cores = requirePositiveSafeInt(
+          record.cpuCores,
+          "overrides.environment.cpuCores",
+          endpoint,
+        );
       }
       if (record.memoryMib !== undefined) {
-        resources.memory_mib = requirePositiveSafeInt(record.memoryMib, "overrides.environment.memoryMib", endpoint);
+        resources.memory_mib = requirePositiveSafeInt(
+          record.memoryMib,
+          "overrides.environment.memoryMib",
+          endpoint,
+        );
       }
       vmConfig.resources = resources;
     }
@@ -131,7 +146,11 @@ function serializeEnvironmentOverride(
   if (record.type === "pool") {
     return {
       key: "daemon_pool_id",
-      value: requireSingleLineText(record.daemonPoolId, "overrides.environment.daemonPoolId", endpoint),
+      value: requireSingleLineText(
+        record.daemonPoolId,
+        "overrides.environment.daemonPoolId",
+        endpoint,
+      ),
     };
   }
   throw makeInputError(
@@ -141,14 +160,21 @@ function serializeEnvironmentOverride(
 }
 
 // Matches upstream V0s wire shape with strict mutually exclusive environment oneof.
-function serializeResidentOverrides(overrides: CosmosResidentOverrides, endpoint: string): JsonRecord {
+function serializeResidentOverrides(
+  overrides: CosmosResidentOverrides,
+  endpoint: string,
+): JsonRecord {
   assertObject(overrides, "overrides", endpoint);
   const out: JsonRecord = {};
   if (overrides.model !== undefined) {
     out.model = requireSingleLineText(overrides.model, "overrides.model", endpoint);
   }
   if (overrides.reasoningEffort !== undefined) {
-    out.reasoning_effort = validateSingleLineText(overrides.reasoningEffort, "overrides.reasoningEffort", endpoint);
+    out.reasoning_effort = validateSingleLineText(
+      overrides.reasoningEffort,
+      "overrides.reasoningEffort",
+      endpoint,
+    );
   }
   if (overrides.environment !== undefined) {
     const entry = serializeEnvironmentOverride(overrides.environment, endpoint);
@@ -162,7 +188,11 @@ export function mergeResidentOverridesForDisplay(
   currentOverrides: CosmosResidentOverrides | null | undefined,
   patchOverrides: CosmosResidentOverridesPatch | null | undefined,
 ): CosmosResidentOverridesPatch | null | undefined {
-  if (patchOverrides === undefined || patchOverrides === null || patchOverrides.environment === undefined) {
+  if (
+    patchOverrides === undefined ||
+    patchOverrides === null ||
+    patchOverrides.environment === undefined
+  ) {
     return patchOverrides;
   }
   const current = currentOverrides?.environment;
@@ -193,9 +223,15 @@ function mergeResidentOverrides(
   assertObject(patch, "overrides", endpoint);
   assertNonEmptyPatch(patch as JsonRecord, "overrides", endpoint);
   if (rawOverrides !== undefined && rawOverrides !== null && !isRecord(rawOverrides)) {
-    throw makeInvalidResponseError("Existing resident overrides is malformed; refusing patch.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Existing resident overrides is malformed; refusing patch.",
+      502,
+      endpoint,
+    );
   }
-  const out: JsonRecord = isRecord(rawOverrides) ? (cloneJsonValue(rawOverrides) as JsonRecord) : {};
+  const out: JsonRecord = isRecord(rawOverrides)
+    ? (cloneJsonValue(rawOverrides) as JsonRecord)
+    : {};
   if (patch.model === null) {
     delete out.model;
   } else if (patch.model !== undefined) {
@@ -204,7 +240,11 @@ function mergeResidentOverrides(
   if (patch.reasoningEffort === null) {
     delete out.reasoning_effort;
   } else if (patch.reasoningEffort !== undefined) {
-    out.reasoning_effort = validateSingleLineText(patch.reasoningEffort, "overrides.reasoningEffort", endpoint);
+    out.reasoning_effort = validateSingleLineText(
+      patch.reasoningEffort,
+      "overrides.reasoningEffort",
+      endpoint,
+    );
   }
   if (patch.environment === null) {
     delete out.vm_config;
@@ -258,7 +298,10 @@ function serializeResidentPresence(presence: CosmosResidentPresence, endpoint: s
     }
     if (presence.slack.directMessagesEnabled !== undefined) {
       if (typeof presence.slack.directMessagesEnabled !== "boolean") {
-        throw makeInputError("Invalid presence.slack.directMessagesEnabled: expected a boolean.", endpoint);
+        throw makeInputError(
+          "Invalid presence.slack.directMessagesEnabled: expected a boolean.",
+          endpoint,
+        );
       }
       slack.direct_messages_enabled = presence.slack.directMessagesEnabled;
     }
@@ -275,7 +318,11 @@ function mergeResidentPresence(
   assertObject(patch, "presence", endpoint);
   assertNonEmptyPatch(patch as JsonRecord, "presence", endpoint);
   if (rawPresence !== undefined && rawPresence !== null && !isRecord(rawPresence)) {
-    throw makeInvalidResponseError("Existing resident presence is malformed; refusing patch.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Existing resident presence is malformed; refusing patch.",
+      502,
+      endpoint,
+    );
   }
   const out: JsonRecord = isRecord(rawPresence) ? (cloneJsonValue(rawPresence) as JsonRecord) : {};
   if (patch.slack === null) {
@@ -284,7 +331,11 @@ function mergeResidentPresence(
     assertObject(patch.slack, "presence.slack", endpoint);
     assertNonEmptyPatch(patch.slack as JsonRecord, "presence.slack", endpoint);
     if (out.slack !== undefined && out.slack !== null && !isRecord(out.slack)) {
-      throw makeInvalidResponseError("Existing resident presence.slack is malformed; refusing patch.", 502, endpoint);
+      throw makeInvalidResponseError(
+        "Existing resident presence.slack is malformed; refusing patch.",
+        502,
+        endpoint,
+      );
     }
     const slack: JsonRecord = isRecord(out.slack) ? out.slack : {};
     if (patch.slack.mentionable !== undefined) {
@@ -317,7 +368,10 @@ function mergeResidentPresence(
       delete slack.direct_messages_enabled;
     } else if (patch.slack.directMessagesEnabled !== undefined) {
       if (typeof patch.slack.directMessagesEnabled !== "boolean") {
-        throw makeInputError("Invalid presence.slack.directMessagesEnabled: expected a boolean.", endpoint);
+        throw makeInputError(
+          "Invalid presence.slack.directMessagesEnabled: expected a boolean.",
+          endpoint,
+        );
       }
       slack.direct_messages_enabled = patch.slack.directMessagesEnabled;
     }
@@ -327,7 +381,10 @@ function mergeResidentPresence(
 }
 
 // Matches upstream UPn wire shape.
-function serializeResidentConfigForCreate(config: CosmosResidentConfigInput, endpoint: string): JsonRecord {
+function serializeResidentConfigForCreate(
+  config: CosmosResidentConfigInput,
+  endpoint: string,
+): JsonRecord {
   assertObject(config, "resident config", endpoint);
   const out: JsonRecord = {
     name: validateSingleLineName(config.name, "name", endpoint),
@@ -356,7 +413,11 @@ function serializeResidentConfigForCreate(config: CosmosResidentConfigInput, end
 
 function parseResidentVersion(raw: unknown, endpoint: string): CosmosResidentVersion {
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError("Invalid resident version entry in Cosmos response.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Invalid resident version entry in Cosmos response.",
+      502,
+      endpoint,
+    );
   }
   return {
     resourceVersion: parseVersionField(raw.resource_version, endpoint),
@@ -400,7 +461,8 @@ export async function listResidents(
   const endpoint = "/cloud-residents/residents/list";
   const body: JsonRecord = {};
   if (params.scope !== undefined) body.scope = requireScopeWire(params.scope, endpoint);
-  if (params.spaceId !== undefined) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
+  if (params.spaceId !== undefined)
+    body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
   if (params.includeDeleted !== undefined) body.include_deleted = params.includeDeleted;
   try {
     const data = await transport.postJson(endpoint, body, {
@@ -427,7 +489,9 @@ export async function getResident(
     { resident_id: validId },
     { maxRetries: MAX_READ_RETRIES, signal },
   );
-  return parseResident(requireEntityRecord(data.resident, "resident_id", validId, "resident", endpoint));
+  return parseResident(
+    requireEntityRecord(data.resident, "resident_id", validId, "resident", endpoint),
+  );
 }
 
 /** Lists sessions for `residentId`; returns `unavailable: true` only on 501/403 (404 propagates for mistyped IDs). */
@@ -444,7 +508,9 @@ export async function listResidentSessions(
       { resident_id: validId },
       { maxRetries: MAX_READ_RETRIES, signal },
     );
-    return { sessions: Array.isArray(data.sessions) ? data.sessions.map(parseResidentSession) : [] };
+    return {
+      sessions: Array.isArray(data.sessions) ? data.sessions.map(parseResidentSession) : [],
+    };
   } catch (err) {
     // Only 501/403 denote an unavailable feature; let 404 propagate for mistyped resident IDs.
     if (err instanceof CosmosApiError && (err.status === 501 || err.status === 403)) {
@@ -479,7 +545,11 @@ export async function stopResident(
 ): Promise<CosmosStopResidentResult> {
   const endpoint = "/cloud-residents/residents/stop";
   const validId = requireSingleLineText(residentId, "residentId", endpoint);
-  const data = await transport.postJson(endpoint, { resident_id: validId }, { maxRetries: 0, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { resident_id: validId },
+    { maxRetries: 0, signal },
+  );
   const resident = parseMutationResident(data, validId, "stop-resident", endpoint);
   return { resident };
 }
@@ -492,7 +562,11 @@ export async function createResident(
   const endpoint = "/cloud-residents/residents/create";
   const scope = requireScopeWire(params.scope, endpoint);
   const config = serializeResidentConfigForCreate(params.config, endpoint);
-  const data = await transport.postJson(endpoint, { scope, config }, { maxRetries: 0, signal: params.signal });
+  const data = await transport.postJson(
+    endpoint,
+    { scope, config },
+    { maxRetries: 0, signal: params.signal },
+  );
   if (!isRecord(data.resident)) {
     throw makeInvalidResponseError(
       "Cosmos create-resident response omitted resident; the remote action may already have taken effect.",
@@ -574,13 +648,20 @@ export async function updateResident(
     "expectedResourceVersion",
     updateEndpoint,
   );
-  const explicitScope = params.scope !== undefined ? requireScopeWire(params.scope, updateEndpoint) : undefined;
+  const explicitScope =
+    params.scope !== undefined ? requireScopeWire(params.scope, updateEndpoint) : undefined;
   const getData = await transport.postJson(
     getEndpoint,
     { resident_id: residentId },
     { maxRetries: MAX_READ_RETRIES, signal: params.signal },
   );
-  const rawResident = requireEntityRecord(getData.resident, "resident_id", residentId, "resident", getEndpoint);
+  const rawResident = requireEntityRecord(
+    getData.resident,
+    "resident_id",
+    residentId,
+    "resident",
+    getEndpoint,
+  );
   const currentVersion = parseProtoInt64(rawResident.resource_version);
   if (currentVersion === undefined || currentVersion !== expectedVersion) {
     throw makeConflictError(
@@ -595,7 +676,10 @@ export async function updateResident(
   } else {
     const normalizedScope = normalizeScope(rawResident.scope);
     if (normalizedScope === "UNKNOWN") {
-      throw makeInputError(`Refusing to update resident ${residentId}: unknown scope.`, updateEndpoint);
+      throw makeInputError(
+        `Refusing to update resident ${residentId}: unknown scope.`,
+        updateEndpoint,
+      );
     }
     scopeWire = COSMOS_SCOPE_WIRE_BY_FILTER[normalizedScope];
   }
@@ -627,9 +711,14 @@ export async function deleteResidents(
 ): Promise<CosmosDeleteResidentsResult> {
   const endpoint = "/cloud-residents/residents/delete";
   if (!Array.isArray(params.residentIds) || params.residentIds.length === 0) {
-    throw makeInputError("Invalid residentIds: expected a non-empty array of resident IDs.", endpoint);
+    throw makeInputError(
+      "Invalid residentIds: expected a non-empty array of resident IDs.",
+      endpoint,
+    );
   }
-  const residentIds = [...new Set(params.residentIds.map((id) => requireSingleLineText(id, "residentIds", endpoint)))];
+  const residentIds = [
+    ...new Set(params.residentIds.map((id) => requireSingleLineText(id, "residentIds", endpoint))),
+  ];
   const body: JsonRecord = {
     resident_ids: residentIds,
     ...(params.hardDelete === true ? { hard_delete: true } : {}),
@@ -649,7 +738,11 @@ export async function restoreResident(
 ): Promise<CosmosResident> {
   const endpoint = "/cloud-residents/residents/restore";
   const validatedId = requireSingleLineText(residentId, "residentId", endpoint);
-  const data = await transport.postJson(endpoint, { resident_id: validatedId }, { maxRetries: 0, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { resident_id: validatedId },
+    { maxRetries: 0, signal },
+  );
   return parseMutationResident(data, validatedId, "restore-resident", endpoint);
 }
 

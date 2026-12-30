@@ -85,7 +85,12 @@ export const COSMOS_WEBHOOK_TYPES = [
   { name: "jira", proto: "WEBHOOK_TYPE_JIRA", numeric: 3, creatable: true },
   { name: "github", proto: "WEBHOOK_TYPE_GITHUB", numeric: 6, creatable: true },
   { name: "harness-code", proto: "WEBHOOK_TYPE_HARNESS_CODE", numeric: 58, creatable: true },
-  { name: "harness-pipeline-notification", proto: "WEBHOOK_TYPE_HARNESS_PIPELINE_NOTIFICATION", numeric: 59, creatable: true },
+  {
+    name: "harness-pipeline-notification",
+    proto: "WEBHOOK_TYPE_HARNESS_PIPELINE_NOTIFICATION",
+    numeric: 59,
+    creatable: true,
+  },
   { name: "stripe", proto: "WEBHOOK_TYPE_STRIPE", numeric: 5, creatable: true },
   { name: "sentry", proto: "WEBHOOK_TYPE_SENTRY", numeric: 9, creatable: true },
   { name: "datadog", proto: "WEBHOOK_TYPE_DATADOG", numeric: 10, creatable: true },
@@ -130,7 +135,12 @@ export const COSMOS_WEBHOOK_TYPES = [
   { name: "replicate", proto: "WEBHOOK_TYPE_REPLICATE", numeric: 48, creatable: true },
   { name: "daytona", proto: "WEBHOOK_TYPE_DAYTONA", numeric: 49, creatable: true },
   { name: "netlify", proto: "WEBHOOK_TYPE_NETLIFY", numeric: 50, creatable: true },
-  { name: "azure-event-grid", proto: "WEBHOOK_TYPE_AZURE_EVENT_GRID", numeric: 51, creatable: true },
+  {
+    name: "azure-event-grid",
+    proto: "WEBHOOK_TYPE_AZURE_EVENT_GRID",
+    numeric: 51,
+    creatable: true,
+  },
   { name: "rootly", proto: "WEBHOOK_TYPE_ROOTLY", numeric: 52, creatable: true },
   { name: "firehydrant", proto: "WEBHOOK_TYPE_FIREHYDRANT", numeric: 53, creatable: true },
   { name: "statuspage", proto: "WEBHOOK_TYPE_STATUSPAGE", numeric: 54, creatable: true },
@@ -141,40 +151,46 @@ export const COSMOS_WEBHOOK_TYPES = [
 
 export type CosmosWebhookTypeEntry = (typeof COSMOS_WEBHOOK_TYPES)[number];
 export type CosmosWebhookType = CosmosWebhookTypeEntry["name"] | "unknown";
-export type CreatableCosmosWebhookType = Extract<CosmosWebhookTypeEntry, { readonly creatable: true }>["name"];
+export type CreatableCosmosWebhookType = Extract<
+  CosmosWebhookTypeEntry,
+  { readonly creatable: true }
+>["name"];
 
 /** Frozen subset of `COSMOS_WEBHOOK_TYPES` permitted for creation (55 entries; excludes `vanta` and `pylon`). */
 export const CREATABLE_COSMOS_WEBHOOK_TYPES: readonly CreatableCosmosWebhookType[] = Object.freeze(
   COSMOS_WEBHOOK_TYPES.filter(
-    (entry): entry is Extract<CosmosWebhookTypeEntry, { readonly creatable: true }> => entry.creatable,
+    (entry): entry is Extract<CosmosWebhookTypeEntry, { readonly creatable: true }> =>
+      entry.creatable,
   ).map((entry) => entry.name),
 );
 
 /** Known webhook types only (`"unknown"` omitted at runtime); guard lookups with `Object.hasOwn`. */
-export const COSMOS_WEBHOOK_TYPE_TO_PROTO: Readonly<Record<Exclude<CosmosWebhookType, "unknown">, string>> =
-  Object.freeze(
-    Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.name, entry.proto])) as Record<
-      Exclude<CosmosWebhookType, "unknown">,
-      string
-    >,
-  );
-
-/** Maps wire proto enum names to normalized webhook types; `WEBHOOK_TYPE_UNSPECIFIED` maps to `"bearer"`. */
-export const COSMOS_WEBHOOK_TYPE_FROM_PROTO: Readonly<Record<string, CosmosWebhookType>> = Object.freeze({
-  WEBHOOK_TYPE_UNSPECIFIED: "bearer",
-  ...(Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.proto, entry.name])) as Record<
-    string,
-    CosmosWebhookType
-  >),
-});
-
-/** Maps numeric wire webhook type codes to normalized webhook types. */
-export const COSMOS_WEBHOOK_TYPE_FROM_NUMERIC: Readonly<Record<number, CosmosWebhookType>> = Object.freeze(
-  Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.numeric, entry.name])) as Record<
-    number,
-    CosmosWebhookType
+export const COSMOS_WEBHOOK_TYPE_TO_PROTO: Readonly<
+  Record<Exclude<CosmosWebhookType, "unknown">, string>
+> = Object.freeze(
+  Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.name, entry.proto])) as Record<
+    Exclude<CosmosWebhookType, "unknown">,
+    string
   >,
 );
+
+/** Maps wire proto enum names to normalized webhook types; `WEBHOOK_TYPE_UNSPECIFIED` maps to `"bearer"`. */
+export const COSMOS_WEBHOOK_TYPE_FROM_PROTO: Readonly<Record<string, CosmosWebhookType>> =
+  Object.freeze({
+    WEBHOOK_TYPE_UNSPECIFIED: "bearer",
+    ...(Object.fromEntries(
+      COSMOS_WEBHOOK_TYPES.map((entry) => [entry.proto, entry.name]),
+    ) as Record<string, CosmosWebhookType>),
+  });
+
+/** Maps numeric wire webhook type codes to normalized webhook types. */
+export const COSMOS_WEBHOOK_TYPE_FROM_NUMERIC: Readonly<Record<number, CosmosWebhookType>> =
+  Object.freeze(
+    Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.numeric, entry.name])) as Record<
+      number,
+      CosmosWebhookType
+    >,
+  );
 
 export type CosmosWebhookSecretSource = "augment_generated" | "service_provided" | "unknown";
 export type CosmosWebhookSetupFieldValueKind = "webhook_url" | "secret" | "literal" | "unknown";

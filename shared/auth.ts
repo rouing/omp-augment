@@ -32,7 +32,10 @@ function isValidNodeSemver(value: string): boolean {
   if (!SEMVER_CORE_RE.test(core)) return false;
   if (dashIdx !== -1) {
     const prerelease = withoutBuild.slice(dashIdx + 1);
-    if (prerelease.length === 0 || !prerelease.split(".").every((part) => SEMVER_IDENT_RE.test(part))) {
+    if (
+      prerelease.length === 0 ||
+      !prerelease.split(".").every((part) => SEMVER_IDENT_RE.test(part))
+    ) {
       return false;
     }
   }
@@ -66,8 +69,10 @@ export const MAX_PASTE_BYTES = 65_536;
 
 const TENANT_SUFFIX = ".augmentcode.com";
 const DEFAULT_CALLBACK_TIMEOUT_MS = 600_000;
-const SUCCESS_HTML = "<!doctype html><html><body><h1>Augment sign-in complete</h1><p>You can close this tab.</p></body></html>";
-const ERROR_HTML = "<!doctype html><html><body><h1>Augment sign-in failed</h1><p>Return to your terminal for details.</p></body></html>";
+const SUCCESS_HTML =
+  "<!doctype html><html><body><h1>Augment sign-in complete</h1><p>You can close this tab.</p></body></html>";
+const ERROR_HTML =
+  "<!doctype html><html><body><h1>Augment sign-in failed</h1><p>Return to your terminal for details.</p></body></html>";
 
 export interface AugmentCredentials {
   accessToken: string;
@@ -76,7 +81,11 @@ export interface AugmentCredentials {
 
 export interface AugmentOAuthCallbacks {
   onAuth: (info: { url: string; instructions?: string }) => void;
-  onPrompt: (prompt: { message: string; placeholder?: string; allowEmpty?: boolean }) => Promise<string>;
+  onPrompt: (prompt: {
+    message: string;
+    placeholder?: string;
+    allowEmpty?: boolean;
+  }) => Promise<string>;
   onManualCodeInput?: (signal?: AbortSignal) => Promise<string>;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
@@ -175,11 +184,12 @@ export function parseAugmentAuth(raw: string | undefined): AugmentCredentials | 
   if (accessToken.length === 0) {
     return null;
   }
-  const rawTenant = typeof record.tenantURL === "string"
-    ? record.tenantURL
-    : typeof record.tenantUrl === "string"
-      ? record.tenantUrl
-      : "";
+  const rawTenant =
+    typeof record.tenantURL === "string"
+      ? record.tenantURL
+      : typeof record.tenantUrl === "string"
+        ? record.tenantUrl
+        : "";
   try {
     const tenantURL = validateTenantUrl(rawTenant);
     return { accessToken, tenantURL };
@@ -285,11 +295,18 @@ function readStringField(record: Record<string, unknown>, key: string): string {
 }
 
 // Converts query params or pasted JSON fields into a validated CallbackPayload.
-function validatePayloadFields(fields: Record<string, unknown>, expectedState: string): CallbackPayload {
+function validatePayloadFields(
+  fields: Record<string, unknown>,
+  expectedState: string,
+): CallbackPayload {
   const errorCode = readStringField(fields, "error");
   if (errorCode) {
     const description = readStringField(fields, "error_description");
-    throw new Error(description ? `Augment OAuth error: ${errorCode}: ${description}` : `Augment OAuth error: ${errorCode}`);
+    throw new Error(
+      description
+        ? `Augment OAuth error: ${errorCode}: ${description}`
+        : `Augment OAuth error: ${errorCode}`,
+    );
   }
   const code = readStringField(fields, "code");
   const state = readStringField(fields, "state");
@@ -319,7 +336,9 @@ function parsePastedPayload(raw: string, expectedState: string): CallbackPayload
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("?")) {
     let parsedUrl: URL;
     try {
-      parsedUrl = new URL(trimmed.startsWith("?") ? `http://127.0.0.1/callback${trimmed}` : trimmed);
+      parsedUrl = new URL(
+        trimmed.startsWith("?") ? `http://127.0.0.1/callback${trimmed}` : trimmed,
+      );
     } catch {
       throw new Error("Augment OAuth paste input is not a valid callback URL");
     }
@@ -359,12 +378,18 @@ function resolveOAuthMode(opts?: RunOAuthLoginOptions): "loopback" | "paste" {
 
 // Writes a fixed HTML response for the loopback OAuth callback.
 function writeHtml(res: ServerResponse, statusCode: number, html: string): void {
-  res.writeHead(statusCode, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
   res.end(html);
 }
 
 // Runs the JSON-paste OAuth flow for SSH and headless environments.
-async function runPasteLogin(callbacks: AugmentOAuthCallbacks, opts?: RunOAuthLoginOptions): Promise<string> {
+async function runPasteLogin(
+  callbacks: AugmentOAuthCallbacks,
+  opts?: RunOAuthLoginOptions,
+): Promise<string> {
   const { codeVerifier, codeChallenge } = generatePkcePair();
   const state = randomBytes(8).toString("base64url");
   const authUrl = createAuthorizationUrl({
@@ -374,14 +399,15 @@ async function runPasteLogin(callbacks: AugmentOAuthCallbacks, opts?: RunOAuthLo
   });
   callbacks.onAuth({
     url: authUrl,
-    instructions: "Open this URL in a browser, complete sign-in, and paste the returned JSON payload.",
+    instructions:
+      "Open this URL in a browser, complete sign-in, and paste the returned JSON payload.",
   });
   const rawPaste = callbacks.onManualCodeInput
     ? await callbacks.onManualCodeInput(callbacks.signal)
     : await callbacks.onPrompt({
-      message: "Paste the Augment OAuth JSON payload",
-      placeholder: "{\"code\":\"...\",\"state\":\"...\",\"tenant_url\":\"https://...augmentcode.com\"}",
-    });
+        message: "Paste the Augment OAuth JSON payload",
+        placeholder: '{"code":"...","state":"...","tenant_url":"https://...augmentcode.com"}',
+      });
   const payload = parsePastedPayload(rawPaste, state);
   callbacks.onProgress?.("Exchanging Augment authorization code...");
   const accessToken = await exchangeAuthorizationCode({
@@ -398,7 +424,10 @@ async function runPasteLogin(callbacks: AugmentOAuthCallbacks, opts?: RunOAuthLo
 }
 
 // Runs the ephemeral 127.0.0.1 loopback OAuth flow with clean teardown.
-async function runLoopbackLogin(callbacks: AugmentOAuthCallbacks, opts?: RunOAuthLoginOptions): Promise<string> {
+async function runLoopbackLogin(
+  callbacks: AugmentOAuthCallbacks,
+  opts?: RunOAuthLoginOptions,
+): Promise<string> {
   const { codeVerifier, codeChallenge } = generatePkcePair();
   const state = randomBytes(8).toString("base64url");
   const timeoutMs = opts?.callbackTimeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS;
@@ -455,7 +484,10 @@ async function runLoopbackLogin(callbacks: AugmentOAuthCallbacks, opts?: RunOAut
       throw new Error("Augment OAuth login aborted");
     }
     callbacks.signal?.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(() => deferred.reject(new Error("Augment OAuth login timed out")), timeoutMs);
+    timer = setTimeout(
+      () => deferred.reject(new Error("Augment OAuth login timed out")),
+      timeoutMs,
+    );
     timer.unref?.();
 
     callbacks.onAuth({
@@ -520,9 +552,10 @@ export async function resolveAugmentCredentials(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<AugmentCredentials> {
   const storedRaw = await modelRegistry?.authStorage?.keys?.get?.("augment");
-  const raw = typeof storedRaw === "string" && storedRaw.trim().length > 0
-    ? storedRaw
-    : env?.AUGMENT_SESSION_AUTH;
+  const raw =
+    typeof storedRaw === "string" && storedRaw.trim().length > 0
+      ? storedRaw
+      : env?.AUGMENT_SESSION_AUTH;
   const creds = parseAugmentAuth(raw);
   if (!creds) {
     throw new Error(

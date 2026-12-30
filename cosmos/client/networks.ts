@@ -188,11 +188,17 @@ export function validateNetworkPrincipal(raw: unknown, endpoint: string): Cosmos
  */
 export function validateSourceCidr(cidr: unknown, endpoint: string): string {
   if (typeof cidr !== "string" || SINGLE_LINE_DISALLOWED_RE.test(cidr)) {
-    throw makeValidationError("Invalid source CIDR: must be a single-line string without control characters.", endpoint);
+    throw makeValidationError(
+      "Invalid source CIDR: must be a single-line string without control characters.",
+      endpoint,
+    );
   }
   const trimmed = cidr.trim();
   if (trimmed.length === 0 || /\s/.test(trimmed) || trimmed.includes("%")) {
-    throw makeValidationError("Invalid source CIDR: must not be empty or contain whitespace or zone IDs.", endpoint);
+    throw makeValidationError(
+      "Invalid source CIDR: must not be empty or contain whitespace or zone IDs.",
+      endpoint,
+    );
   }
   const slashIdx = trimmed.indexOf("/");
   if (slashIdx === -1 || trimmed.indexOf("/", slashIdx + 1) !== -1) {
@@ -207,13 +213,19 @@ export function validateSourceCidr(cidr: unknown, endpoint: string): string {
   const family = isIP(addr);
   if (family === 4) {
     if (!addr.split(".").every((octet) => IPV4_OCTET_RE.test(octet))) {
-      throw makeValidationError("Invalid source CIDR: non-canonical leading zeros in IPv4 address.", endpoint);
+      throw makeValidationError(
+        "Invalid source CIDR: non-canonical leading zeros in IPv4 address.",
+        endpoint,
+      );
     }
     if (prefix === 0) {
       throw makeValidationError("Invalid source CIDR: /0 is not allowed.", endpoint);
     }
     if (prefix < 8 || prefix > 32) {
-      throw makeValidationError("Invalid source CIDR: IPv4 prefix length must be between 8 and 32.", endpoint);
+      throw makeValidationError(
+        "Invalid source CIDR: IPv4 prefix length must be between 8 and 32.",
+        endpoint,
+      );
     }
     return trimmed;
   }
@@ -229,7 +241,10 @@ export function validateSourceCidr(cidr: unknown, endpoint: string): string {
       throw makeValidationError("Invalid source CIDR: /0 is not allowed.", endpoint);
     }
     if (prefix < 16 || prefix > 128) {
-      throw makeValidationError("Invalid source CIDR: IPv6 prefix length must be between 16 and 128.", endpoint);
+      throw makeValidationError(
+        "Invalid source CIDR: IPv6 prefix length must be between 16 and 128.",
+        endpoint,
+      );
     }
     return trimmed;
   }
@@ -245,10 +260,16 @@ export function validateCertificatePem(pem: unknown, endpoint: string): string {
     throw makeValidationError("Invalid certificatePem: must not contain NUL bytes.", endpoint);
   }
   if (Buffer.byteLength(pem, "utf8") > MAX_NETWORK_PEM_BYTES) {
-    throw makeValidationError(`Invalid certificatePem: exceeds ${MAX_NETWORK_PEM_BYTES} UTF-8 bytes.`, endpoint);
+    throw makeValidationError(
+      `Invalid certificatePem: exceeds ${MAX_NETWORK_PEM_BYTES} UTF-8 bytes.`,
+      endpoint,
+    );
   }
   if (PRIVATE_KEY_PEM_RE.test(pem)) {
-    throw makeValidationError("Invalid certificatePem: private keys are not allowed in certificate uploads.", endpoint);
+    throw makeValidationError(
+      "Invalid certificatePem: private keys are not allowed in certificate uploads.",
+      endpoint,
+    );
   }
   const trimmed = pem.trim();
   const body = trimmed.slice(CERT_PEM_BEGIN.length, -CERT_PEM_END.length);
@@ -272,7 +293,10 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
     throw makeValidationError("Invalid jwksJson: must be a non-empty JSON string.", endpoint);
   }
   if (Buffer.byteLength(jwksJson, "utf8") > MAX_NETWORK_JWKS_BYTES) {
-    throw makeValidationError(`Invalid jwksJson: exceeds ${MAX_NETWORK_JWKS_BYTES} UTF-8 bytes.`, endpoint);
+    throw makeValidationError(
+      `Invalid jwksJson: exceeds ${MAX_NETWORK_JWKS_BYTES} UTF-8 bytes.`,
+      endpoint,
+    );
   }
   let parsed: unknown;
   try {
@@ -288,7 +312,10 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
   }
   for (const param of JWK_PRIVATE_KEY_PARAMS) {
     if (Object.hasOwn(parsed, param)) {
-      throw makeValidationError("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
+      throw makeValidationError(
+        "Invalid jwksJson: private key material is not allowed in JWKS.",
+        endpoint,
+      );
     }
   }
   if (!Array.isArray(parsed.keys)) {
@@ -296,11 +323,17 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
   }
   for (const key of parsed.keys) {
     if (!isPlainObject(key)) {
-      throw makeValidationError("Invalid jwksJson: every entry in keys must be a plain JSON object.", endpoint);
+      throw makeValidationError(
+        "Invalid jwksJson: every entry in keys must be a plain JSON object.",
+        endpoint,
+      );
     }
     for (const param of JWK_PRIVATE_KEY_PARAMS) {
       if (Object.hasOwn(key, param)) {
-        throw makeValidationError("Invalid jwksJson: private key material is not allowed in JWKS.", endpoint);
+        throw makeValidationError(
+          "Invalid jwksJson: private key material is not allowed in JWKS.",
+          endpoint,
+        );
       }
     }
   }
@@ -311,7 +344,10 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
 export function validateOidcIssuerUrl(issuer: unknown, endpoint: string): string {
   const trimmed = requireSingleLineText(issuer, "issuer", endpoint);
   if (!isValidHttpsUrl(trimmed)) {
-    throw makeValidationError("Invalid issuer: must be an https:// URL without whitespace or userinfo.", endpoint);
+    throw makeValidationError(
+      "Invalid issuer: must be an https:// URL without whitespace or userinfo.",
+      endpoint,
+    );
   }
   return trimmed;
 }
@@ -342,14 +378,22 @@ function parsePrivateNetwork(raw: JsonRecord): CosmosPrivateNetwork {
 
 function requireTunnelObject(data: JsonRecord, endpoint: string): CosmosPrivateNetwork {
   if (!isRecord(data.tunnel)) {
-    throw makeInvalidResponseError("Cosmos private network response was missing tunnel object.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos private network response was missing tunnel object.",
+      502,
+      endpoint,
+    );
   }
   return parsePrivateNetwork(data.tunnel);
 }
 
 function parseNetworkGrant(raw: unknown, field: string, endpoint: string): CosmosNetworkGrant {
   if (!isPlainObject(raw)) {
-    throw makeInvalidResponseError(`Cosmos private network response had invalid ${field} entry.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos private network response had invalid ${field} entry.`,
+      502,
+      endpoint,
+    );
   }
   const principalType = raw.principal_type;
   if (typeof principalType !== "string" || principalType.trim().length === 0) {
@@ -368,7 +412,11 @@ function parseNetworkGrant(raw: unknown, field: string, endpoint: string): Cosmo
 function parseNetworkGrants(raw: unknown, field: string, endpoint: string): CosmosNetworkGrant[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) {
-    throw makeInvalidResponseError(`Cosmos private network response had invalid ${field} array.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos private network response had invalid ${field} array.`,
+      502,
+      endpoint,
+    );
   }
   return raw.map((item) => parseNetworkGrant(item, field, endpoint));
 }
@@ -471,7 +519,12 @@ function parseInstallTokenMeta(raw: unknown): CosmosPrivateNetworkInstallTokenMe
     revokedAt: asString(raw.revoked_at),
     usedAt: asString(raw.used_at),
     createdBy: asString(raw.created_by),
-    status: raw.status === undefined ? undefined : (typeof raw.status === "string" && raw.status.length > 0 ? raw.status : "UNRECOGNIZED"),
+    status:
+      raw.status === undefined
+        ? undefined
+        : typeof raw.status === "string" && raw.status.length > 0
+          ? raw.status
+          : "UNRECOGNIZED",
   };
 }
 
@@ -486,7 +539,10 @@ function parseNetworkRoute(raw: unknown, endpoint: string): CosmosPrivateNetwork
   };
 }
 
-function parseUnverifiedNetworkMutationAck(raw: unknown, endpoint: string): CosmosPrivateNetworkMutationAck {
+function parseUnverifiedNetworkMutationAck(
+  raw: unknown,
+  endpoint: string,
+): CosmosPrivateNetworkMutationAck {
   if (isRecord(raw) && !Array.isArray(raw) && raw.success === false) {
     throw new CosmosApiError({
       message: "Cosmos private network mutation reported failure.",
@@ -569,7 +625,11 @@ export async function listPrivateNetworks(
   }
   const data = await postNetworkRead(transport, endpoint, body, params?.signal);
   if (!Array.isArray(data.tunnels)) {
-    throw makeInvalidResponseError("Cosmos private networks response was missing tunnels array.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos private networks response was missing tunnels array.",
+      502,
+      endpoint,
+    );
   }
   const networks: CosmosPrivateNetwork[] = [];
   for (const item of data.tunnels) {
@@ -591,7 +651,11 @@ export async function getPrivateNetwork(
   requireResponseId(network.tunnelId, validId, "private network", endpoint);
 
   if (data.cas !== undefined && data.cas !== null && !Array.isArray(data.cas)) {
-    throw makeInvalidResponseError("Cosmos private network response had invalid cas array.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos private network response had invalid cas array.",
+      502,
+      endpoint,
+    );
   }
   const cas: CosmosPrivateNetworkCa[] = [];
   if (Array.isArray(data.cas)) {
@@ -638,10 +702,18 @@ export async function getPrivateNetworkPolicy(
   const endpoint = "/cloud-networks/networks/policy";
   const data = await postNetworkRead(transport, endpoint, {}, signal);
   if (!isRecord(data)) {
-    throw makeInvalidResponseError("Cosmos private network policy response was not an object.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos private network policy response was not an object.",
+      502,
+      endpoint,
+    );
   }
   if (Object.keys(data).length > 0 && !KNOWN_POLICY_KEYS.some((key) => key in data)) {
-    throw makeInvalidResponseError("Unrecognized private network policy response shape.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Unrecognized private network policy response shape.",
+      502,
+      endpoint,
+    );
   }
   return {
     connectorChart: asString(data.connector_chart),
@@ -661,7 +733,11 @@ export async function listPrivateNetworkReplicas(
   const validId = requireSingleLineText(tunnelId, "tunnelId", endpoint);
   const data = await postNetworkRead(transport, endpoint, { tunnel_id: validId }, signal);
   if (!Array.isArray(data.replicas)) {
-    throw makeInvalidResponseError("Cosmos private network replicas response was missing replicas array.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos private network replicas response was missing replicas array.",
+      502,
+      endpoint,
+    );
   }
   const replicas: CosmosPrivateNetworkReplica[] = [];
   for (const item of data.replicas) {
@@ -686,7 +762,10 @@ export async function listPrivateNetworkActivity(
       params.pageSize < 1 ||
       params.pageSize > MAX_ACTIVITY_PAGE_SIZE
     ) {
-      throw makeValidationError(`Invalid pageSize: must be an integer between 1 and ${MAX_ACTIVITY_PAGE_SIZE}.`, endpoint);
+      throw makeValidationError(
+        `Invalid pageSize: must be an integer between 1 and ${MAX_ACTIVITY_PAGE_SIZE}.`,
+        endpoint,
+      );
     }
     body.page_size = params.pageSize;
   }
@@ -702,7 +781,11 @@ export async function listPrivateNetworkActivity(
         ? data.items
         : undefined;
   if (rawList === undefined) {
-    throw makeInvalidResponseError("Unrecognized private network activity response shape.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Unrecognized private network activity response shape.",
+      502,
+      endpoint,
+    );
   }
   const events: CosmosPrivateNetworkActivityItem[] = [];
   for (const item of rawList) {
@@ -726,7 +809,11 @@ export async function listPrivateNetworkInstallTokens(
   const validId = requireSingleLineText(tunnelId, "tunnelId", endpoint);
   const data = await postNetworkRead(transport, endpoint, { tunnel_id: validId }, signal);
   if (!Array.isArray(data.tokens)) {
-    throw makeInvalidResponseError("Cosmos install tokens response was missing tokens array.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos install tokens response was missing tokens array.",
+      502,
+      endpoint,
+    );
   }
   const tokens: CosmosPrivateNetworkInstallTokenMeta[] = [];
   for (const item of data.tokens) {
@@ -746,7 +833,11 @@ export async function listPrivateNetworkRoutes(
   const validId = requireSingleLineText(tunnelId, "tunnelId", endpoint);
   const data = await postNetworkRead(transport, endpoint, { tunnel_id: validId }, signal);
   if (!Array.isArray(data.routes)) {
-    throw makeInvalidResponseError("Cosmos private network routes response was missing routes array.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos private network routes response was missing routes array.",
+      502,
+      endpoint,
+    );
   }
   const routes: CosmosPrivateNetworkRoute[] = [];
   for (const item of data.routes) {
@@ -784,9 +875,16 @@ export async function updatePrivateNetwork(
 ): Promise<{ network: CosmosPrivateNetwork }> {
   const endpoint = "/cloud-networks/networks/update";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const expectedVersion = requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint);
+  const expectedVersion = requirePositiveSafeInt(
+    params.expectedVersion,
+    "expectedVersion",
+    endpoint,
+  );
   if (params.name === undefined && params.autoApproveCa === undefined) {
-    throw makeValidationError("Invalid update: at least one of name or autoApproveCa must be provided.", endpoint);
+    throw makeValidationError(
+      "Invalid update: at least one of name or autoApproveCa must be provided.",
+      endpoint,
+    );
   }
   const body: JsonRecord = { tunnel_id: tunnelId, expected_version: expectedVersion };
   if (params.name !== undefined) {
@@ -825,12 +923,19 @@ export async function setPrivateNetworkSourceCidrs(
 ): Promise<{ network: CosmosPrivateNetwork }> {
   const endpoint = "/cloud-networks/networks/set-source-cidrs";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const expectedVersion = requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint);
+  const expectedVersion = requirePositiveSafeInt(
+    params.expectedVersion,
+    "expectedVersion",
+    endpoint,
+  );
   if (!Array.isArray(params.sourceCidrs)) {
     throw makeValidationError("Invalid sourceCidrs: expected an array.", endpoint);
   }
   if (params.sourceCidrs.length > MAX_SOURCE_CIDRS) {
-    throw makeValidationError(`Invalid sourceCidrs: exceeds maximum of ${MAX_SOURCE_CIDRS} entries.`, endpoint);
+    throw makeValidationError(
+      `Invalid sourceCidrs: exceeds maximum of ${MAX_SOURCE_CIDRS} entries.`,
+      endpoint,
+    );
   }
   const sourceCidrs = params.sourceCidrs.map((cidr) => validateSourceCidr(cidr, endpoint));
   const data = await postNetworkMutation(
@@ -981,12 +1086,19 @@ export async function setPrivateNetworkDefaultGrants(
 ): Promise<CosmosPrivateNetworkMutationAck> {
   const endpoint = "/cloud-networks/routes/default-grant";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const expectedVersion = requirePositiveSafeInt(params.expectedVersion, "expectedVersion", endpoint);
+  const expectedVersion = requirePositiveSafeInt(
+    params.expectedVersion,
+    "expectedVersion",
+    endpoint,
+  );
   if (!Array.isArray(params.principals)) {
     throw makeValidationError("Invalid principals: expected an array.", endpoint);
   }
   if (params.principals.length > MAX_NETWORK_PRINCIPALS) {
-    throw makeValidationError(`Invalid principals: exceeds maximum of ${MAX_NETWORK_PRINCIPALS} entries.`, endpoint);
+    throw makeValidationError(
+      `Invalid principals: exceeds maximum of ${MAX_NETWORK_PRINCIPALS} entries.`,
+      endpoint,
+    );
   }
   const principals = params.principals.map((principal) =>
     serializePrincipal(validateNetworkPrincipal(principal, endpoint)),
@@ -1011,7 +1123,11 @@ export async function createPrivateNetworkInstallToken(
   const data = await postNetworkMutation(transport, endpoint, { tunnel_id: validId }, signal);
   const installToken = asString(data.install_token);
   if (!installToken) {
-    throw makeInvalidResponseError("Cosmos install token response was missing install_token.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Cosmos install token response was missing install_token.",
+      502,
+      endpoint,
+    );
   }
   const tokenId = asString(data.token_id);
   const expiresAt = asString(data.expires_at);

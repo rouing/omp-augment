@@ -89,17 +89,40 @@ test("validateTenantUrl rejects insecure, credentialed, parameterized, subpath, 
 });
 
 test("parseAugmentAuth and serializeAugmentAuth handle canonical JSON, alias, and invalid values", () => {
-  const packed = serializeAugmentAuth({ accessToken: SYNTHETIC_TOKEN, tenantURL: `${SYNTHETIC_TENANT}/` });
-  assert.equal(packed, JSON.stringify({ accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT }));
-  assert.deepEqual(parseAugmentAuth(packed), { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT });
+  const packed = serializeAugmentAuth({
+    accessToken: SYNTHETIC_TOKEN,
+    tenantURL: `${SYNTHETIC_TENANT}/`,
+  });
+  assert.equal(
+    packed,
+    JSON.stringify({ accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT }),
+  );
+  assert.deepEqual(parseAugmentAuth(packed), {
+    accessToken: SYNTHETIC_TOKEN,
+    tenantURL: SYNTHETIC_TENANT,
+  });
 
-  const aliasJson = JSON.stringify({ accessToken: ` ${SYNTHETIC_TOKEN} `, tenantUrl: SYNTHETIC_TENANT });
-  assert.deepEqual(parseAugmentAuth(aliasJson), { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT });
+  const aliasJson = JSON.stringify({
+    accessToken: ` ${SYNTHETIC_TOKEN} `,
+    tenantUrl: SYNTHETIC_TENANT,
+  });
+  assert.deepEqual(parseAugmentAuth(aliasJson), {
+    accessToken: SYNTHETIC_TOKEN,
+    tenantURL: SYNTHETIC_TENANT,
+  });
 
   assert.equal(parseAugmentAuth(undefined), null);
   assert.equal(parseAugmentAuth("{bad-json"), null);
-  assert.equal(parseAugmentAuth(JSON.stringify({ accessToken: "   ", tenantURL: SYNTHETIC_TENANT })), null);
-  assert.equal(parseAugmentAuth(JSON.stringify({ accessToken: SYNTHETIC_TOKEN, tenantURL: "https://evil-augmentcode.com" })), null);
+  assert.equal(
+    parseAugmentAuth(JSON.stringify({ accessToken: "   ", tenantURL: SYNTHETIC_TENANT })),
+    null,
+  );
+  assert.equal(
+    parseAugmentAuth(
+      JSON.stringify({ accessToken: SYNTHETIC_TOKEN, tenantURL: "https://evil-augmentcode.com" }),
+    ),
+    null,
+  );
   assert.throws(() => serializeAugmentAuth({ accessToken: "", tenantURL: SYNTHETIC_TENANT }));
 });
 
@@ -114,12 +137,17 @@ test("PKCE S256 challenge matches RFC 7636 vector and generatePkcePair is consis
 });
 
 test("createAuthorizationUrl includes required params and optional redirect_uri", () => {
-  const withoutRedirect = new URL(createAuthorizationUrl({
-    codeChallenge: "chal",
-    clientId: AUGMENT_PASTE_CLIENT_ID,
-    state: "st",
-  }));
-  assert.equal(withoutRedirect.origin + withoutRedirect.pathname, "https://auth.augmentcode.com/authorize");
+  const withoutRedirect = new URL(
+    createAuthorizationUrl({
+      codeChallenge: "chal",
+      clientId: AUGMENT_PASTE_CLIENT_ID,
+      state: "st",
+    }),
+  );
+  assert.equal(
+    withoutRedirect.origin + withoutRedirect.pathname,
+    "https://auth.augmentcode.com/authorize",
+  );
   assert.equal(withoutRedirect.searchParams.get("response_type"), "code");
   assert.equal(withoutRedirect.searchParams.get("code_challenge"), "chal");
   assert.equal(withoutRedirect.searchParams.get("client_id"), AUGMENT_PASTE_CLIENT_ID);
@@ -127,12 +155,14 @@ test("createAuthorizationUrl includes required params and optional redirect_uri"
   assert.equal(withoutRedirect.searchParams.get("prompt"), "login");
   assert.equal(withoutRedirect.searchParams.has("redirect_uri"), false);
 
-  const withRedirect = new URL(createAuthorizationUrl({
-    codeChallenge: "chal",
-    clientId: AUGMENT_LOOPBACK_CLIENT_ID,
-    state: "st",
-    redirectUri: "http://127.0.0.1:12345/callback",
-  }));
+  const withRedirect = new URL(
+    createAuthorizationUrl({
+      codeChallenge: "chal",
+      clientId: AUGMENT_LOOPBACK_CLIENT_ID,
+      state: "st",
+      redirectUri: "http://127.0.0.1:12345/callback",
+    }),
+  );
   assert.equal(withRedirect.searchParams.get("redirect_uri"), "http://127.0.0.1:12345/callback");
 });
 
@@ -197,27 +227,31 @@ test("runAugmentOAuthLogin loopback mode succeeds, omits launchUrl, and closes s
 
   assert.equal(redirectOption, "error");
   assert.equal(exchangeBody.redirect_uri, redirectUri);
-  assert.deepEqual(parseAugmentAuth(packed), { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT });
+  assert.deepEqual(parseAugmentAuth(packed), {
+    accessToken: SYNTHETIC_TOKEN,
+    tenantURL: SYNTHETIC_TENANT,
+  });
   await assert.rejects(() => fetch(redirectUri));
 });
 
 test("runAugmentOAuthLogin loopback mode rejects error query param when state matches", async () => {
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        onAuth: (info) => {
-          const authUrl = new URL(info.url);
-          const state = authUrl.searchParams.get("state");
-          const cbUrl = new URL(authUrl.searchParams.get("redirect_uri"));
-          cbUrl.searchParams.set("error", "access_denied");
-          cbUrl.searchParams.set("error_description", "user cancelled");
-          cbUrl.searchParams.set("state", state);
-          void fetch(cbUrl);
+    () =>
+      runAugmentOAuthLogin(
+        {
+          onAuth: (info) => {
+            const authUrl = new URL(info.url);
+            const state = authUrl.searchParams.get("state");
+            const cbUrl = new URL(authUrl.searchParams.get("redirect_uri"));
+            cbUrl.searchParams.set("error", "access_denied");
+            cbUrl.searchParams.set("error_description", "user cancelled");
+            cbUrl.searchParams.set("state", state);
+            void fetch(cbUrl);
+          },
+          onPrompt: async () => "",
         },
-        onPrompt: async () => "",
-      },
-      { mode: "loopback" },
-    ),
+        { mode: "loopback" },
+      ),
     /access_denied: user cancelled/,
   );
 });
@@ -237,10 +271,13 @@ test("runAugmentOAuthLogin loopback mode ignores stray callbacks and malformed U
         clientDone = (async () => {
           // Malformed URL triggering new URL("//", "http://127.0.0.1") failure
           const malformedStatus = await new Promise((resolve, reject) => {
-            const req = http.request({ host: "127.0.0.1", port, path: "//", method: "GET" }, (res) => {
-              res.resume();
-              res.on("end", () => resolve(res.statusCode));
-            });
+            const req = http.request(
+              { host: "127.0.0.1", port, path: "//", method: "GET" },
+              (res) => {
+                res.resume();
+                res.on("end", () => resolve(res.statusCode));
+              },
+            );
             req.on("error", reject);
             req.end();
           });
@@ -270,7 +307,8 @@ test("runAugmentOAuthLogin loopback mode ignores stray callbacks and malformed U
     },
     {
       mode: "loopback",
-      fetchImpl: async () => new Response(JSON.stringify({ access_token: SYNTHETIC_TOKEN }), { status: 200 }),
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ access_token: SYNTHETIC_TOKEN }), { status: 200 }),
     },
   );
   await clientDone;
@@ -281,7 +319,10 @@ test("runAugmentOAuthLogin loopback mode ignores stray callbacks and malformed U
     ["stray-error", 400],
     ["valid", 200],
   ]);
-  assert.deepEqual(parseAugmentAuth(packed), { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT });
+  assert.deepEqual(parseAugmentAuth(packed), {
+    accessToken: SYNTHETIC_TOKEN,
+    tenantURL: SYNTHETIC_TENANT,
+  });
 });
 
 test("runAugmentOAuthLogin paste mode omits secret, enforces size cap, surfaces error, and sends empty redirect_uri", async () => {
@@ -299,7 +340,11 @@ test("runAugmentOAuthLogin paste mode omits secret, enforces size cap, surfaces 
       },
       onPrompt: async (prompt) => {
         capturedPrompt = prompt;
-        return JSON.stringify({ code: "paste-code", state: capturedState, tenant_url: SYNTHETIC_TENANT });
+        return JSON.stringify({
+          code: "paste-code",
+          state: capturedState,
+          tenant_url: SYNTHETIC_TENANT,
+        });
       },
     },
     {
@@ -313,56 +358,73 @@ test("runAugmentOAuthLogin paste mode omits secret, enforces size cap, surfaces 
   );
   assert.equal("secret" in capturedPrompt, false);
   assert.equal(capturedBody.redirect_uri, "");
-  assert.deepEqual(parseAugmentAuth(packed), { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT });
+  assert.deepEqual(parseAugmentAuth(packed), {
+    accessToken: SYNTHETIC_TOKEN,
+    tenantURL: SYNTHETIC_TENANT,
+  });
 
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        onAuth: () => {},
-        onPrompt: async () => "x".repeat(MAX_PASTE_BYTES + 1),
-      },
-      { mode: "paste" },
-    ),
+    () =>
+      runAugmentOAuthLogin(
+        {
+          onAuth: () => {},
+          onPrompt: async () => "x".repeat(MAX_PASTE_BYTES + 1),
+        },
+        { mode: "paste" },
+      ),
     /exceeds 65536 bytes/,
   );
 
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        onAuth: () => {},
-        onPrompt: async () => JSON.stringify({ error: "invalid_grant", error_description: "expired" }),
-      },
-      { mode: "paste" },
-    ),
+    () =>
+      runAugmentOAuthLogin(
+        {
+          onAuth: () => {},
+          onPrompt: async () =>
+            JSON.stringify({ error: "invalid_grant", error_description: "expired" }),
+        },
+        { mode: "paste" },
+      ),
     /invalid_grant: expired/,
   );
 
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        onAuth: () => {},
-        onPrompt: async () => JSON.stringify({ code: "paste-code", state: "wrong-state", tenant_url: SYNTHETIC_TENANT }),
-      },
-      { mode: "paste" },
-    ),
+    () =>
+      runAugmentOAuthLogin(
+        {
+          onAuth: () => {},
+          onPrompt: async () =>
+            JSON.stringify({
+              code: "paste-code",
+              state: "wrong-state",
+              tenant_url: SYNTHETIC_TENANT,
+            }),
+        },
+        { mode: "paste" },
+      ),
     /state mismatch/i,
   );
 
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        onAuth: () => {},
-        onPrompt: async () => "http://[bad/?code=SECRET_CODE_123",
-      },
-      { mode: "paste" },
-    ),
+    () =>
+      runAugmentOAuthLogin(
+        {
+          onAuth: () => {},
+          onPrompt: async () => "http://[bad/?code=SECRET_CODE_123",
+        },
+        { mode: "paste" },
+      ),
     (err) => {
       assert.equal(err.message, "Augment OAuth paste input is not a valid callback URL");
       assert.equal(err.cause, undefined);
       assert.equal(err.message.includes("SECRET_CODE_123"), false);
       for (const key of Reflect.ownKeys(err)) {
         const value = err[key];
-        assert.equal(String(value).includes("SECRET_CODE_123"), false, `property ${String(key)} leaked code`);
+        assert.equal(
+          String(value).includes("SECRET_CODE_123"),
+          false,
+          `property ${String(key)} leaked code`,
+        );
       }
       return true;
     },
@@ -378,35 +440,36 @@ test("isDeprecatedInLA respects America/Los_Angeles boundary and rejects invalid
 });
 
 test("resolveLimits and resolveThinkingConfig apply strict fallback and Effort intersection", () => {
-  assert.deepEqual(
-    resolveLimits({ maxContextTokens: 100_000, maxOutputTokens: 16_000 }),
-    { contextWindow: 100_000, maxTokens: 16_000 },
-  );
-  assert.deepEqual(
-    resolveLimits({ maxContextTokens: 64_000, maxOutputTokens: 64_000 }),
-    { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS },
-  );
-  assert.deepEqual(
-    resolveLimits({ maxContextTokens: 100_000 }),
-    { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS },
-  );
-  assert.deepEqual(
-    resolveLimits({ maxContextTokens: 100_000.5, maxOutputTokens: 10_000 }),
-    { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS },
-  );
-  assert.deepEqual(
-    resolveLimits({ maxContextTokens: -100, maxOutputTokens: 10 }),
-    { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS },
-  );
+  assert.deepEqual(resolveLimits({ maxContextTokens: 100_000, maxOutputTokens: 16_000 }), {
+    contextWindow: 100_000,
+    maxTokens: 16_000,
+  });
+  assert.deepEqual(resolveLimits({ maxContextTokens: 64_000, maxOutputTokens: 64_000 }), {
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_MAX_TOKENS,
+  });
+  assert.deepEqual(resolveLimits({ maxContextTokens: 100_000 }), {
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_MAX_TOKENS,
+  });
+  assert.deepEqual(resolveLimits({ maxContextTokens: 100_000.5, maxOutputTokens: 10_000 }), {
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_MAX_TOKENS,
+  });
+  assert.deepEqual(resolveLimits({ maxContextTokens: -100, maxOutputTokens: 10 }), {
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_MAX_TOKENS,
+  });
 
-  assert.deepEqual(
-    resolveThinkingConfig(["high", "bogus", "low", "high"], "high"),
-    { mode: "effort", efforts: ["low", "high"], defaultLevel: "high" },
-  );
-  assert.deepEqual(
-    resolveThinkingConfig(["medium", "max"], "bogus"),
-    { mode: "effort", efforts: ["medium", "max"] },
-  );
+  assert.deepEqual(resolveThinkingConfig(["high", "bogus", "low", "high"], "high"), {
+    mode: "effort",
+    efforts: ["low", "high"],
+    defaultLevel: "high",
+  });
+  assert.deepEqual(resolveThinkingConfig(["medium", "max"], "bogus"), {
+    mode: "effort",
+    efforts: ["medium", "max"],
+  });
   assert.equal(resolveThinkingConfig(["bogus", "unknown"], "bogus"), undefined);
 });
 
@@ -439,7 +502,10 @@ test("parseModelRegistry filters disabled/deprecated models, tracks upgrades, an
   });
 
   const parsed = parseModelRegistry(raw, `${SYNTHETIC_TENANT}/`, new Date("2026-06-15T07:00:00Z"));
-  assert.deepEqual(parsed.models.map((m) => m.id), ["a-model", "z-model"]);
+  assert.deepEqual(
+    parsed.models.map((m) => m.id),
+    ["a-model", "z-model"],
+  );
   assert.equal(parsed.models[0].name, "A Model");
   assert.equal(parsed.models[0].reasoning, false);
   assert.equal(parsed.models[0].thinking, undefined);
@@ -447,7 +513,11 @@ test("parseModelRegistry filters disabled/deprecated models, tracks upgrades, an
   assert.equal(parsed.models[0].maxTokens, DEFAULT_MAX_TOKENS);
   assert.equal(parsed.models[1].baseUrl, SYNTHETIC_TENANT);
   assert.equal(parsed.models[1].reasoning, true);
-  assert.deepEqual(parsed.models[1].thinking, { mode: "effort", efforts: ["low", "high"], defaultLevel: "low" });
+  assert.deepEqual(parsed.models[1].thinking, {
+    mode: "effort",
+    efforts: ["low", "high"],
+    defaultLevel: "low",
+  });
   assert.equal(parsed.models[1].contextWindow, 300_000);
   assert.equal(parsed.models[1].maxTokens, 32_000);
   assert.deepEqual(parsed.upgrades, { "old-model": "z-model" });
@@ -549,12 +619,14 @@ test("fetchAugmentModels sends redirect:error and bearer auth to /get-models", a
 
 test("fetchAugmentModels throws when model_info_registry is missing", async () => {
   await assert.rejects(
-    () => fetchAugmentModels(
-      { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT },
-      {
-        fetchImpl: async () => new Response(JSON.stringify({ feature_flags: {} }), { status: 200 }),
-      },
-    ),
+    () =>
+      fetchAugmentModels(
+        { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT },
+        {
+          fetchImpl: async () =>
+            new Response(JSON.stringify({ feature_flags: {} }), { status: 200 }),
+        },
+      ),
     /Augment \/get-models response is missing model_info_registry/,
   );
 });
@@ -570,22 +642,24 @@ test("response.json non-SyntaxError is rethrown unchanged in /token and /get-mod
   };
 
   await assert.rejects(
-    () => exchangeAuthorizationCode({
-      tenantURL: SYNTHETIC_TENANT,
-      clientId: AUGMENT_PASTE_CLIENT_ID,
-      codeVerifier: "verifier",
-      redirectUri: "",
-      code: "auth-code",
-      fetchImpl: async () => fakeResponse,
-    }),
+    () =>
+      exchangeAuthorizationCode({
+        tenantURL: SYNTHETIC_TENANT,
+        clientId: AUGMENT_PASTE_CLIENT_ID,
+        codeVerifier: "verifier",
+        redirectUri: "",
+        code: "auth-code",
+        fetchImpl: async () => fakeResponse,
+      }),
     (err) => err === abortError,
   );
 
   await assert.rejects(
-    () => fetchAugmentModels(
-      { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT },
-      { fetchImpl: async () => fakeResponse },
-    ),
+    () =>
+      fetchAugmentModels(
+        { accessToken: SYNTHETIC_TOKEN, tenantURL: SYNTHETIC_TENANT },
+        { fetchImpl: async () => fakeResponse },
+      ),
     (err) => err === abortError,
   );
 });
@@ -623,13 +697,29 @@ function makeGif(width, height, version = "GIF89a") {
 
 function makeJpeg(width, height) {
   const buf = Buffer.from([
-    0xff, 0xd8, // SOI
-    0xff, 0xd0, // RST0 (standalone)
-    0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, // APP0
-    0xff, 0xc0, 0x00, 0x0b, 0x08, // SOF0
-    0x00, 0x00, // height placeholder
-    0x00, 0x00, // width placeholder
-    0x01, 0x01, 0x11, 0x00,
+    0xff,
+    0xd8, // SOI
+    0xff,
+    0xd0, // RST0 (standalone)
+    0xff,
+    0xe0,
+    0x00,
+    0x04,
+    0x00,
+    0x00, // APP0
+    0xff,
+    0xc0,
+    0x00,
+    0x0b,
+    0x08, // SOF0
+    0x00,
+    0x00, // height placeholder
+    0x00,
+    0x00, // width placeholder
+    0x01,
+    0x01,
+    0x11,
+    0x00,
   ]);
   buf.writeUInt16BE(height, 15);
   buf.writeUInt16BE(width, 17);
@@ -765,10 +855,12 @@ function makeStreamParams(fetchImpl, overrides = {}) {
       fetchImpl,
       sleepImpl: async () => {},
       requestIdGenerator: overrides.requestIdGenerator ?? (() => `req-${++reqSeq}`),
-      now: overrides.now ?? (() => {
-        clock += 5;
-        return clock;
-      }),
+      now:
+        overrides.now ??
+        (() => {
+          clock += 5;
+          return clock;
+        }),
       ...overrides,
     },
   };
@@ -805,7 +897,10 @@ test("buildChatStreamRequest serializes injected toolSchemaConverter with tool_s
     SYNTHETIC_CONFIG({
       toolSchemaConverter: (tool) => {
         calls.push(tool.name);
-        return { type: "object", properties: { msg: { type: "string", title: "hi\uD800there\uDC00!" } } };
+        return {
+          type: "object",
+          properties: { msg: { type: "string", title: "hi\uD800there\uDC00!" } },
+        };
       },
     }),
   );
@@ -813,7 +908,13 @@ test("buildChatStreamRequest serializes injected toolSchemaConverter with tool_s
   assert.equal(built.request.tool_definitions.length, 1);
   const def = built.request.tool_definitions[0];
   assert.equal(def.tool_safety, 0);
-  assert.equal(def.input_schema_json, JSON.stringify({ type: "object", properties: { msg: { type: "string", title: "hi\uFFFDthere\uFFFD!" } } }));
+  assert.equal(
+    def.input_schema_json,
+    JSON.stringify({
+      type: "object",
+      properties: { msg: { type: "string", title: "hi\uFFFDthere\uFFFD!" } },
+    }),
+  );
 });
 
 test("systemPrompt array joins into user_guidelines with no brace escaping and no system_prompt fields", () => {
@@ -897,7 +998,12 @@ test("R-3 skips stopReason error assistant turns and drops matching placeholder 
             { type: "toolCall", id: "call_err|item_1", name: "run", arguments: {} },
           ],
         },
-        { role: "toolResult", toolCallId: "call_err|item_2", content: "error placeholder", isError: true },
+        {
+          role: "toolResult",
+          toolCallId: "call_err|item_2",
+          content: "error placeholder",
+          isError: true,
+        },
         { role: "user", content: "retry" },
       ],
     },
@@ -946,7 +1052,12 @@ test("R-4 strips toolCall on aborted turns, drops placeholder toolResult, and pr
             { type: "toolCall", id: "call_abort", name: "write", arguments: {} },
           ],
         },
-        { role: "toolResult", toolCallId: "call_abort", content: "aborted placeholder", isError: true },
+        {
+          role: "toolResult",
+          toolCallId: "call_abort",
+          content: "aborted placeholder",
+          isError: true,
+        },
         { role: "user", content: "continue" },
       ],
     },
@@ -955,7 +1066,10 @@ test("R-4 strips toolCall on aborted turns, drops placeholder toolResult, and pr
   );
   assert.equal(withPartial.request.chat_history.length, 1);
   assert.equal(withPartial.request.chat_history[0].response_text, "partial answer");
-  assert.equal(withPartial.request.chat_history[0].response_nodes.some((n) => n.type === 5), false);
+  assert.equal(
+    withPartial.request.chat_history[0].response_nodes.some((n) => n.type === 5),
+    false,
+  );
   assert.equal(withPartial.request.nodes.length, 0);
 
   for (const tc of [
@@ -988,8 +1102,16 @@ test("R-4 strips toolCall on aborted turns, drops placeholder toolResult, and pr
     assert.equal(abortedWithThinking.request.chat_history.length, 1, tc.name);
     assert.equal(abortedWithThinking.request.nodes.length, 1, tc.name);
     assert.equal(abortedWithThinking.request.nodes[0].type, 1, tc.name);
-    assert.equal(abortedWithThinking.request.nodes[0].tool_result_node.tool_use_id, "call_ok", tc.name);
-    assert.equal(abortedWithThinking.request.nodes[0].tool_result_node.content, "file body", tc.name);
+    assert.equal(
+      abortedWithThinking.request.nodes[0].tool_result_node.tool_use_id,
+      "call_ok",
+      tc.name,
+    );
+    assert.equal(
+      abortedWithThinking.request.nodes[0].tool_result_node.content,
+      "file body",
+      tc.name,
+    );
   }
 });
 
@@ -1066,7 +1188,10 @@ test("injects synthetic error TOOL_RESULT into exchange i+1 and into top-level n
 
 test("thinking signatures strip cross-provider/redactedThinking and round-trip Augment {v:1,p,s} envelope", () => {
   const packed = packThinkingSignature("anthropic", "enc-blob");
-  assert.deepEqual(unpackThinkingSignature(packed), { provider: "anthropic", encryptedContent: "enc-blob" });
+  assert.deepEqual(unpackThinkingSignature(packed), {
+    provider: "anthropic",
+    encryptedContent: "enc-blob",
+  });
   assert.equal(unpackThinkingSignature("foreign-sig"), null);
   assert.equal(unpackThinkingSignature(JSON.stringify({ v: 2, p: "anthropic", s: "x" })), null);
 
@@ -1188,7 +1313,9 @@ test("sanitizeSurrogates replaces lone surrogates across text, tool args, schema
   assert.equal(parsed.message.isWellFormed(), true);
   assert.ok(built.bodyJson.includes("😀"));
   assert.ok(built.request.tool_definitions[0].input_schema_json.includes("schema \uFFFD"));
-  assert.ok(built.request.chat_history[0].response_nodes[1].tool_use.input_json.includes("arg \uFFFD"));
+  assert.ok(
+    built.request.chat_history[0].response_nodes[1].tool_use.input_json.includes("arg \uFFFD"),
+  );
 });
 
 test("sanitizeSurrogates replaces lone surrogates in tool-call argument object keys", () => {
@@ -1225,12 +1352,14 @@ test("malformed-key sanitization keeps an own __proto__ argument", () => {
         { role: "user", content: "call" },
         {
           role: "assistant",
-          content: [{
-            type: "toolCall",
-            id: "c1",
-            name: "t",
-            arguments: JSON.parse('{"__proto__":{"x":1},"k\\ud800":1}'),
-          }],
+          content: [
+            {
+              type: "toolCall",
+              id: "c1",
+              name: "t",
+              arguments: JSON.parse('{"__proto__":{"x":1},"k\\ud800":1}'),
+            },
+          ],
         },
         { role: "toolResult", toolCallId: "c1", content: "ok" },
       ],
@@ -1249,7 +1378,13 @@ test("buildChatStreamRequest enforces 14_680_064-byte UTF-8 payload cap with Con
   const text = "\u2603".repeat(5_000_000);
   assert.ok(text.length < MAX_REQUEST_BYTES);
   assert.throws(
-    () => buildChatStreamRequest(BASE_MODEL, { messages: [{ role: "user", content: text }] }, {}, SYNTHETIC_CONFIG()),
+    () =>
+      buildChatStreamRequest(
+        BASE_MODEL,
+        { messages: [{ role: "user", content: text }] },
+        {},
+        SYNTHETIC_CONFIG(),
+      ),
     (err) => {
       assert.ok(err instanceof AugmentRequestError);
       assert.notEqual(err.errorId & OMP_ERROR_FLAG.Class, 0);
@@ -1261,25 +1396,51 @@ test("buildChatStreamRequest enforces 14_680_064-byte UTF-8 payload cap with Con
 });
 
 test("inspectImageDimensions parses PNG, JPEG, GIF, WebP (VP8X/VP8L/VP8) and rejects corrupt headers", () => {
-  assert.deepEqual(inspectImageDimensions(makePng(320, 240), "image/png"), { width: 320, height: 240 });
-  assert.deepEqual(inspectImageDimensions(makeJpeg(640, 480), "image/jpeg"), { width: 640, height: 480 });
-  assert.deepEqual(inspectImageDimensions(makeGif(100, 50, "GIF87a"), "image/gif"), { width: 100, height: 50 });
-  assert.deepEqual(inspectImageDimensions(makeGif(120, 60, "GIF89a"), "image/gif"), { width: 120, height: 60 });
-  assert.deepEqual(inspectImageDimensions(makeWebpVp8x(800, 600), "image/webp"), { width: 800, height: 600 });
-  assert.deepEqual(inspectImageDimensions(makeWebpVp8l(400, 300), "image/webp"), { width: 400, height: 300 });
-  assert.deepEqual(inspectImageDimensions(makeWebpVp8(256, 128), "image/webp"), { width: 256, height: 128 });
+  assert.deepEqual(inspectImageDimensions(makePng(320, 240), "image/png"), {
+    width: 320,
+    height: 240,
+  });
+  assert.deepEqual(inspectImageDimensions(makeJpeg(640, 480), "image/jpeg"), {
+    width: 640,
+    height: 480,
+  });
+  assert.deepEqual(inspectImageDimensions(makeGif(100, 50, "GIF87a"), "image/gif"), {
+    width: 100,
+    height: 50,
+  });
+  assert.deepEqual(inspectImageDimensions(makeGif(120, 60, "GIF89a"), "image/gif"), {
+    width: 120,
+    height: 60,
+  });
+  assert.deepEqual(inspectImageDimensions(makeWebpVp8x(800, 600), "image/webp"), {
+    width: 800,
+    height: 600,
+  });
+  assert.deepEqual(inspectImageDimensions(makeWebpVp8l(400, 300), "image/webp"), {
+    width: 400,
+    height: 300,
+  });
+  assert.deepEqual(inspectImageDimensions(makeWebpVp8(256, 128), "image/webp"), {
+    width: 256,
+    height: 128,
+  });
   assert.equal(inspectImageDimensions(Buffer.from("not-an-image"), "image/png"), null);
   assert.equal(inspectImageDimensions(makePng(10, 10), "image/svg+xml"), null);
   assert.equal(
     inspectImageDimensions(
-      Buffer.from([0xff, 0xd8, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x05, 0x00, 0x06, 0x01, 0x01, 0x11, 0x00]),
+      Buffer.from([
+        0xff, 0xd8, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x05, 0x00, 0x06, 0x01, 0x01, 0x11, 0x00,
+      ]),
       "image/jpeg",
     ),
     null,
   );
   assert.equal(
     inspectImageDimensions(
-      Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x02, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x05, 0x00, 0x06, 0x01, 0x01, 0x11, 0x00]),
+      Buffer.from([
+        0xff, 0xd8, 0xff, 0x00, 0x00, 0x02, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x05, 0x00, 0x06,
+        0x01, 0x01, 0x11, 0x00,
+      ]),
       "image/jpeg",
     ),
     null,
@@ -1287,22 +1448,32 @@ test("inspectImageDimensions parses PNG, JPEG, GIF, WebP (VP8X/VP8L/VP8) and rej
 });
 
 test("strict image validation tracks last user message even with trailing developer image", () => {
-  const goodPng = { type: "image", data: makePng(10, 10).toString("base64"), mimeType: "image/png" };
-  const badPng = { type: "image", data: Buffer.from("bad").toString("base64"), mimeType: "image/png" };
+  const goodPng = {
+    type: "image",
+    data: makePng(10, 10).toString("base64"),
+    mimeType: "image/png",
+  };
+  const badPng = {
+    type: "image",
+    data: Buffer.from("bad").toString("base64"),
+    mimeType: "image/png",
+  };
 
   assert.throws(
-    () => buildChatStreamRequest(
-      BASE_MODEL,
-      {
-        messages: [
-          { role: "user", content: [badPng] },
-          { role: "developer", content: [goodPng] },
-        ],
-      },
-      {},
-      SYNTHETIC_CONFIG(),
-    ),
-    (err) => err instanceof AugmentRequestError && (err.errorId & OMP_ERROR_FLAG.PayloadRejected) !== 0,
+    () =>
+      buildChatStreamRequest(
+        BASE_MODEL,
+        {
+          messages: [
+            { role: "user", content: [badPng] },
+            { role: "developer", content: [goodPng] },
+          ],
+        },
+        {},
+        SYNTHETIC_CONFIG(),
+      ),
+    (err) =>
+      err instanceof AugmentRequestError && (err.errorId & OMP_ERROR_FLAG.PayloadRejected) !== 0,
   );
 
   const built = buildChatStreamRequest(
@@ -1324,20 +1495,37 @@ test("strict image validation tracks last user message even with trailing develo
 
 test("two-turn user image throws PayloadRejected on last user message and degrades to placeholder next turn", () => {
   const cases = [
-    { name: "unsupported MIME", block: { type: "image", data: makePng(10, 10).toString("base64"), mimeType: "image/svg+xml" } },
-    { name: "corrupt header", block: { type: "image", data: Buffer.from("bad").toString("base64"), mimeType: "image/png" } },
-    { name: "over 2000px", block: { type: "image", data: makePng(2001, 10).toString("base64"), mimeType: "image/png" } },
-    { name: "oversized bytes", block: { type: "image", data: Buffer.alloc(MAX_IMAGE_BYTES + 1).toString("base64"), mimeType: "image/png" } },
+    {
+      name: "unsupported MIME",
+      block: { type: "image", data: makePng(10, 10).toString("base64"), mimeType: "image/svg+xml" },
+    },
+    {
+      name: "corrupt header",
+      block: { type: "image", data: Buffer.from("bad").toString("base64"), mimeType: "image/png" },
+    },
+    {
+      name: "over 2000px",
+      block: { type: "image", data: makePng(2001, 10).toString("base64"), mimeType: "image/png" },
+    },
+    {
+      name: "oversized bytes",
+      block: {
+        type: "image",
+        data: Buffer.alloc(MAX_IMAGE_BYTES + 1).toString("base64"),
+        mimeType: "image/png",
+      },
+    },
   ];
 
   for (const tc of cases) {
     assert.throws(
-      () => buildChatStreamRequest(
-        BASE_MODEL,
-        { messages: [{ role: "user", content: [tc.block] }] },
-        {},
-        SYNTHETIC_CONFIG(),
-      ),
+      () =>
+        buildChatStreamRequest(
+          BASE_MODEL,
+          { messages: [{ role: "user", content: [tc.block] }] },
+          {},
+          SYNTHETIC_CONFIG(),
+        ),
       (err) => {
         assert.ok(err instanceof AugmentRequestError, tc.name);
         assert.notEqual(err.errorId & OMP_ERROR_FLAG.Class, 0, tc.name);
@@ -1372,7 +1560,10 @@ test("toolResult image filtering keeps supported images in content_nodes and dro
     {
       messages: [
         { role: "user", content: "go" },
-        { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "shot", arguments: {} }] },
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "t1", name: "shot", arguments: {} }],
+        },
         {
           role: "toolResult",
           toolCallId: "t1",
@@ -1410,11 +1601,7 @@ test("toUuidV5 is deterministic for non-UUID input and lowercases canonical UUID
 
 test("toolChoice covers none, any, required, forced shapes with historical retention, missing tool, and unsupported computer", () => {
   const context = {
-    tools: [
-      { name: "alpha" },
-      { name: "beta" },
-      { name: "gamma" },
-    ],
+    tools: [{ name: "alpha" }, { name: "beta" }, { name: "gamma" }],
     messages: [
       { role: "user", content: "use beta" },
       { role: "assistant", content: [{ type: "toolCall", id: "b1", name: "beta", arguments: {} }] },
@@ -1423,13 +1610,23 @@ test("toolChoice covers none, any, required, forced shapes with historical reten
     ],
   };
 
-  const none = buildChatStreamRequest(BASE_MODEL, context, { toolChoice: "none" }, SYNTHETIC_CONFIG());
+  const none = buildChatStreamRequest(
+    BASE_MODEL,
+    context,
+    { toolChoice: "none" },
+    SYNTHETIC_CONFIG(),
+  );
   assert.equal(none.forbidToolCalls, true);
   assert.equal(none.request.tool_definitions.length, 3);
   assert.match(none.request.user_guidelines, /Do not call any tools/i);
 
   for (const mode of ["any", "required"]) {
-    const req = buildChatStreamRequest(BASE_MODEL, context, { toolChoice: mode }, SYNTHETIC_CONFIG());
+    const req = buildChatStreamRequest(
+      BASE_MODEL,
+      context,
+      { toolChoice: mode },
+      SYNTHETIC_CONFIG(),
+    );
     assert.equal(req.forbidToolCalls, false);
     assert.equal(req.request.tool_definitions.length, 3);
     assert.match(req.request.user_guidelines, /must invoke at least one tool/i);
@@ -1440,17 +1637,37 @@ test("toolChoice covers none, any, required, forced shapes with historical reten
     { type: "function", function: { name: "alpha" } },
     { type: "tool", name: "alpha" },
   ]) {
-    const forced = buildChatStreamRequest(BASE_MODEL, context, { toolChoice: choice }, SYNTHETIC_CONFIG());
-    assert.deepEqual(forced.request.tool_definitions.map((d) => d.name), ["alpha", "beta"]);
+    const forced = buildChatStreamRequest(
+      BASE_MODEL,
+      context,
+      { toolChoice: choice },
+      SYNTHETIC_CONFIG(),
+    );
+    assert.deepEqual(
+      forced.request.tool_definitions.map((d) => d.name),
+      ["alpha", "beta"],
+    );
     assert.match(forced.request.user_guidelines, /alpha/);
   }
 
   assert.throws(
-    () => buildChatStreamRequest(BASE_MODEL, context, { toolChoice: { type: "function", name: "missing" } }, SYNTHETIC_CONFIG()),
+    () =>
+      buildChatStreamRequest(
+        BASE_MODEL,
+        context,
+        { toolChoice: { type: "function", name: "missing" } },
+        SYNTHETIC_CONFIG(),
+      ),
     (err) => err instanceof AugmentRequestError && err.errorId === createErrorId(),
   );
   assert.throws(
-    () => buildChatStreamRequest(BASE_MODEL, context, { toolChoice: { type: "computer" } }, SYNTHETIC_CONFIG()),
+    () =>
+      buildChatStreamRequest(
+        BASE_MODEL,
+        context,
+        { toolChoice: { type: "computer" } },
+        SYNTHETIC_CONFIG(),
+      ),
     (err) => err instanceof AugmentRequestError && err.errorId === createErrorId(),
   );
 });
@@ -1523,27 +1740,29 @@ test("streamAugmentChat sends redirect:error to creds.tenantURL/chat-stream and 
 });
 
 test("TOOL_USE handles empty input_json, malformed/non-object JSON, duplicates, and google_ts stripping", async () => {
-  const { sink, params } = makeStreamParams(async () => makeNdjsonResponse([
-    {
-      nodes: [
-        {
-          type: 5,
-          tool_use: { tool_use_id: "t1", tool_name: "a" },
-          metadata: { google_ts: SKIP_THOUGHT_SIGNATURE },
-        },
-        {
-          type: 5,
-          tool_use: { tool_use_id: "t1", tool_name: "a", input_json: '{"dup":true}' },
-        },
-        {
-          type: 5,
-          tool_use: { tool_use_id: "t2", tool_name: "b", input_json: "   " },
-          metadata: { google_ts: "real-google-ts" },
-        },
-      ],
-      stop_reason: 3,
-    },
-  ]));
+  const { sink, params } = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      {
+        nodes: [
+          {
+            type: 5,
+            tool_use: { tool_use_id: "t1", tool_name: "a" },
+            metadata: { google_ts: SKIP_THOUGHT_SIGNATURE },
+          },
+          {
+            type: 5,
+            tool_use: { tool_use_id: "t1", tool_name: "a", input_json: '{"dup":true}' },
+          },
+          {
+            type: 5,
+            tool_use: { tool_use_id: "t2", tool_name: "b", input_json: "   " },
+            metadata: { google_ts: "real-google-ts" },
+          },
+        ],
+        stop_reason: 3,
+      },
+    ]),
+  );
   const okRes = await streamAugmentChat(params);
   assert.equal(okRes.stopReason, "toolUse");
   const calls = sink.events.at(-1).message.content;
@@ -1554,9 +1773,14 @@ test("TOOL_USE handles empty input_json, malformed/non-object JSON, duplicates, 
   assert.equal(calls[1].thoughtSignature, "real-google-ts");
 
   for (const bad of ["{bad", "[]", '"str"', "123"]) {
-    const run = makeStreamParams(async () => makeNdjsonResponse([
-      { nodes: [{ type: 5, tool_use: { tool_use_id: "bad", tool_name: "x", input_json: bad } }], stop_reason: 3 },
-    ]));
+    const run = makeStreamParams(async () =>
+      makeNdjsonResponse([
+        {
+          nodes: [{ type: 5, tool_use: { tool_use_id: "bad", tool_name: "x", input_json: bad } }],
+          stop_reason: 3,
+        },
+      ]),
+    );
     const res = await streamAugmentChat(run.params);
     assert.equal(res.stopReason, "error", bad);
     assert.notEqual(res.errorId & OMP_ERROR_FLAG.MalformedFunctionCall, 0, bad);
@@ -1582,25 +1806,27 @@ test("mapStopReason supports numeric and enum-name strings and non-terminal valu
 });
 
 test("draining to EOF across repeated terminal stop_reason preserves late BILLING_METADATA and TOKEN_USAGE", async () => {
-  const { sink, params } = makeStreamParams(async () => makeNdjsonResponse([
-    { text: "ok", stop_reason: null },
-    { stop_reason: 1 },
-    {
-      stop_reason: 1,
-      nodes: [
-        { type: 9, billing_metadata: { cost_usd: "0.042", effective_model_name: "late-model" } },
-        {
-          type: 10,
-          token_usage: {
-            input_tokens: 10,
-            output_tokens: 20,
-            cache_read_input_tokens: 3,
-            cache_creation_input_tokens: 4,
+  const { sink, params } = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      { text: "ok", stop_reason: null },
+      { stop_reason: 1 },
+      {
+        stop_reason: 1,
+        nodes: [
+          { type: 9, billing_metadata: { cost_usd: "0.042", effective_model_name: "late-model" } },
+          {
+            type: 10,
+            token_usage: {
+              input_tokens: 10,
+              output_tokens: 20,
+              cache_read_input_tokens: 3,
+              cache_creation_input_tokens: 4,
+            },
           },
-        },
-      ],
-    },
-  ]));
+        ],
+      },
+    ]),
+  );
   const res = await streamAugmentChat(params);
   assert.equal(res.stopReason, "stop");
   assert.equal(res.upstreamModel, "late-model");
@@ -1614,9 +1840,11 @@ test("draining to EOF across repeated terminal stop_reason preserves late BILLIN
 });
 
 test("WORKSPACE_FILE_CHUNKS and TOOL_USE_START ignored; MAIN_TEXT_FINISHED used only when chunk.text absent", async () => {
-  const fallbackRun = makeStreamParams(async () => makeNdjsonResponse([
-    { nodes: [{ type: 3 }, { type: 7 }, { type: 2, content: "finished text" }], stop_reason: 1 },
-  ]));
+  const fallbackRun = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      { nodes: [{ type: 3 }, { type: 7 }, { type: 2, content: "finished text" }], stop_reason: 1 },
+    ]),
+  );
   const res1 = await streamAugmentChat(fallbackRun.params);
   assert.equal(res1.stopReason, "stop");
   assert.deepEqual(
@@ -1625,9 +1853,11 @@ test("WORKSPACE_FILE_CHUNKS and TOOL_USE_START ignored; MAIN_TEXT_FINISHED used 
   );
   assert.equal(fallbackRun.sink.events.at(-1).message.content[0].text, "finished text");
 
-  const streamedRun = makeStreamParams(async () => makeNdjsonResponse([
-    { text: "streamed", nodes: [{ type: 2, content: "duplicate" }], stop_reason: 1 },
-  ]));
+  const streamedRun = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      { text: "streamed", nodes: [{ type: 2, content: "duplicate" }], stop_reason: 1 },
+    ]),
+  );
   const res2 = await streamAugmentChat(streamedRun.params);
   assert.equal(res2.stopReason, "stop");
   assert.equal(streamedRun.sink.events.at(-1).message.content[0].text, "streamed");
@@ -1657,9 +1887,15 @@ test("EOF without terminal stop_reason and malformed NDJSON lines emit Transient
 test("toolChoice none forbids TOOL_USE chunks with ProviderFinishError", async () => {
   const payload = makePayload({ toolChoice: "none" });
   const { params } = makeStreamParams(
-    async () => makeNdjsonResponse([
-      { nodes: [{ type: 5, tool_use: { tool_use_id: "t1", tool_name: "nope", input_json: "{}" } }], stop_reason: 3 },
-    ]),
+    async () =>
+      makeNdjsonResponse([
+        {
+          nodes: [
+            { type: 5, tool_use: { tool_use_id: "t1", tool_name: "nope", input_json: "{}" } },
+          ],
+          stop_reason: 3,
+        },
+      ]),
     { payload },
   );
   const res = await streamAugmentChat(params);
@@ -1716,7 +1952,8 @@ test("chunk.error covers codes 12/13/14, retriable object retry, and unclassifie
     const res = await streamAugmentChat(params);
     assert.equal(attempts, 1);
     assert.equal(res.errorId, createErrorId());
-    const expected = typeof chunk.error === "string" ? chunk.error : chunk.error.display_error_message;
+    const expected =
+      typeof chunk.error === "string" ? chunk.error : chunk.error.display_error_message;
     assert.ok(res.errorMessage.includes(expected));
   }
 });
@@ -1748,7 +1985,10 @@ test("stream chunk error_details.code=7 closes open blocks and emits ContextOver
     const { params } = makeStreamParams(async () => {
       attempts += 1;
       return makeNdjsonResponse([
-        { error: { display_error_message: "Request rejected", ...flag }, error_details: { code: 7 } },
+        {
+          error: { display_error_message: "Request rejected", ...flag },
+          error_details: { code: 7 },
+        },
       ]);
     });
     const res = await streamAugmentChat(params);
@@ -1772,12 +2012,21 @@ test("summarize_and_retry emits ContextOverflow with zero local retries", async 
 
 test("classifyHttpFailure parses error_details, error_reason, string error, message, and maps 401/402/403/413/request_too_large", () => {
   assert.equal(
-    classifyHttpFailure(400, JSON.stringify({ error_details: { code: 12, message: "Blocked", detail: "policy" } })).message,
+    classifyHttpFailure(
+      400,
+      JSON.stringify({ error_details: { code: 12, message: "Blocked", detail: "policy" } }),
+    ).message,
     "Blocked: policy (code 12)",
   );
-  assert.equal(classifyHttpFailure(400, JSON.stringify({ error: "string err" })).message, "string err");
+  assert.equal(
+    classifyHttpFailure(400, JSON.stringify({ error: "string err" })).message,
+    "string err",
+  );
   assert.equal(classifyHttpFailure(400, JSON.stringify({ message: "msg err" })).message, "msg err");
-  assert.equal(classifyHttpFailure(400, JSON.stringify({ errorReason: "too_bad" })).message, "too_bad");
+  assert.equal(
+    classifyHttpFailure(400, JSON.stringify({ errorReason: "too_bad" })).message,
+    "too_bad",
+  );
 
   for (const body of [
     JSON.stringify({ error_reason: "request_too_large" }),
@@ -1817,7 +2066,10 @@ test("classifyHttpFailure parses error_details, error_reason, string error, mess
   assert.equal(c413NeutralCode7.errorId, createErrorId(OMP_ERROR_FLAG.ContextOverflow));
   assert.equal(c413NeutralCode7.retryable, false);
 
-  const c413WindowMsg = classifyHttpFailure(413, JSON.stringify({ error: "Exceeds model context window" }));
+  const c413WindowMsg = classifyHttpFailure(
+    413,
+    JSON.stringify({ error: "Exceeds model context window" }),
+  );
   assert.notEqual(c413WindowMsg.errorId & OMP_ERROR_FLAG.ContextOverflow, 0);
   assert.equal(c413WindowMsg.errorId & OMP_ERROR_FLAG.PayloadRejected, 0);
   assert.equal(c413WindowMsg.retryable, false);
@@ -1839,7 +2091,11 @@ test("classifyHttpFailure parses error_details, error_reason, string error, mess
 
 test("streamAugmentChat does zero retries for HTTP 401, 402, and 403", async () => {
   for (const tc of [
-    { status: 401, expectedErrorId: createErrorId(OMP_ERROR_FLAG.AuthFailed), mustInclude: "Run `omp login augment` to re-authenticate." },
+    {
+      status: 401,
+      expectedErrorId: createErrorId(OMP_ERROR_FLAG.AuthFailed),
+      mustInclude: "Run `omp login augment` to re-authenticate.",
+    },
     { status: 402, expectedErrorId: createErrorId() },
     { status: 403, expectedErrorId: createErrorId() },
   ]) {
@@ -1862,17 +2118,20 @@ test("streamAugmentChat does zero retries for HTTP 401, 402, and 403", async () 
 test("HTTP 429 retries once rotating x-request-id when Retry-After <= 10s and skips retry when > 10s", async () => {
   const seenIds = [];
   const delays1 = [];
-  const retried = makeStreamParams(async (_url, init) => {
-    seenIds.push(init.headers["x-request-id"]);
-    return new Response(JSON.stringify({ message: "rate limit" }), {
-      status: 429,
-      headers: { "Retry-After": "2" },
-    });
-  }, {
-    sleepImpl: async (ms) => {
-      delays1.push(ms);
+  const retried = makeStreamParams(
+    async (_url, init) => {
+      seenIds.push(init.headers["x-request-id"]);
+      return new Response(JSON.stringify({ message: "rate limit" }), {
+        status: 429,
+        headers: { "Retry-After": "2" },
+      });
     },
-  });
+    {
+      sleepImpl: async (ms) => {
+        delays1.push(ms);
+      },
+    },
+  );
   const res1 = await streamAugmentChat(retried.params);
   assert.equal(seenIds.length, 2);
   assert.notEqual(seenIds[0], seenIds[1]);
@@ -1883,17 +2142,20 @@ test("HTTP 429 retries once rotating x-request-id when Retry-After <= 10s and sk
 
   let noRetryAttempts = 0;
   const delays2 = [];
-  const noRetry = makeStreamParams(async () => {
-    noRetryAttempts += 1;
-    return new Response(JSON.stringify({ message: "rate limit" }), {
-      status: 429,
-      headers: { "Retry-After": "11" },
-    });
-  }, {
-    sleepImpl: async (ms) => {
-      delays2.push(ms);
+  const noRetry = makeStreamParams(
+    async () => {
+      noRetryAttempts += 1;
+      return new Response(JSON.stringify({ message: "rate limit" }), {
+        status: 429,
+        headers: { "Retry-After": "11" },
+      });
     },
-  });
+    {
+      sleepImpl: async (ms) => {
+        delays2.push(ms);
+      },
+    },
+  );
   const res2 = await streamAugmentChat(noRetry.params);
   assert.equal(noRetryAttempts, 1);
   assert.deepEqual(delays2, []);
@@ -1905,14 +2167,17 @@ test("HTTP 429 retries once rotating x-request-id when Retry-After <= 10s and sk
 test("empty completion retries once with fresh x-request-id then emits EmptyResponse", async () => {
   const seenIds = [];
   const delays = [];
-  const { params } = makeStreamParams(async (_url, init) => {
-    seenIds.push(init.headers["x-request-id"]);
-    return makeNdjsonResponse([{ stop_reason: 1 }]);
-  }, {
-    sleepImpl: async (ms) => {
-      delays.push(ms);
+  const { params } = makeStreamParams(
+    async (_url, init) => {
+      seenIds.push(init.headers["x-request-id"]);
+      return makeNdjsonResponse([{ stop_reason: 1 }]);
     },
-  });
+    {
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+      },
+    },
+  );
   const res = await streamAugmentChat(params);
   assert.equal(seenIds.length, 2);
   assert.notEqual(seenIds[0], seenIds[1]);
@@ -1922,34 +2187,36 @@ test("empty completion retries once with fresh x-request-id then emits EmptyResp
 });
 
 test("THINKING coalesces Claude wire shape, supports encrypted-only, and ignores OpenAI delta/extra fields", async () => {
-  const { sink, params } = makeStreamParams(async () => makeNdjsonResponse([
-    {
-      nodes: [
-        {
-          type: 8,
-          thinking: {
-            content: null,
-            summary: "Step 1. ",
-            content_delta: "DUP1",
-            summary_delta: "DUP2",
-            openai_responses_api_item_id: "rs_1",
+  const { sink, params } = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      {
+        nodes: [
+          {
+            type: 8,
+            thinking: {
+              content: null,
+              summary: "Step 1. ",
+              content_delta: "DUP1",
+              summary_delta: "DUP2",
+              openai_responses_api_item_id: "rs_1",
+            },
+            metadata: { provider: "anthropic", openai_id: "oid_1", phase: "reasoning" },
           },
-          metadata: { provider: "anthropic", openai_id: "oid_1", phase: "reasoning" },
-        },
-        {
-          type: 8,
-          thinking: { content: null, summary: "Step 2.", encrypted_content: "sig-claude" },
-          metadata: { provider: "anthropic" },
-        },
-        {
-          type: 8,
-          thinking: { content: "", summary: "", encrypted_content: "sig-only" },
-          metadata: { provider: "openai" },
-        },
-      ],
-      stop_reason: 1,
-    },
-  ]));
+          {
+            type: 8,
+            thinking: { content: null, summary: "Step 2.", encrypted_content: "sig-claude" },
+            metadata: { provider: "anthropic" },
+          },
+          {
+            type: 8,
+            thinking: { content: "", summary: "", encrypted_content: "sig-only" },
+            metadata: { provider: "openai" },
+          },
+        ],
+        stop_reason: 1,
+      },
+    ]),
+  );
   const res = await streamAugmentChat(params);
   assert.equal(res.stopReason, "stop");
   const content = sink.events.at(-1).message.content;
@@ -1981,9 +2248,14 @@ test("idle timeout emits Timeout and Transient flags on hanging stream", async (
 
 test("total timeout emits Timeout and Transient flags", async () => {
   const { params } = makeStreamParams(
-    async (_url, init) => new Promise((_resolve, reject) => {
-      init.signal.addEventListener("abort", () => reject(init.signal.reason ?? new Error("aborted")), { once: true });
-    }),
+    async (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener(
+          "abort",
+          () => reject(init.signal.reason ?? new Error("aborted")),
+          { once: true },
+        );
+      }),
     { idleTimeoutMs: 5000, totalTimeoutMs: 25 },
   );
   const res = await streamAugmentChat(params);
@@ -1998,7 +2270,11 @@ test("stalled-headers idle timeout retries once and emits timeout flags", async 
     async (_url, init) => {
       attempts += 1;
       return new Promise((_resolve, reject) => {
-        init.signal.addEventListener("abort", () => reject(init.signal.reason ?? new Error("aborted")), { once: true });
+        init.signal.addEventListener(
+          "abort",
+          () => reject(init.signal.reason ?? new Error("aborted")),
+          { once: true },
+        );
       });
     },
     { idleTimeoutMs: 25, totalTimeoutMs: 5000 },
@@ -2050,11 +2326,15 @@ test("RetriesExhausted is stamped only for pre-content retriable second-attempt 
   const stampedCases = [
     {
       name: "503 then pre-first-byte connection reset",
-      second: () => new Response(new ReadableStream({
-        start(controller) {
-          controller.error(new TypeError("ECONNRESET"));
-        },
-      }), { status: 200 }),
+      second: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("ECONNRESET"));
+            },
+          }),
+          { status: 200 },
+        ),
     },
     {
       name: "503 then EOF without stop reason",
@@ -2114,11 +2394,14 @@ test("pre-first-byte reset and rejected fetch each retry once rotating x-request
   const resetRun = makeStreamParams(async (_url, init) => {
     resetIds.push(init.headers["x-request-id"]);
     if (resetIds.length === 1) {
-      return new Response(new ReadableStream({
-        start(controller) {
-          controller.error(new TypeError("socket hang up"));
-        },
-      }), { status: 200 });
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError("socket hang up"));
+          },
+        }),
+        { status: 200 },
+      );
     }
     return makeNdjsonResponse([{ text: "recovered", stop_reason: 1 }]);
   });
@@ -2145,8 +2428,24 @@ test("pre-first-byte reset and rejected fetch each retry once rotating x-request
 
 test("missing tool_use_id, missing tool_name, and bare stop_reason 3 fail with MalformedFunctionCall", async () => {
   const cases = [
-    { name: "missing tool_use_id", chunks: [{ nodes: [{ type: 5, tool_use: { tool_use_id: "", tool_name: "a", input_json: "{}" } }], stop_reason: 3 }] },
-    { name: "missing tool_name", chunks: [{ nodes: [{ type: 5, tool_use: { tool_use_id: "t1", tool_name: "", input_json: "{}" } }], stop_reason: 3 }] },
+    {
+      name: "missing tool_use_id",
+      chunks: [
+        {
+          nodes: [{ type: 5, tool_use: { tool_use_id: "", tool_name: "a", input_json: "{}" } }],
+          stop_reason: 3,
+        },
+      ],
+    },
+    {
+      name: "missing tool_name",
+      chunks: [
+        {
+          nodes: [{ type: 5, tool_use: { tool_use_id: "t1", tool_name: "", input_json: "{}" } }],
+          stop_reason: 3,
+        },
+      ],
+    },
     { name: "bare stop_reason 3", chunks: [{ stop_reason: 3 }] },
   ];
   for (const tc of cases) {
@@ -2158,45 +2457,71 @@ test("missing tool_use_id, missing tool_name, and bare stop_reason 3 fail with M
 });
 
 test("stop_reason precedence preserves error and length across later chunks", async () => {
-  const s41 = makeStreamParams(async () => makeNdjsonResponse([{ text: "a", stop_reason: 4 }, { stop_reason: 1 }]));
+  const s41 = makeStreamParams(async () =>
+    makeNdjsonResponse([{ text: "a", stop_reason: 4 }, { stop_reason: 1 }]),
+  );
   const r41 = await streamAugmentChat(s41.params);
   assert.equal(r41.stopReason, "error");
   assert.notEqual(r41.errorId & OMP_ERROR_FLAG.ContentBlocked, 0);
 
-  const s21 = makeStreamParams(async () => makeNdjsonResponse([{ text: "a", stop_reason: 2 }, { stop_reason: 1 }]));
+  const s21 = makeStreamParams(async () =>
+    makeNdjsonResponse([{ text: "a", stop_reason: 2 }, { stop_reason: 1 }]),
+  );
   const r21 = await streamAugmentChat(s21.params);
   assert.equal(r21.stopReason, "length");
 
-  const s12 = makeStreamParams(async () => makeNdjsonResponse([{ text: "a", stop_reason: 1 }, { stop_reason: 2 }]));
+  const s12 = makeStreamParams(async () =>
+    makeNdjsonResponse([{ text: "a", stop_reason: 1 }, { stop_reason: 2 }]),
+  );
   const r12 = await streamAugmentChat(s12.params);
   assert.equal(r12.stopReason, "length");
 });
 
 test("THINKING node emits thinking events before text events in the same chunk", async () => {
-  const { sink, params } = makeStreamParams(async () => makeNdjsonResponse([
-    {
-      text: "answer",
-      nodes: [{ type: 8, thinking: { content: "hmm" }, metadata: { provider: "anthropic" } }],
-      stop_reason: 1,
-    },
-  ]));
+  const { sink, params } = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      {
+        text: "answer",
+        nodes: [{ type: 8, thinking: { content: "hmm" }, metadata: { provider: "anthropic" } }],
+        stop_reason: 1,
+      },
+    ]),
+  );
   const res = await streamAugmentChat(params);
   assert.equal(res.stopReason, "stop");
   assert.deepEqual(
     sink.events.map((e) => e.type),
-    ["start", "thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta", "text_end", "done"],
+    [
+      "start",
+      "thinking_start",
+      "thinking_delta",
+      "thinking_end",
+      "text_start",
+      "text_delta",
+      "text_end",
+      "done",
+    ],
   );
 });
 
 test("chunk text is emitted before a same-chunk TOOL_USE and kept when the tool call is rejected", async () => {
   const run = async (toolUse, overrides) => {
-    const { sink, params } = makeStreamParams(async () => makeNdjsonResponse([
-      {
-        text: "hi",
-        nodes: [{ type: 5, tool_use: { tool_use_id: "t1", tool_name: "a", input_json: "{}", ...toolUse } }],
-        stop_reason: 3,
-      },
-    ]), overrides);
+    const { sink, params } = makeStreamParams(
+      async () =>
+        makeNdjsonResponse([
+          {
+            text: "hi",
+            nodes: [
+              {
+                type: 5,
+                tool_use: { tool_use_id: "t1", tool_name: "a", input_json: "{}", ...toolUse },
+              },
+            ],
+            stop_reason: 3,
+          },
+        ]),
+      overrides,
+    );
     await streamAugmentChat(params);
     return sink.events;
   };
@@ -2212,7 +2537,10 @@ test("chunk text is emitted before a same-chunk TOOL_USE and kept when the tool 
     await run({}, { payload: makePayload({ toolChoice: "none" }) }),
   ];
   for (const events of rejected) {
-    assert.deepEqual(events.map((e) => e.type), ["start", "text_start", "text_delta", "text_end", "error"]);
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["start", "text_start", "text_delta", "text_end", "error"],
+    );
     assert.deepEqual(events.at(-1).error.content, [{ type: "text", text: "hi" }]);
   }
 });
@@ -2288,9 +2616,17 @@ test("header idle timer is cleared once 200 headers arrive before response chunk
 });
 
 test("RAW_RESPONSE fallback emits text when chunk.text and MAIN_TEXT_FINISHED are absent", async () => {
-  const { sink, params } = makeStreamParams(async () => makeNdjsonResponse([
-    { nodes: [{ type: 0, content: "raw " }, { type: 0, content: "fallback" }], stop_reason: 1 },
-  ]));
+  const { sink, params } = makeStreamParams(async () =>
+    makeNdjsonResponse([
+      {
+        nodes: [
+          { type: 0, content: "raw " },
+          { type: 0, content: "fallback" },
+        ],
+        stop_reason: 1,
+      },
+    ]),
+  );
   const res = await streamAugmentChat(params);
   assert.equal(res.stopReason, "stop");
   assert.equal(sink.events.at(-1).message.content[0].text, "raw fallback");
@@ -2323,7 +2659,10 @@ test("sink invariant holds across done, error, abort, and retry completions", as
 
   const controller = new AbortController();
   controller.abort();
-  const aborted = makeStreamParams(async () => makeNdjsonResponse([{ text: "never", stop_reason: 1 }]), { signal: controller.signal });
+  const aborted = makeStreamParams(
+    async () => makeNdjsonResponse([{ text: "never", stop_reason: 1 }]),
+    { signal: controller.signal },
+  );
   await streamAugmentChat(aborted.params);
   assertSinkInvariant(aborted.sink);
 
@@ -2341,14 +2680,15 @@ test("sink invariant holds across done, error, abort, and retry completions", as
 test("caller AbortSignal returns aborted stopReason with Abort flag", async () => {
   const controller = new AbortController();
   const { params } = makeStreamParams(
-    async () => new Response(
-      new ReadableStream({
-        start() {
-          controller.abort();
-        },
-      }),
-      { status: 200 },
-    ),
+    async () =>
+      new Response(
+        new ReadableStream({
+          start() {
+            controller.abort();
+          },
+        }),
+        { status: 200 },
+      ),
     { signal: controller.signal },
   );
   const res = await streamAugmentChat(params);
@@ -2360,9 +2700,10 @@ test("pre-first-byte retries rotate x-request-id on HTTP 503, network error, and
   const cases = [
     {
       name: "http 503",
-      handler: (attempt) => (attempt === 1
-        ? new Response("temporary", { status: 503 })
-        : makeNdjsonResponse([{ text: "ok", stop_reason: 1 }])),
+      handler: (attempt) =>
+        attempt === 1
+          ? new Response("temporary", { status: 503 })
+          : makeNdjsonResponse([{ text: "ok", stop_reason: 1 }]),
     },
     {
       name: "network error",
@@ -2375,9 +2716,12 @@ test("pre-first-byte retries rotate x-request-id on HTTP 503, network error, and
     },
     {
       name: "retriable chunk error",
-      handler: (attempt) => (attempt === 1
-        ? makeNdjsonResponse([{ error: { display_error_message: "retry me", is_retriable: true } }])
-        : makeNdjsonResponse([{ text: "ok", stop_reason: 1 }])),
+      handler: (attempt) =>
+        attempt === 1
+          ? makeNdjsonResponse([
+              { error: { display_error_message: "retry me", is_retriable: true } },
+            ])
+          : makeNdjsonResponse([{ text: "ok", stop_reason: 1 }]),
     },
   ];
 
@@ -2405,7 +2749,9 @@ test("retriable chunk whose stream cancel aborts caller keeps original requestId
       const body = new ReadableStream({
         start(streamController) {
           streamController.enqueue(
-            encoder.encode(`${JSON.stringify({ error: { display_error_message: "retry me", is_retriable: true } })}\n`),
+            encoder.encode(
+              `${JSON.stringify({ error: { display_error_message: "retry me", is_retriable: true } })}\n`,
+            ),
           );
         },
         cancel() {
@@ -2466,20 +2812,36 @@ test("image validation uses a bounded 64-entry LRU cache without retaining raw b
 
   try {
     const validPngB64 = makePng(12, 12).toString("base64");
-    const firstValid = validateImageBlock({ type: "image", mimeType: "image/png", data: validPngB64 });
+    const firstValid = validateImageBlock({
+      type: "image",
+      mimeType: "image/png",
+      data: validPngB64,
+    });
     assert.equal(firstValid.ok, true);
     assert.equal(base64Decodes, 1);
 
-    const secondValid = validateImageBlock({ type: "image", mimeType: "image/png", data: validPngB64 });
+    const secondValid = validateImageBlock({
+      type: "image",
+      mimeType: "image/png",
+      data: validPngB64,
+    });
     assert.deepEqual(secondValid, firstValid);
     assert.equal(base64Decodes, 1);
 
     const invalidPngB64 = Buffer.from("not-a-real-png").toString("base64");
-    const firstInvalid = validateImageBlock({ type: "image", mimeType: "image/png", data: invalidPngB64 });
+    const firstInvalid = validateImageBlock({
+      type: "image",
+      mimeType: "image/png",
+      data: invalidPngB64,
+    });
     assert.equal(firstInvalid.ok, false);
     assert.equal(base64Decodes, 2);
 
-    const secondInvalid = validateImageBlock({ type: "image", mimeType: "image/png", data: invalidPngB64 });
+    const secondInvalid = validateImageBlock({
+      type: "image",
+      mimeType: "image/png",
+      data: invalidPngB64,
+    });
     assert.deepEqual(secondInvalid, firstInvalid);
     assert.equal(base64Decodes, 2);
 
@@ -2518,7 +2880,10 @@ test("image validation uses a bounded 64-entry LRU cache without retaining raw b
     assert.equal(afterEvict.size, 64);
     assert.equal(afterEvict.keys.includes(key0), true);
     assert.equal(afterEvict.keys.includes(key1), false);
-    assert.equal(afterEvict.outcomes.every((o) => o.ok && !("image_data" in o)), true);
+    assert.equal(
+      afterEvict.outcomes.every((o) => o.ok && !("image_data" in o)),
+      true,
+    );
   } finally {
     Buffer.from = origBufferFrom;
     clearImageValidationCache();
@@ -2545,14 +2910,17 @@ test("runAugmentOAuthLogin loopback mode rejects on pre-aborted signal, in-fligh
   preAborted.abort();
   let preAbortAuthCalled = false;
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        signal: preAborted.signal,
-        onAuth: () => { preAbortAuthCalled = true; },
-        onPrompt: async () => "",
-      },
-      { mode: "loopback" },
-    ),
+    () =>
+      runAugmentOAuthLogin(
+        {
+          signal: preAborted.signal,
+          onAuth: () => {
+            preAbortAuthCalled = true;
+          },
+          onPrompt: async () => "",
+        },
+        { mode: "loopback" },
+      ),
     /Augment OAuth login aborted/,
   );
   assert.equal(preAbortAuthCalled, false);
@@ -2581,15 +2949,16 @@ test("runAugmentOAuthLogin loopback mode rejects on pre-aborted signal, in-fligh
   // Loopback timeout rejects cleanly and closes the loopback server.
   let timeoutRedirectUri = "";
   await assert.rejects(
-    () => runAugmentOAuthLogin(
-      {
-        onAuth: (info) => {
-          timeoutRedirectUri = new URL(info.url).searchParams.get("redirect_uri") ?? "";
+    () =>
+      runAugmentOAuthLogin(
+        {
+          onAuth: (info) => {
+            timeoutRedirectUri = new URL(info.url).searchParams.get("redirect_uri") ?? "";
+          },
+          onPrompt: async () => "",
         },
-        onPrompt: async () => "",
-      },
-      { mode: "loopback", callbackTimeoutMs: 10 },
-    ),
+        { mode: "loopback", callbackTimeoutMs: 10 },
+      ),
     /Augment OAuth login timed out/,
   );
   assert.match(timeoutRedirectUri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
@@ -2601,19 +2970,20 @@ test("runAugmentOAuthLogin auto mode detects SSH and headless Linux and respects
     const controller = new AbortController();
     let seenClientId = "";
     await assert.rejects(
-      () => runAugmentOAuthLogin(
-        {
-          signal: controller.signal,
-          onAuth: (info) => {
-            seenClientId = new URL(info.url).searchParams.get("client_id") ?? "";
-            controller.abort();
+      () =>
+        runAugmentOAuthLogin(
+          {
+            signal: controller.signal,
+            onAuth: (info) => {
+              seenClientId = new URL(info.url).searchParams.get("client_id") ?? "";
+              controller.abort();
+            },
+            onPrompt: async () => {
+              throw new Error("paste prompt sentinel");
+            },
           },
-          onPrompt: async () => {
-            throw new Error("paste prompt sentinel");
-          },
-        },
-        opts,
-      ),
+          opts,
+        ),
       /Augment OAuth login aborted|paste prompt sentinel/,
     );
     return seenClientId === AUGMENT_PASTE_CLIENT_ID
@@ -2623,21 +2993,64 @@ test("runAugmentOAuthLogin auto mode detects SSH and headless Linux and respects
         : `unknown:${seenClientId}`;
   };
 
-  assert.equal(await detectMode({ env: { SSH_CLIENT: "1.2.3.4 1234 22" }, platform: "darwin" }), "paste");
+  assert.equal(
+    await detectMode({ env: { SSH_CLIENT: "1.2.3.4 1234 22" }, platform: "darwin" }),
+    "paste",
+  );
   assert.equal(await detectMode({ env: { SSH_TTY: "/dev/pts/0" }, platform: "darwin" }), "paste");
-  assert.equal(await detectMode({ env: { SSH_CONNECTION: "1.2.3.4 1234 5.6.7.8 22" }, platform: "darwin" }), "paste");
+  assert.equal(
+    await detectMode({ env: { SSH_CONNECTION: "1.2.3.4 1234 5.6.7.8 22" }, platform: "darwin" }),
+    "paste",
+  );
   assert.equal(await detectMode({ env: {}, platform: "linux" }), "paste");
   assert.equal(await detectMode({ env: { DISPLAY: ":0" }, platform: "linux" }), "loopback");
-  assert.equal(await detectMode({ env: { WAYLAND_DISPLAY: "wayland-0" }, platform: "linux" }), "loopback");
-  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "paste", DISPLAY: ":0" }, platform: "linux" }), "paste");
-  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "loopback", SSH_CONNECTION: "1" }, platform: "linux" }), "loopback");
-  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "auto", SSH_TTY: "/dev/pts/0" }, platform: "darwin" }), "paste");
-  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "browser", SSH_TTY: "/dev/pts/0" }, platform: "darwin" }), "paste");
-  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "invalid", DISPLAY: ":0" }, platform: "linux" }), "loopback");
-  assert.equal(await detectMode({ mode: "loopback", env: { AUGMENT_OAUTH_MODE: "paste" }, platform: "linux" }), "loopback");
+  assert.equal(
+    await detectMode({ env: { WAYLAND_DISPLAY: "wayland-0" }, platform: "linux" }),
+    "loopback",
+  );
+  assert.equal(
+    await detectMode({ env: { AUGMENT_OAUTH_MODE: "paste", DISPLAY: ":0" }, platform: "linux" }),
+    "paste",
+  );
+  assert.equal(
+    await detectMode({
+      env: { AUGMENT_OAUTH_MODE: "loopback", SSH_CONNECTION: "1" },
+      platform: "linux",
+    }),
+    "loopback",
+  );
+  assert.equal(
+    await detectMode({
+      env: { AUGMENT_OAUTH_MODE: "auto", SSH_TTY: "/dev/pts/0" },
+      platform: "darwin",
+    }),
+    "paste",
+  );
+  assert.equal(
+    await detectMode({
+      env: { AUGMENT_OAUTH_MODE: "browser", SSH_TTY: "/dev/pts/0" },
+      platform: "darwin",
+    }),
+    "paste",
+  );
+  assert.equal(
+    await detectMode({ env: { AUGMENT_OAUTH_MODE: "invalid", DISPLAY: ":0" }, platform: "linux" }),
+    "loopback",
+  );
+  assert.equal(
+    await detectMode({ mode: "loopback", env: { AUGMENT_OAUTH_MODE: "paste" }, platform: "linux" }),
+    "loopback",
+  );
 
   // Default process.env path with clean save/restore.
-  const keys = ["AUGMENT_OAUTH_MODE", "SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION", "DISPLAY", "WAYLAND_DISPLAY"];
+  const keys = [
+    "AUGMENT_OAUTH_MODE",
+    "SSH_CLIENT",
+    "SSH_TTY",
+    "SSH_CONNECTION",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+  ];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   try {
     for (const k of keys) delete process.env[k];
@@ -2672,10 +3085,16 @@ test("provider/index.ts streamSimple emits immediate 401 AuthFailed error withou
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === "@oh-my-pi/pi-ai") {
-        return { url: `data:text/javascript,${encodeURIComponent(streamStubSrc)}`, shortCircuit: true };
+        return {
+          url: `data:text/javascript,${encodeURIComponent(streamStubSrc)}`,
+          shortCircuit: true,
+        };
       }
       if (specifier === "@oh-my-pi/pi-ai/error") {
-        return { url: `data:text/javascript,${encodeURIComponent(errorStubSrc)}`, shortCircuit: true };
+        return {
+          url: `data:text/javascript,${encodeURIComponent(errorStubSrc)}`,
+          shortCircuit: true,
+        };
       }
       return nextResolve(specifier, context);
     },
@@ -2700,7 +3119,10 @@ test("provider/index.ts streamSimple emits immediate 401 AuthFailed error withou
     for (const options of [{}, { apiKey: "not-valid-json" }]) {
       const stream = config.streamSimple({ id: "synth-model" }, { messages: [] }, options);
       assert.equal(stream.ended, true);
-      assert.deepEqual(stream.events.map((e) => e.type), ["start", "error"]);
+      assert.deepEqual(
+        stream.events.map((e) => e.type),
+        ["start", "error"],
+      );
       assert.equal(stream.events[1].reason, "error");
       assert.equal(
         stream.events[1].error.errorMessage,

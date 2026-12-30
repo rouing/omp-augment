@@ -92,7 +92,11 @@ test("redaction: differential parity table — must redact", () => {
     ["cookie-u2028-api-key-newline", `Cookie: a=b;\u2028api_key=\n${X}`, []],
     ["cookie-multiline-quote-session", `Cookie: "a\nb"; session=${X}`, []],
     ["password-glued-token-eq-newline-status", `password=${X}token=\nstatus=ok`, ["status=ok"]],
-    ["password-glued-token-colon-newline-status", `password: ${X}token:\nstatus: ok`, ["status: ok"]],
+    [
+      "password-glued-token-colon-newline-status",
+      `password: ${X}token:\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["json-db-dot-password", `{"db.password":"a ${X}"}`, []],
     ["json-user-space-password", `{"user password":"a ${X}"}`, []],
     ["x-token-escaped-quote", `x_token":"a ${X}`, []],
@@ -117,7 +121,11 @@ test("redaction: differential parity table — must redact", () => {
     const out = scrubSecretStrings(input);
     assert.equal(out.includes(X), false, `scrubSecretStrings leaked canary in ${label}: ${out}`);
     const objOut = redactCosmosSecretObject({ payload: input });
-    assert.equal(objOut.payload.includes(X), false, `redactCosmosSecretObject leaked canary in ${label}`);
+    assert.equal(
+      objOut.payload.includes(X),
+      false,
+      `redactCosmosSecretObject leaked canary in ${label}`,
+    );
     for (const k of keep) {
       assert.ok(out.includes(k), `scrubSecretStrings dropped "${k}" in ${label}: ${out}`);
     }
@@ -154,7 +162,10 @@ test("redaction: differential parity table — must preserve benign controls", (
 
   const flowCookie = scrubSecretStrings(`{cookie: "sid=${X}", status: "ok"}`);
   assert.equal(flowCookie.includes(X), false, `expected cookie sid redacted in ${flowCookie}`);
-  assert.ok(flowCookie.includes("status") && flowCookie.includes("ok"), `expected status preserved in ${flowCookie}`);
+  assert.ok(
+    flowCookie.includes("status") && flowCookie.includes("ok"),
+    `expected status preserved in ${flowCookie}`,
+  );
 
   const objKeep = redactCosmosSecretObject({
     X_Forwarded_Cookie: "benign-val",
@@ -175,7 +186,10 @@ test("redaction: Gap 1 — JSON, single-quoted containers, escaped depth 0..6, a
     const payload = depth === 0 ? base : escapeJsonDepth(base, depth);
     const out = scrubSecretStrings(payload);
     assert.equal(out.includes(X), false, `escaped depth ${depth} leaked: ${out}`);
-    assert.ok(out.includes(`alive_${depth}`), `escaped depth ${depth} dropped trailing safe field: ${out}`);
+    assert.ok(
+      out.includes(`alive_${depth}`),
+      `escaped depth ${depth} dropped trailing safe field: ${out}`,
+    );
     assert.ok(out.includes("ok"), `escaped depth ${depth} dropped status field: ${out}`);
   }
 
@@ -183,7 +197,11 @@ test("redaction: Gap 1 — JSON, single-quoted containers, escaped depth 0..6, a
   for (const depth of [64, 65, 500]) {
     const deep = `{"secret": ${"[".repeat(depth)}"${X}"${"]".repeat(depth)}, "trailing": "alive"}`;
     const deepOut = scrubSecretStrings(deep);
-    assert.deepEqual(JSON.parse(deepOut), { secret: "[REDACTED]", trailing: "alive" }, `depth ${depth}`);
+    assert.deepEqual(
+      JSON.parse(deepOut),
+      { secret: "[REDACTED]", trailing: "alive" },
+      `depth ${depth}`,
+    );
   }
 
   // Not JSON: past the heuristic scanner's nesting limit the rest of the text is swallowed.
@@ -196,7 +214,11 @@ test("redaction: Gap 1 — JSON, single-quoted containers, escaped depth 0..6, a
   assert.equal(deepOut.includes(X), false, "deep unclosed container (>64) must fail closed");
 
   const malformed = `{"secret": {"a": "${X}`;
-  assert.equal(scrubSecretStrings(malformed).includes(X), false, "malformed unclosed secret object must fail closed");
+  assert.equal(
+    scrubSecretStrings(malformed).includes(X),
+    false,
+    "malformed unclosed secret object must fail closed",
+  );
 });
 
 test("redaction: text joined directly to a quoted secret is part of the secret", () => {
@@ -233,13 +255,25 @@ test("redaction: Gap 2 — YAML block scalars, sequences, mappings, comments, ta
   const yamlCases = [
     ["block-comment-secret", `password: | # c\n  ${X}`, []],
     ["seq-with-comment", `secrets: # note\n  - ${X}`, []],
-    ["block-indented-hash-and-sibling", `password: |\n  first\n  # ${X}\nstatus: ok`, ["status: ok"]],
+    [
+      "block-indented-hash-and-sibling",
+      `password: |\n  first\n  # ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["nested-credentials-note-block", `credentials:\n  note: |\n    # ${X}`, []],
     ["yaml-tag-vault", `password: !vault "a ${X}"`, []],
     ["yaml-anchor-mapping", `password: &pw\n  value: ${X}\nstatus: ok`, ["status: ok"]],
     ["yaml-dual-single-quote", `password: 'it''s ${X}'\nstatus: ok`, ["status: ok"]],
-    ["yaml-multiline-plain-scalar", `password: first line\n  second ${X}\nstatus: ok`, ["status: ok"]],
-    ["yaml-multiline-plain-bridged-indented-hash", `password: first line\n  second\n# bridge\n  # ${X}\nstatus: ok`, ["status: ok"]],
+    [
+      "yaml-multiline-plain-scalar",
+      `password: first line\n  second ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
+    [
+      "yaml-multiline-plain-bridged-indented-hash",
+      `password: first line\n  second\n# bridge\n  # ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["yaml-folded-block", `api_key: >-\n  ${X}\nhealthy: true`, ["healthy: true"]],
   ];
 
@@ -276,7 +310,11 @@ test("redaction: Gap 3 — HTTP headers through both sanitizeErrorSnippet and re
     const sn = sanitizeErrorSnippet(sample);
     const obj = redactCosmosSecretObject({ header: sample });
     assert.equal(sn.includes(X), false, `sanitizeErrorSnippet leaked ${label}: ${sn}`);
-    assert.equal(obj.header.includes(X), false, `redactCosmosSecretObject leaked ${label}: ${obj.header}`);
+    assert.equal(
+      obj.header.includes(X),
+      false,
+      `redactCosmosSecretObject leaked ${label}: ${obj.header}`,
+    );
   }
 });
 
@@ -310,12 +348,20 @@ test("redaction: Gap 4 — ANSI, control chars, invisible boundaries, JWT/JWE, B
     assert.equal(out.includes(X), false, `sanitizeErrorSnippet leaked X in ${label}: ${out}`);
     assert.equal(out.includes(jwe), false, `sanitizeErrorSnippet leaked JWE in ${label}: ${out}`);
     assert.equal(out.includes(jwt), false, `sanitizeErrorSnippet leaked JWT in ${label}: ${out}`);
-    assert.equal(scrubSecretStrings(scrubSecretStrings(sample)), scrubSecretStrings(sample), `idempotency failed on ${label}`);
+    assert.equal(
+      scrubSecretStrings(scrubSecretStrings(sample)),
+      scrubSecretStrings(sample),
+      `idempotency failed on ${label}`,
+    );
   }
 
   const splitOut = sanitizeErrorSnippet(`err=${ansiSplitToken} done`, accessToken);
   assert.equal(splitOut.includes(accessToken), false, "ANSI-split accessToken must be redacted");
-  assert.equal(splitOut.includes(tokParts[2]), false, "ANSI-split accessToken tail must be redacted");
+  assert.equal(
+    splitOut.includes(tokParts[2]),
+    false,
+    "ANSI-split accessToken tail must be redacted",
+  );
 
   const canonicalized = canonicalizeSecurityKey("api_\u200Bkey");
   assert.equal(canonicalized, "apikey");
@@ -349,45 +395,77 @@ test("redaction: Gap 5 — expanded vocabulary, object-tree redaction, key scrub
   assert.equal(hdrObj["X-Forwarded-Cookie"], REDACTED_VALUE);
   assert.equal(hdrObj["set-cookie"], REDACTED_VALUE);
   assert.equal(hdrObj.X_Forwarded_Cookie, REDACTED_VALUE);
-  assert.equal(Object.values(hdrObj).some((v) => String(v).includes(X)), false);
+  assert.equal(
+    Object.values(hdrObj).some((v) => String(v).includes(X)),
+    false,
+  );
   assert.equal(hdrObj.X_Forwarded_For, "keep-underscore");
 
   // Key scrubbing & reserved genuine names + #2 suffix cursor.
   const dirtyKey = `Bearer\u200B${X}`;
   const scrubbedObj = redactCosmosSecretObject({ [dirtyKey]: "val" });
   const scrubbedKeys = Object.keys(scrubbedObj);
-  assert.equal(scrubbedKeys.some((k) => k.includes(X)), false, `object key leaked canary: ${scrubbedKeys.join(",")}`);
+  assert.equal(
+    scrubbedKeys.some((k) => k.includes(X)),
+    false,
+    `object key leaked canary: ${scrubbedKeys.join(",")}`,
+  );
 
   const leafScrubbed = redactSecretLeaves({ [dirtyKey]: "val" });
-  assert.equal(Object.keys(leafScrubbed).some((k) => k.includes(X)), false);
+  assert.equal(
+    Object.keys(leafScrubbed).some((k) => k.includes(X)),
+    false,
+  );
 
   const dirty1 = `Bearer\u200B${synth("K1")}`;
   const dirty2 = `Bearer\u200B${synth("K2")}`;
   const collisionBase = scrubSecretStrings(dirty1);
-  assert.equal(collisionBase, scrubSecretStrings(dirty2), "dirty keys must scrub to same collision base");
+  assert.equal(
+    collisionBase,
+    scrubSecretStrings(dirty2),
+    "dirty keys must scrub to same collision base",
+  );
   // Use redactSecretLeaves to verify exact slot assignment without key-name redaction masking values.
   const colliding = redactSecretLeaves({
     [dirty1]: "scrub-1",
     [dirty2]: "scrub-2",
     [collisionBase]: "genuine-reserved",
   });
-  assert.equal(colliding[collisionBase], "genuine-reserved", "reserved genuine key name must keep its own value even when listed after dirty keys");
-  assert.equal(colliding[`${collisionBase}#2`], "scrub-1", "first colliding scrubbed key must get #2 suffix");
-  assert.equal(colliding[`${collisionBase}#3`], "scrub-2", "second colliding scrubbed key must get #3 suffix");
+  assert.equal(
+    colliding[collisionBase],
+    "genuine-reserved",
+    "reserved genuine key name must keep its own value even when listed after dirty keys",
+  );
+  assert.equal(
+    colliding[`${collisionBase}#2`],
+    "scrub-1",
+    "first colliding scrubbed key must get #2 suffix",
+  );
+  assert.equal(
+    colliding[`${collisionBase}#3`],
+    "scrub-2",
+    "second colliding scrubbed key must get #3 suffix",
+  );
 
   // Prototype pollution safety (Object.fromEntries keeps __proto__ as an own data property without mutating Object.prototype).
-  const polluted = JSON.parse(`{"__proto__":{"polluted":true},"constructor":"bad","safe":"ok","token":"${X}"}`);
+  const polluted = JSON.parse(
+    `{"__proto__":{"polluted":true},"constructor":"bad","safe":"ok","token":"${X}"}`,
+  );
   const safeOut = redactCosmosSecretObject(polluted);
   assert.equal(isPlainObject(safeOut), true);
   assert.equal(Object.getPrototypeOf(safeOut), Object.prototype);
-  assert.equal(({}).polluted, undefined);
+  assert.equal({}.polluted, undefined);
   assert.equal(Object.hasOwn(safeOut, "__proto__"), true);
   assert.deepEqual(safeOut["__proto__"], { polluted: true });
   assert.equal(safeOut.safe, "ok");
   assert.equal(safeOut.token, REDACTED_VALUE);
 
   // Structural-only number/boolean pass-through (value-level exemption; isRedactedOutputKey itself remains true).
-  const structural = redactCosmosSecretObject({ max_tokens: 4096, has_jwks: true, secret_token: X });
+  const structural = redactCosmosSecretObject({
+    max_tokens: 4096,
+    has_jwks: true,
+    secret_token: X,
+  });
   assert.equal(structural.max_tokens, 4096);
   assert.equal(structural.has_jwks, true);
   assert.equal(structural.secret_token, REDACTED_VALUE);
@@ -460,11 +538,20 @@ test("redaction: PEM scrubbing handles complete and truncated blocks without lea
 test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fragments)", () => {
   const rng = makeMulberry32(0x5eed1234);
   const canary = synth("FUZZ");
-  const randTok = (tag, idx) => `${tag}_${idx.toString(36)}_${Math.floor(rng() * 0x100000000).toString(36)}`;
+  const randTok = (tag, idx) =>
+    `${tag}_${idx.toString(36)}_${Math.floor(rng() * 0x100000000).toString(36)}`;
   const pick = (arr) => arr[Math.floor(rng() * arr.length)];
 
   const delims = [",", ";", "]", "}"];
-  const headerKeys = ["Authorization", "HTTP_AUTHORIZATION", "Cookie", "Set-Cookie", "HTTP_COOKIE", "cookies", "x-api-key"];
+  const headerKeys = [
+    "Authorization",
+    "HTTP_AUTHORIZATION",
+    "Cookie",
+    "Set-Cookie",
+    "HTTP_COOKIE",
+    "cookies",
+    "x-api-key",
+  ];
   const legacyHeaderKeys = ["Authorization", "Cookie", "x-api-key"];
   const scalarKeys = ["token", "password", "secret", "api_key"];
   const allKeys = [...scalarKeys, "secrets", ...headerKeys];
@@ -473,7 +560,13 @@ test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fr
   const headerIntros = ["", "Bearer ", "Basic ", "Bearer\u200B", "-bearer "];
   const allIntros = ["", "Bearer ", "Basic ", "Bearer\u200B", "-bearer ", "!vault ", "&tag "];
   const pairPropKeys = ["name", "key"];
-  const pairSecretNames = ["API_TOKEN", "DB_PASSWORD", "SECRET_KEY", "AUTHORIZATION", "ACCESS_TOKEN"];
+  const pairSecretNames = [
+    "API_TOKEN",
+    "DB_PASSWORD",
+    "SECRET_KEY",
+    "AUTHORIZATION",
+    "ACCESS_TOKEN",
+  ];
 
   const eqTemplates = [
     (k, s, c) => `${c}\n${k}=${s}\nstatus: ok`,
@@ -514,7 +607,8 @@ test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fr
     (s, c) => `cookies: a=1; session=${s}\n${c}`,
     (s, c) => `cookies=${s}\n${c}`,
     (s, c) => `{"cookies":"${s}","ctrl":"${c}"}`,
-    (s, c) => `{"headers":{"Cookie":"sid=1; session=${s}","Set-Cookie":"session=${s}; Path=/"},"ctrl":"${c}"}`,
+    (s, c) =>
+      `{"headers":{"Cookie":"sid=1; session=${s}","Set-Cookie":"session=${s}; Path=/"},"ctrl":"${c}"}`,
   ];
   const commonWrappers = [
     (k, s, i, v) => `${k}${s}${i}${v}`,
@@ -528,9 +622,7 @@ test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fr
     (k, s, i, v) => `${k}: {'a': '${v}'}`,
     (k, s, i, v) => `${k}${s}\x1b[31m${i}${v}`,
   ];
-  const headerOnlyWrappers = [
-    (k, _s, i, v) => `${k}: a=b;\u2028${i}session=${v}`,
-  ];
+  const headerOnlyWrappers = [(k, _s, i, v) => `${k}: a=b;\u2028${i}session=${v}`];
   const allWrappers = [...commonWrappers, ...headerOnlyWrappers];
   const structuralWrappers = [
     (_s, i, v) => `{"secrets": "${i}${v}", "status": "ok"}`,
@@ -588,11 +680,18 @@ test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fr
     const twice = scrubSecretStrings(once);
     assert.equal(once.includes(prefix), false, `fuzz #${idx} leaked prefix: ${sample} -> ${once}`);
     assert.equal(once.includes(suffix), false, `fuzz #${idx} leaked suffix: ${sample} -> ${once}`);
-    assert.equal(once.includes(control), true, `fuzz #${idx} dropped control: ${sample} -> ${once}`);
+    assert.equal(
+      once.includes(control),
+      true,
+      `fuzz #${idx} dropped control: ${sample} -> ${once}`,
+    );
     assert.equal(twice, once, `fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
   }
 
-  assert.ok(uniqueInputs.size >= 100_000, `expected >= 100,000 unique fuzz inputs, got ${uniqueInputs.size}`);
+  assert.ok(
+    uniqueInputs.size >= 100_000,
+    `expected >= 100,000 unique fuzz inputs, got ${uniqueInputs.size}`,
+  );
 
   // Restored structural/YAML/ANSI/u2028/tag leak + idempotency loop (2,100 fragments).
   const legacyCount = 2100;
@@ -612,8 +711,16 @@ test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fr
     }
     const once = scrubSecretStrings(sample);
     const twice = scrubSecretStrings(once);
-    assert.equal(once.includes(canary), false, `legacy fuzz #${idx} leaked canary: ${sample} -> ${once}`);
-    assert.equal(twice, once, `legacy fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
+    assert.equal(
+      once.includes(canary),
+      false,
+      `legacy fuzz #${idx} leaked canary: ${sample} -> ${once}`,
+    );
+    assert.equal(
+      twice,
+      once,
+      `legacy fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`,
+    );
   }
 
   // Unconstrained mixed fuzz: assert idempotency across arbitrary key/wrapper/intro combinations.
@@ -622,29 +729,69 @@ test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fr
     const sample = pick(allWrappers)(pick(allKeys), pick(seps), pick(allIntros), value);
     const once = scrubSecretStrings(sample);
     const twice = scrubSecretStrings(once);
-    assert.equal(twice, once, `mixed fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
+    assert.equal(
+      twice,
+      once,
+      `mixed fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`,
+    );
   }
 });
 
 test("redaction: B-14 differential fuzz regressions (idempotency, HARD boundaries, headers, Bearer)", () => {
   const X = synth("B14");
   const cases = [
-    ["bug1-bearer-redacted-secret-colon", `type: bearer\ncredentials:="a ${X}": invalid`, [": invalid"]],
-    ["bug2a-auth-u2028-cookie", `ok \u200BAuthorization=\u2028a=b; session=${X}\nstatus=ok`, ["status=ok"]],
+    [
+      "bug1-bearer-redacted-secret-colon",
+      `type: bearer\ncredentials:="a ${X}": invalid`,
+      [": invalid"],
+    ],
+    [
+      "bug2a-auth-u2028-cookie",
+      `ok \u200BAuthorization=\u2028a=b; session=${X}\nstatus=ok`,
+      ["status=ok"],
+    ],
     ["bug2b-api-key-cr-u2028", `\napi_\u200Bkey=\ra=b;\u2028api_key=\n${X}: invalid`, ["invalid"]],
     ["bug2c-tokens-nbsp-u2028-quoted", `ok \ntokens\u00A0: \u2028"${X}": invalid`, [": invalid"]],
-    ["bug2d-secrets-u2028-quoted", `ok \u2028secrets\u00A0: \u2028"a ${X}": invalid`, [": invalid"]],
+    [
+      "bug2d-secrets-u2028-quoted",
+      `ok \u2028secrets\u00A0: \u2028"a ${X}": invalid`,
+      [": invalid"],
+    ],
     ["bug3-yaml-indent-u2028", `failed, password:\n  \u2028'${X}': invalid`, []],
     ["bug4a-x-api-key-semi", `X-Api-Key=;${X}token=\nstatus=ok`, ["status=ok"]],
     ["bug4b-auth-comma-array", `-  Authorization : , ["x","${X}"] token=`, []],
-    ["bug4c-x-forwarded-auth-crlf-semi", `{\rX-Forwarded-Authorization=\r\n;"${X}"\nstatus: ok`, ["status: ok"]],
+    [
+      "bug4c-x-forwarded-auth-crlf-semi",
+      `{\rX-Forwarded-Authorization=\r\n;"${X}"\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["bug4d-cookie-newline-semi", `failed;Cookie=\na=b; session=${X}\nstatus=ok`, ["status=ok"]],
-    ["bug4e-proxy-auth-newline-comma", `[ERR] \x9b31mProxy-Authorization=\r\na=b, session=${X}: invalid`, []],
-    ["bug5-signing-secret-bom-bearer-zwsp", `signing_secret:\n\uFEFFBearer\u200B${X}: invalid`, ["invalid"]],
-    ["bug6-bearer-esc-lparen-signing-secret", `type: bearer\n\x1b(Bsigning_secret:\n  \r"a ${X}"`, []],
+    [
+      "bug4e-proxy-auth-newline-comma",
+      `[ERR] \x9b31mProxy-Authorization=\r\na=b, session=${X}: invalid`,
+      [],
+    ],
+    [
+      "bug5-signing-secret-bom-bearer-zwsp",
+      `signing_secret:\n\uFEFFBearer\u200B${X}: invalid`,
+      ["invalid"],
+    ],
+    [
+      "bug6-bearer-esc-lparen-signing-secret",
+      `type: bearer\n\x1b(Bsigning_secret:\n  \r"a ${X}"`,
+      [],
+    ],
     ["fuzz-bearer-hard-trimmed-key", `type: bearer\n\u00A0signi\u2029ng_secret='${X}'\n`, []],
-    ["fuzz-yaml-dangling-child-key", `failed, \uFEFFcredentials:\n\n  api_key=\n${X}; status=ok`, ["; status=ok"]],
-    ["fuzz-yaml-dangling-child-esc-lparen", `failed;\u00A0secrets:\n  \x1b(Btoken=\n${X} token=`, [" token="]],
+    [
+      "fuzz-yaml-dangling-child-key",
+      `failed, \uFEFFcredentials:\n\n  api_key=\n${X}; status=ok`,
+      ["; status=ok"],
+    ],
+    [
+      "fuzz-yaml-dangling-child-esc-lparen",
+      `failed;\u00A0secrets:\n  \x1b(Btoken=\n${X} token=`,
+      [" token="],
+    ],
     ["quoted-space-not-rule4-sibling", `secret:\n"a ${X}": invalid`, [": invalid"]],
     ["yaml-dash-quoted-space-not-rule4-sibling", `- secret\n  :\n"a ${X}": invalid`, [": invalid"]],
     ["yaml-tag-before-bare-stop", `secret:\n!${X} , status=ok`, [", status=ok"]],
@@ -660,7 +807,11 @@ test("redaction: B-14 differential fuzz regressions (idempotency, HARD boundarie
       assert.ok(once.includes(k), `dropped "${k}" in ${label}: ${once}`);
     }
     const errOut = sanitizeErrorSnippet(sample);
-    assert.equal(errOut.includes(X), false, `sanitizeErrorSnippet leaked canary in ${label}: ${errOut}`);
+    assert.equal(
+      errOut.includes(X),
+      false,
+      `sanitizeErrorSnippet leaked canary in ${label}: ${errOut}`,
+    );
   }
 
   // Exact marker preservation on bug 1 & bug 5.
@@ -687,11 +838,19 @@ test("redaction: M-5..M-13 and M-15 parity cases and negative controls", () => {
     ["m7-password-bang-comma-status", `password: !${X}, status: ok`, ["status: ok"]],
     ["m7-flow-password-bang", `{password: !${X} }`, []],
     ["m7-password-amp-semi-status", `password: &${X}; status: ok`, ["status: ok"]],
-    ["m8-oauth2-bearer-flag", `curl --oauth2-bearer ${X} https://example.invalid`, ["https://example.invalid"]],
+    [
+      "m8-oauth2-bearer-flag",
+      `curl --oauth2-bearer ${X} https://example.invalid`,
+      ["https://example.invalid"],
+    ],
     ["m8-x-bearer", `x-bearer ${X}`, []],
     ["m8-api-bearer", `api-Bearer ${X}`, []],
     ["m9-password-comment-then-value", `password:\n# explanation\n${X}`, []],
-    ["m12-password-pipe-comment-then-indented-value", `password: |\n# c\n  ${X}\nstatus: ok`, ["status: ok"]],
+    [
+      "m12-password-pipe-comment-then-indented-value",
+      `password: |\n# c\n  ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["m10-token-later-line-colon", `token\n  :\n${X}`, []],
     ["m10-json-secret-later-line-colon", `{"secret"\n  :\n"${X}"}`, []],
     ["m10-json-secret-later-line-multiline", `{"secret"\n  : "first\n${X}"}`, []],
@@ -703,11 +862,19 @@ test("redaction: M-5..M-13 and M-15 parity cases and negative controls", () => {
     // Wave 1 Round 2 aligned fixes (N-1..N-7, M-13).
     ["n1-password-multiline-dquote-colon", `password:\n  "first\n${X}": invalid`, [": invalid"]],
     ["n1-password-multiline-squote-colon", `password:\n  'first\n${X}': invalid`, [": invalid"]],
-    ["n1-signing-secret-u2028-dquote-colon", `signing_secret: \u2028  "first\n${X}": invalid`, [": invalid"]],
+    [
+      "n1-signing-secret-u2028-dquote-colon",
+      `signing_secret: \u2028  "first\n${X}": invalid`,
+      [": invalid"],
+    ],
     ["n1-auth-multiline-dquote-colon", `Authorization:\n  "first\n${X}": invalid`, []],
     // Under simple_small_coarse, malformed JSON containing a secret intentionally fails closed coarsely (`{[REDACTED_SECRET]`).
     ["n1-json-secret-multiline-dquote-colon", `{"secret":\n  "first\n${X}": "ignored"}`, []],
-    ["n1-password-multiline-key-more-sibling", `password:\n  "a\n  b": x\n  more: ${X}\nstatus: ok`, ["status: ok"]],
+    [
+      "n1-password-multiline-key-more-sibling",
+      `password:\n  "a\n  b": x\n  more: ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["n2-password-cr-status", `password:\n${X}\rstatus: ok`, []],
     ["n2-token-eq-cr-status", `token=\n${X}\rstatus=ok`, []],
     ["n2-auth-u2028-status", `Authorization:\n${X}\u2028status: ok`, []],
@@ -717,9 +884,21 @@ test("redaction: M-5..M-13 and M-15 parity cases and negative controls", () => {
     ["n2-password-space-cr-colon-ok", `password:\n${X} \r: ok`, [": ok"]],
     ["n2-password-nl-colon-ok", `password:\n${X}\n: ok`, [": ok"]],
     ["n2-password-quoted-bearer-zwsp", `password:\n"Bearer\u200B${X}": ok`, []],
-    ["n3-password-pipe-comment-quoted", `password: | # c\n  "abc"\n  ${X}\nstatus: ok`, ["status: ok"]],
-    ["n3-secrets-folded-comment-bracket", `secrets: >- # f\n  [dev]\n  ${X}\nstatus: ok`, ["status: ok"]],
-    ["n3-password-pipe-comment-braces", `password: | # c\n  {a: b}\n  ${X}\nstatus: ok`, ["status: ok"]],
+    [
+      "n3-password-pipe-comment-quoted",
+      `password: | # c\n  "abc"\n  ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
+    [
+      "n3-secrets-folded-comment-bracket",
+      `secrets: >- # f\n  [dev]\n  ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
+    [
+      "n3-password-pipe-comment-braces",
+      `password: | # c\n  {a: b}\n  ${X}\nstatus: ok`,
+      ["status: ok"],
+    ],
     ["n5-bearer-zwsp-token-eq", `Bearer\u200B${X}_token=`, []],
     ["n5-bearer-zwsp-secret-eq", `Bearer\u200B${X}_secret==`, []],
     ["n5-oauth2-bearer-zwsp-token-eq", `--oauth2-bearer\u200B${X}_token=`, []],
@@ -757,20 +936,38 @@ test("redaction: M-5..M-13 and M-15 parity cases and negative controls", () => {
   assert.ok(commentOnly.includes("status: ok"), `expected status preserved: ${commentOnly}`);
 
   const plainCommentSibling = scrubSecretStrings("password: v\n  # note\nstatus: ok");
-  assert.ok(plainCommentSibling.includes("status: ok"), `expected status preserved: ${plainCommentSibling}`);
+  assert.ok(
+    plainCommentSibling.includes("status: ok"),
+    `expected status preserved: ${plainCommentSibling}`,
+  );
 
   const underscoreBearer = scrubSecretStrings(`x_bearer ${X}`);
-  assert.ok(underscoreBearer.includes(X), `x_bearer must NOT trigger Bearer redaction: ${underscoreBearer}`);
+  assert.ok(
+    underscoreBearer.includes(X),
+    `x_bearer must NOT trigger Bearer redaction: ${underscoreBearer}`,
+  );
 
   const redactedMarker = "type: Bearer [REDACTED_SECRET]: invalid";
-  assert.equal(scrubSecretStrings(redactedMarker), redactedMarker, "already-redacted Bearer marker must be idempotent");
+  assert.equal(
+    scrubSecretStrings(redactedMarker),
+    redactedMarker,
+    "already-redacted Bearer marker must be idempotent",
+  );
 
   // N-2: quoted JWT key must not act as a sibling (check JWT absence directly).
   const sibJwt = synthJwt("SIB");
   const sibJwtSample = `password:\n"${sibJwt}": x`;
   const sibJwtOnce = scrubSecretStrings(sibJwtSample);
-  assert.equal(sibJwtOnce.includes(sibJwt), false, `scrubSecretStrings leaked JWT in n2-password-quoted-jwt-sib: ${sibJwtOnce}`);
-  assert.equal(scrubSecretStrings(sibJwtOnce), sibJwtOnce, "idempotency failed in n2-password-quoted-jwt-sib");
+  assert.equal(
+    sibJwtOnce.includes(sibJwt),
+    false,
+    `scrubSecretStrings leaked JWT in n2-password-quoted-jwt-sib: ${sibJwtOnce}`,
+  );
+  assert.equal(
+    scrubSecretStrings(sibJwtOnce),
+    sibJwtOnce,
+    "idempotency failed in n2-password-quoted-jwt-sib",
+  );
 
   // N-4: exact JWE redaction outputs (Bearer consumes trailing JWT/JWE whole).
   const jwe = synthJwe("N4");
@@ -795,7 +992,10 @@ test("redaction: M-5..M-13 and M-15 parity cases and negative controls", () => {
   }
 
   const underscoreZwspBearer = scrubSecretStrings(`x_bearer\u200B${X}_token=`);
-  assert.ok(underscoreZwspBearer.includes(X), `x_bearer\\u200B must NOT trigger Bearer redaction: ${underscoreZwspBearer}`);
+  assert.ok(
+    underscoreZwspBearer.includes(X),
+    `x_bearer\\u200B must NOT trigger Bearer redaction: ${underscoreZwspBearer}`,
+  );
 });
 
 test("redaction: Wave 1 Round 3 aligned fixes (P-1..P-4) and controls", () => {
@@ -805,31 +1005,95 @@ test("redaction: Wave 1 Round 3 aligned fixes (P-1..P-4) and controls", () => {
 
   const exactCases = [
     // P-1: whitespace-only child lines (\u00a0, \u3000) match runEndWs
-    ["p1-pipe-nbsp-line", `password: |\n  \u00a0\n  ${X}\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
-    ["p1-pipe-ideographic-space-line", `password: |\n  a\n\u3000\n  ${X}\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
+    [
+      "p1-pipe-nbsp-line",
+      `password: |\n  \u00a0\n  ${X}\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
+    [
+      "p1-pipe-ideographic-space-line",
+      `password: |\n  a\n\u3000\n  ${X}\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
     ["p1-token-space-nl-nbsp-unchanged", "token: \n  \u00a0", "token: \n  \u00a0"],
-    ["p1-token-nl-nbsp-status-unchanged", "token:\n\u00a0\nstatus: ok", "token:\n\u00a0\nstatus: ok"],
+    [
+      "p1-token-nl-nbsp-status-unchanged",
+      "token:\n\u00a0\nstatus: ok",
+      "token:\n\u00a0\nstatus: ok",
+    ],
     // P-2: HARD-split quoted keys on nested multiline values
-    ["p2-split-pass-cr-word", `credentials:\n  "pass\rword": "first\n${X}"\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
-    ["p2-split-api-u2028-key", `credentials:\n  "api_\u2028key": "first\n${X}"\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
-    ["p2-split-multiline-pass-cr-word", `credentials:\n  "a\n  pass\rword": "first\n${X}"\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
-    ["p2-split-password-cr-space", `credentials:\n  "password\r ": "first\n${X}"\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
-    ["p2-split-multiline-password-cr-colon", `credentials:\n  "a\n  password"\r: "first\n${X}"\nstatus: ok`, "[REDACTED_SECRET]\nstatus: ok"],
+    [
+      "p2-split-pass-cr-word",
+      `credentials:\n  "pass\rword": "first\n${X}"\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
+    [
+      "p2-split-api-u2028-key",
+      `credentials:\n  "api_\u2028key": "first\n${X}"\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
+    [
+      "p2-split-multiline-pass-cr-word",
+      `credentials:\n  "a\n  pass\rword": "first\n${X}"\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
+    [
+      "p2-split-password-cr-space",
+      `credentials:\n  "password\r ": "first\n${X}"\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
+    [
+      "p2-split-multiline-password-cr-colon",
+      `credentials:\n  "a\n  password"\r: "first\n${X}"\nstatus: ok`,
+      "[REDACTED_SECRET]\nstatus: ok",
+    ],
     // P-3: credential before a HARD-split key is redacted first
-    ["p3-bearer-zwsp-cr-api-key", `Bearer\u200b${X}\rapi_key=${Y}`, "Bearer [REDACTED][REDACTED_SECRET]"],
-    ["p3-bearer-zwsp-u2028-auth-basic", `Bearer\u200b${X}\u2028Authorization: Basic ${Y}`, "Bearer [REDACTED][REDACTED_HEADER]"],
-    ["p3-x-bearer-zwsp-cr-api-key", `x-bearer\u200b${X}\rapi_key=${Y}`, "x-Bearer [REDACTED][REDACTED_SECRET]"],
-    ["p3-quoted-bearer-cr-api-key", `"Bearer ${X}\rapi_key": ${Y}`, `"Bearer [REDACTED][REDACTED_SECRET]`],
+    [
+      "p3-bearer-zwsp-cr-api-key",
+      `Bearer\u200b${X}\rapi_key=${Y}`,
+      "Bearer [REDACTED][REDACTED_SECRET]",
+    ],
+    [
+      "p3-bearer-zwsp-u2028-auth-basic",
+      `Bearer\u200b${X}\u2028Authorization: Basic ${Y}`,
+      "Bearer [REDACTED][REDACTED_HEADER]",
+    ],
+    [
+      "p3-x-bearer-zwsp-cr-api-key",
+      `x-bearer\u200b${X}\rapi_key=${Y}`,
+      "x-Bearer [REDACTED][REDACTED_SECRET]",
+    ],
+    [
+      "p3-quoted-bearer-cr-api-key",
+      `"Bearer ${X}\rapi_key": ${Y}`,
+      `"Bearer [REDACTED][REDACTED_SECRET]`,
+    ],
     ["p3-quoted-jwt-cr-api-key", `"${jwt}\rapi_key": ${Y}`, `"[REDACTED_JWT][REDACTED_SECRET]`],
     // P-4: unquoted sibling with embedded Bearer
-    ["p4-password-nl-x-bearer", `password:\nx-bearer\u200b${X}: invalid`, "[REDACTED_SECRET]Bearer [REDACTED] invalid"],
-    ["p4-password-nl-oauth2-bearer", `password:\n--oauth2-bearer\u200b${X}: invalid`, "[REDACTED_SECRET]Bearer [REDACTED] invalid"],
-    ["p4-token-eq-nl-x-bearer", `token=\nx-bearer\u200b${X}=ok`, "[REDACTED_SECRET]Bearer [REDACTED]"],
+    [
+      "p4-password-nl-x-bearer",
+      `password:\nx-bearer\u200b${X}: invalid`,
+      "[REDACTED_SECRET]Bearer [REDACTED] invalid",
+    ],
+    [
+      "p4-password-nl-oauth2-bearer",
+      `password:\n--oauth2-bearer\u200b${X}: invalid`,
+      "[REDACTED_SECRET]Bearer [REDACTED] invalid",
+    ],
+    [
+      "p4-token-eq-nl-x-bearer",
+      `token=\nx-bearer\u200b${X}=ok`,
+      "[REDACTED_SECRET]Bearer [REDACTED]",
+    ],
     // Controls
     ["ctrl-foo-api-key", `foo_api_key=${Y}`, "[REDACTED_SECRET]"],
     ["ctrl-wh-1-cr-api-key", `wh-1\rapi_key: ${Y}`, "wh-1[REDACTED_SECRET]"],
     ["ctrl-quoted-wh-1-cr-api-key-space", `"wh-1\rapi_key ": ${Y}`, `"wh-1[REDACTED_SECRET]`],
-    ["ctrl-x-underscore-bearer-zwsp-cr-api-key", `x_bearer\u200bZ\rapi_key=${Y}`, "x_bearerZ[REDACTED_SECRET]"],
+    [
+      "ctrl-x-underscore-bearer-zwsp-cr-api-key",
+      `x_bearer\u200bZ\rapi_key=${Y}`,
+      "x_bearerZ[REDACTED_SECRET]",
+    ],
   ];
 
   for (const [label, input, expected] of exactCases) {
@@ -841,7 +1105,11 @@ test("redaction: Wave 1 Round 3 aligned fixes (P-1..P-4) and controls", () => {
   // Object path checks (first two P-3 rows)
   const p3ObjCases = [
     ["p3-obj-api-key", `Bearer\u200b${X}\rapi_key=${Y}`, "Bearer [REDACTED][REDACTED_SECRET]"],
-    ["p3-obj-auth-basic", `Bearer\u200b${X}\u2028Authorization: Basic ${Y}`, "Bearer [REDACTED][REDACTED_HEADER]"],
+    [
+      "p3-obj-auth-basic",
+      `Bearer\u200b${X}\u2028Authorization: Basic ${Y}`,
+      "Bearer [REDACTED][REDACTED_HEADER]",
+    ],
   ];
   for (const [label, input, expected] of p3ObjCases) {
     const objOut = redactCosmosSecretObject({ note: input });
@@ -851,8 +1119,16 @@ test("redaction: Wave 1 Round 3 aligned fixes (P-1..P-4) and controls", () => {
   // Snippet path checks (first two P-3 rows)
   for (const [label, input, expected] of p3ObjCases) {
     const snipOut = sanitizeErrorSnippet(input);
-    assert.equal(snipOut.includes(X), false, `sanitizeErrorSnippet leaked X in ${label}: ${snipOut}`);
-    assert.equal(snipOut.includes(Y), false, `sanitizeErrorSnippet leaked Y in ${label}: ${snipOut}`);
+    assert.equal(
+      snipOut.includes(X),
+      false,
+      `sanitizeErrorSnippet leaked X in ${label}: ${snipOut}`,
+    );
+    assert.equal(
+      snipOut.includes(Y),
+      false,
+      `sanitizeErrorSnippet leaked Y in ${label}: ${snipOut}`,
+    );
     assert.equal(snipOut, expected, `unexpected snippet output for ${label}`);
   }
 });
@@ -895,107 +1171,162 @@ test("redaction: adversarial O(N) scaling suite (16x equal-work CPU scaling)", a
     ["deep-unclosed-containers", (n) => repeatToLength('{"secret":[', n)],
     ["pem-blocks", (n) => repeatToLength(`${synthPem("PRIVATE KEY", X)}\n`, n)],
     // Fix 3 / M-14: 11 new adversarial shapes.
-    ["backslash-quote-a", (n) => `${"\\".repeat(Math.floor(n / 2))}"${"a".repeat(Math.floor(n / 2))}`],
+    [
+      "backslash-quote-a",
+      (n) => `${"\\".repeat(Math.floor(n / 2))}"${"a".repeat(Math.floor(n / 2))}`,
+    ],
     ["tokens-bang-lparen", (n) => repeatIntact("tokens:!(", n)],
-    ["m3-tag-chain", (n) => {
-      const k = Math.floor((n - 1) / 11);
-      return `${"!tokens:".repeat(k)} ${"!a ".repeat(k)}`;
-    }],
-    ["x-token-chain-indent-y", (n) => {
-      const k = Math.floor((n - 4) / 11);
-      return `x ${"token: ".repeat(k)}a\n${"  y\n".repeat(k)}`;
-    }],
-    ["x-token-chain-hash-c", (n) => {
-      const k = Math.floor((n - 4) / 11);
-      return `x ${"token: ".repeat(k)}a\n${"# c\n".repeat(k)}`;
-    }],
-    ["cookie-token-chain-hash-c", (n) => {
-      const k = Math.floor((n - 9) / 14);
-      return `Cookie: ${"token: a; ".repeat(k)}\n${"# c\n".repeat(k)}`;
-    }],
+    [
+      "m3-tag-chain",
+      (n) => {
+        const k = Math.floor((n - 1) / 11);
+        return `${"!tokens:".repeat(k)} ${"!a ".repeat(k)}`;
+      },
+    ],
+    [
+      "x-token-chain-indent-y",
+      (n) => {
+        const k = Math.floor((n - 4) / 11);
+        return `x ${"token: ".repeat(k)}a\n${"  y\n".repeat(k)}`;
+      },
+    ],
+    [
+      "x-token-chain-hash-c",
+      (n) => {
+        const k = Math.floor((n - 4) / 11);
+        return `x ${"token: ".repeat(k)}a\n${"# c\n".repeat(k)}`;
+      },
+    ],
+    [
+      "cookie-token-chain-hash-c",
+      (n) => {
+        const k = Math.floor((n - 9) / 14);
+        return `Cookie: ${"token: a; ".repeat(k)}\n${"# c\n".repeat(k)}`;
+      },
+    ],
     ["bearer-lbracket", (n) => repeatIntact("Bearer [ ", n)],
     ["token-tokens-newline", (n) => repeatIntact("token:\ntokens:\n", n)],
     ["secrets-token-newline", (n) => repeatIntact("secrets: token:\n", n)],
     ["token-indent-token-newline", (n) => repeatIntact("token:\n  token:\n", n)],
     ["secrets-dash-a-token", (n) => `secrets:\n${repeatIntact("- f a_token:\n", n - 9)}`],
-    ["nested-a-token-hash", (n) => {
-      const half = Math.floor(n / 2);
-      const lines = [];
-      let used = 0;
-      for (let d = 0; ; d += 1) {
-        const line = `${" ".repeat(d)}a_token:\n`;
-        if (used + line.length > half) break;
-        lines.push(line);
-        used += line.length;
-      }
-      return `${lines.join("")}${repeatIntact("#\n", n - used)}`;
-    }],
+    [
+      "nested-a-token-hash",
+      (n) => {
+        const half = Math.floor(n / 2);
+        const lines = [];
+        let used = 0;
+        for (let d = 0; ; d += 1) {
+          const line = `${" ".repeat(d)}a_token:\n`;
+          if (used + line.length > half) break;
+          lines.push(line);
+          used += line.length;
+        }
+        return `${lines.join("")}${repeatIntact("#\n", n - used)}`;
+      },
+    ],
     // Wave 1 Round 2 (N-6): 6 additional adversarial child-rescan shapes.
-    ["r2-tokens-pipe-ones", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"!tokens:".repeat(k)} |${"1".repeat(Math.max(0, n - 8 * k - 3))}x`;
-    }],
-    ["r2-tokens-nl-quoted-a", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"!tokens:".repeat(k)}\n"${"a".repeat(Math.max(0, n - 8 * k - 6))}": x`;
-    }],
-    ["r2-tokens-nl-space-tag-a", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"!tokens:".repeat(k)}\n ${repeatIntact("!a ", Math.max(1, n - 8 * k - 2), "x")}`;
-    }],
-    ["r2-tokens-nl-space-quoted-a", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"!tokens:".repeat(k)}\n "${"a".repeat(Math.max(0, n - 8 * k - 7))}": x`;
-    }],
-    ["r2-hash-token-quoted-a", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"#token:\n".repeat(k)}  "${"a".repeat(Math.min(8 * k, Math.max(0, n - 8 * k - 8)))}": ok`;
-    }],
-    ["r2-hash-token-tag-t", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"#token:\n".repeat(k)}  ${repeatIntact("!t ", Math.max(2, n - 8 * k - 2), "ok")}`;
-    }],
+    [
+      "r2-tokens-pipe-ones",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"!tokens:".repeat(k)} |${"1".repeat(Math.max(0, n - 8 * k - 3))}x`;
+      },
+    ],
+    [
+      "r2-tokens-nl-quoted-a",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"!tokens:".repeat(k)}\n"${"a".repeat(Math.max(0, n - 8 * k - 6))}": x`;
+      },
+    ],
+    [
+      "r2-tokens-nl-space-tag-a",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"!tokens:".repeat(k)}\n ${repeatIntact("!a ", Math.max(1, n - 8 * k - 2), "x")}`;
+      },
+    ],
+    [
+      "r2-tokens-nl-space-quoted-a",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"!tokens:".repeat(k)}\n "${"a".repeat(Math.max(0, n - 8 * k - 7))}": x`;
+      },
+    ],
+    [
+      "r2-hash-token-quoted-a",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"#token:\n".repeat(k)}  "${"a".repeat(Math.min(8 * k, Math.max(0, n - 8 * k - 8)))}": ok`;
+      },
+    ],
+    [
+      "r2-hash-token-tag-t",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"#token:\n".repeat(k)}  ${repeatIntact("!t ", Math.max(2, n - 8 * k - 2), "ok")}`;
+      },
+    ],
     // Wave 1 Round 3 (P-1 / P-4): whitespace-only child and x-bearer\u200b shapes.
-    ["r3-token-chain-nbsp", (n) => {
-      const k = Math.floor((n - 6) / 7);
-      return `x ${"token: ".repeat(k)}\n  \u00a0`;
-    }],
-    ["r3-token-chain-ideographic-space", (n) => {
-      const k = Math.floor((n - 6) / 7);
-      return `x ${"token: ".repeat(k)}\n  \u3000`;
-    }],
-    ["r3-tokens-x-bearer-zwsp", (n) => {
-      const k = Math.floor(n / 16);
-      return `${"!tokens:".repeat(k)}\n${repeatIntact("x-bearer\u200b", Math.max(0, n - 8 * k - 6), "X: ok")}`;
-    }],
+    [
+      "r3-token-chain-nbsp",
+      (n) => {
+        const k = Math.floor((n - 6) / 7);
+        return `x ${"token: ".repeat(k)}\n  \u00a0`;
+      },
+    ],
+    [
+      "r3-token-chain-ideographic-space",
+      (n) => {
+        const k = Math.floor((n - 6) / 7);
+        return `x ${"token: ".repeat(k)}\n  \u3000`;
+      },
+    ],
+    [
+      "r3-tokens-x-bearer-zwsp",
+      (n) => {
+        const k = Math.floor(n / 16);
+        return `${"!tokens:".repeat(k)}\n${repeatIntact("x-bearer\u200b", Math.max(0, n - 8 * k - 6), "X: ok")}`;
+      },
+    ],
     ["adjoined-escaped-dquotes", (n) => `password="a"x${repeatIntact('\\"', n - 13)}`],
     ["adjoined-single-quote-runs", (n) => `password="a"x${"'".repeat(Math.max(0, n - 13))}`],
     ["adjoined-single-quote-spaced", (n) => `password="a"x${repeatIntact("'a ", n - 13)}`],
     ["adjoined-single-quote-commas", (n) => repeatIntact(`password="a"x'y, `, n)],
     ["adjoined-escaped-single-unclosed", (n) => repeatIntact(`password=\\"a\\"x'y, `, n)],
-    ["adjoined-varying-open-bs", (n) => {
-      let s = "";
-      for (let k = 1; s.length < n; k += 1) {
-        const bs = "\\".repeat(2 * k - 1);
-        s += `password=${bs}"a${bs}"x${bs}"y, `;
-      }
-      return s.slice(0, n);
-    }],
-    ["r18-nested-token-value-name", (n) => {
-      const open = '{"token":"t","value":';
-      const close = ',"name":"DB_PASSWORD"}';
-      const k = Math.max(1, Math.floor((n - 2) / (open.length + close.length)));
-      return `${open.repeat(k)}1${close.repeat(k)}`;
-    }],
+    [
+      "adjoined-varying-open-bs",
+      (n) => {
+        let s = "";
+        for (let k = 1; s.length < n; k += 1) {
+          const bs = "\\".repeat(2 * k - 1);
+          s += `password=${bs}"a${bs}"x${bs}"y, `;
+        }
+        return s.slice(0, n);
+      },
+    ],
+    [
+      "r18-nested-token-value-name",
+      (n) => {
+        const open = '{"token":"t","value":';
+        const close = ',"name":"DB_PASSWORD"}';
+        const k = Math.max(1, Math.floor((n - 2) / (open.length + close.length)));
+        return `${open.repeat(k)}1${close.repeat(k)}`;
+      },
+    ],
     // Wave 2 Round 20 (A-2 / R3-2): varying-width backslash-quote multiline + common suffix.
     ["r20-adjoined-varying-bs-multiline", (n) => buildR20Adjoined(n)],
   ];
 
   for (const [label, build] of cases) {
-    await assertLinearGrowth(`adversarial "${label}"`, (size) => {
-      const input = build(size);
-      return () => scrubSecretStrings(input);
-    }, 262_144);
+    await assertLinearGrowth(
+      `adversarial "${label}"`,
+      (size) => {
+        const input = build(size);
+        return () => scrubSecretStrings(input);
+      },
+      262_144,
+    );
   }
 
   const makeColliding = (count) => {
@@ -1005,54 +1336,68 @@ test("redaction: adversarial O(N) scaling suite (16x equal-work CPU scaling)", a
     }
     return obj;
   };
-  await assertLinearGrowth("colliding object keys", (count) => {
-    const obj = makeColliding(count);
-    return () => redactCosmosSecretObject(obj);
-  }, 8_000);
+  await assertLinearGrowth(
+    "colliding object keys",
+    (count) => {
+      const obj = makeColliding(count);
+      return () => redactCosmosSecretObject(obj);
+    },
+    8_000,
+  );
 
   // Wider 1 MB assertLinearGrowth (16x equal-work) + deterministic 64 KB -> 1 MB char-read gate for N-7 / N-8 superlinear shapes.
   const wideCases = [
-    ["r2-decreasing-indent", (n) => {
-      const d = Math.floor(Math.sqrt(n));
-      const parts = [];
-      let used = 0;
-      for (let i = d; i >= 1; i -= 1) {
-        const line = `${" ".repeat(i)}#token:\n`;
-        parts.push(line);
-        used += line.length;
-      }
-      const tail = `${" ".repeat(d + 1)}a\n`;
-      parts.push(tail);
-      used += tail.length;
-      return `${parts.join("")}${repeatIntact("#\n", Math.max(0, n - used))}`;
-    }],
-    ["r2-nested-quotes", (n) => {
-      const K = Math.floor(Math.sqrt(n / 8));
-      const parts = [];
-      let used = 0;
-      for (let i = 0; i < K; i += 1) {
-        const line = `${" ".repeat(i)}token:\n${" ".repeat(i + 1)}${"\\".repeat(K - i)}"\n`;
-        parts.push(line);
-        used += line.length;
-      }
-      const filler = `${" ".repeat(K + 2)}${"f".repeat(200)}\n`;
-      const half = Math.floor(n / 2);
-      while (used + filler.length <= half) {
-        parts.push(filler);
-        used += filler.length;
-      }
-      for (let i = K; i >= 1; i -= 1) {
-        parts.push(`${" ".repeat(K + 2)}${"\\".repeat(i)}": x\n`);
-      }
-      return parts.join("");
-    }],
+    [
+      "r2-decreasing-indent",
+      (n) => {
+        const d = Math.floor(Math.sqrt(n));
+        const parts = [];
+        let used = 0;
+        for (let i = d; i >= 1; i -= 1) {
+          const line = `${" ".repeat(i)}#token:\n`;
+          parts.push(line);
+          used += line.length;
+        }
+        const tail = `${" ".repeat(d + 1)}a\n`;
+        parts.push(tail);
+        used += tail.length;
+        return `${parts.join("")}${repeatIntact("#\n", Math.max(0, n - used))}`;
+      },
+    ],
+    [
+      "r2-nested-quotes",
+      (n) => {
+        const K = Math.floor(Math.sqrt(n / 8));
+        const parts = [];
+        let used = 0;
+        for (let i = 0; i < K; i += 1) {
+          const line = `${" ".repeat(i)}token:\n${" ".repeat(i + 1)}${"\\".repeat(K - i)}"\n`;
+          parts.push(line);
+          used += line.length;
+        }
+        const filler = `${" ".repeat(K + 2)}${"f".repeat(200)}\n`;
+        const half = Math.floor(n / 2);
+        while (used + filler.length <= half) {
+          parts.push(filler);
+          used += filler.length;
+        }
+        for (let i = K; i >= 1; i -= 1) {
+          parts.push(`${" ".repeat(K + 2)}${"\\".repeat(i)}": x\n`);
+        }
+        return parts.join("");
+      },
+    ],
   ];
 
   for (const [label, build] of wideCases) {
-    await assertLinearGrowth(`adversarial "${label}"`, (size) => {
-      const input = build(size);
-      return () => scrubSecretStrings(input);
-    }, 1_048_576);
+    await assertLinearGrowth(
+      `adversarial "${label}"`,
+      (size) => {
+        const input = build(size);
+        return () => scrubSecretStrings(input);
+      },
+      1_048_576,
+    );
     const rates = [64 * 1024, 1024 * 1024].map((n) => {
       const input = build(n);
       return countCharReads(() => scrubSecretStrings(input)) / input.length;
@@ -1086,7 +1431,10 @@ test("sanitizeForDisplay strips unpaired UTF-16 surrogates so split invisible ta
   assert.equal(sanitizeForDisplay("\uDB40\uDC61"), "");
   assert.equal(sanitizeForDisplay("a\uD800b\uDC00c"), "abc");
   // Valid supplementary pairs (e.g. emoji) survive even when adjacent to an unpaired surrogate.
-  assert.equal(sanitizeForDisplay("ok \uD83D\uDD11 \uDB40\uD83D\uDD11 end"), "ok \uD83D\uDD11 \uD83D\uDD11 end");
+  assert.equal(
+    sanitizeForDisplay("ok \uD83D\uDD11 \uDB40\uD83D\uDD11 end"),
+    "ok \uD83D\uDD11 \uD83D\uDD11 end",
+  );
   const samples = [
     "prefix\uDB40\u200B\uDC61suffix",
     "\uDB40\x1b[31m\uDC61",
@@ -1095,7 +1443,11 @@ test("sanitizeForDisplay strips unpaired UTF-16 surrogates so split invisible ta
   ];
   for (const sample of samples) {
     const once = sanitizeForDisplay(sample);
-    assert.equal(sanitizeForDisplay(once), once, `sanitizeForDisplay not idempotent for ${JSON.stringify(sample)}`);
+    assert.equal(
+      sanitizeForDisplay(once),
+      once,
+      `sanitizeForDisplay not idempotent for ${JSON.stringify(sample)}`,
+    );
     assert.equal(/[\uD800-\uDFFF]/.test(once.replace(/\uD83D\uDD11/g, "")), false);
   }
 });
@@ -1119,26 +1471,48 @@ test("wave0 S1A-1: eq/semi/comma/bracket/cookie secret assignments redact canari
 
   for (const [label, sample, keep] of cases) {
     const textOut = scrubSecretStrings(sample);
-    assert.equal(textOut.includes(X), false, `scrubSecretStrings leaked canary in ${label}: ${textOut}`);
-    assert.equal(scrubSecretStrings(textOut), textOut, `scrubSecretStrings not idempotent in ${label}: ${textOut}`);
+    assert.equal(
+      textOut.includes(X),
+      false,
+      `scrubSecretStrings leaked canary in ${label}: ${textOut}`,
+    );
+    assert.equal(
+      scrubSecretStrings(textOut),
+      textOut,
+      `scrubSecretStrings not idempotent in ${label}: ${textOut}`,
+    );
     for (const k of keep) {
       assert.ok(textOut.includes(k), `scrubSecretStrings dropped "${k}" in ${label}: ${textOut}`);
     }
 
     const errOut = sanitizeErrorSnippet(sample);
-    assert.equal(errOut.includes(X), false, `sanitizeErrorSnippet leaked canary in ${label}: ${errOut}`);
+    assert.equal(
+      errOut.includes(X),
+      false,
+      `sanitizeErrorSnippet leaked canary in ${label}: ${errOut}`,
+    );
 
     const objOut = redactCosmosSecretObject({ error: sample, ok: true });
     const serialized = JSON.stringify(objOut);
-    assert.equal(serialized.includes(X), false, `redactCosmosSecretObject leaked canary in ${label}: ${serialized}`);
+    assert.equal(
+      serialized.includes(X),
+      false,
+      `redactCosmosSecretObject leaked canary in ${label}: ${serialized}`,
+    );
     assert.equal(objOut.ok, true, `redactCosmosSecretObject dropped sibling field in ${label}`);
     for (const k of keep) {
-      assert.ok(objOut.error.includes(k), `redactCosmosSecretObject dropped "${k}" in ${label}: ${objOut.error}`);
+      assert.ok(
+        objOut.error.includes(k),
+        `redactCosmosSecretObject dropped "${k}" in ${label}: ${objOut.error}`,
+      );
     }
   }
   // bare token=abc;status=ok must NOT keep status=ok.
   assert.equal(scrubSecretStrings("token=abc;status=ok").includes("status=ok"), false);
-  assert.equal(redactCosmosSecretObject({ error: "token=abc;status=ok" }).error.includes("status=ok"), false);
+  assert.equal(
+    redactCosmosSecretObject({ error: "token=abc;status=ok" }).error.includes("status=ok"),
+    false,
+  );
 });
 
 test("wave0 P1-1: URL userinfo scrubbing covers http(s)/user:pass/clipped authority while exempting plain git@ SSH", () => {
@@ -1151,18 +1525,37 @@ test("wave0 P1-1: URL userinfo scrubbing covers http(s)/user:pass/clipped author
   ];
   for (const [label, sample] of redactedCases) {
     const textOut = scrubSecretStrings(sample);
-    assert.equal(textOut.includes(X), false, `scrubSecretStrings leaked URL canary in ${label}: ${textOut}`);
-    assert.equal(scrubSecretStrings(textOut), textOut, `URL scrubbing not idempotent in ${label}: ${textOut}`);
+    assert.equal(
+      textOut.includes(X),
+      false,
+      `scrubSecretStrings leaked URL canary in ${label}: ${textOut}`,
+    );
+    assert.equal(
+      scrubSecretStrings(textOut),
+      textOut,
+      `URL scrubbing not idempotent in ${label}: ${textOut}`,
+    );
 
     const errOut = sanitizeErrorSnippet(sample);
-    assert.equal(errOut.includes(X), false, `sanitizeErrorSnippet leaked URL canary in ${label}: ${errOut}`);
+    assert.equal(
+      errOut.includes(X),
+      false,
+      `sanitizeErrorSnippet leaked URL canary in ${label}: ${errOut}`,
+    );
 
     const objOut = JSON.stringify(redactCosmosSecretObject({ url: sample }));
-    assert.equal(objOut.includes(X), false, `redactCosmosSecretObject leaked URL canary in ${label}: ${objOut}`);
+    assert.equal(
+      objOut.includes(X),
+      false,
+      `redactCosmosSecretObject leaked URL canary in ${label}: ${objOut}`,
+    );
   }
 
   // Plain SSH git@ URLs stay intact (no secret userinfo).
-  for (const allowed of ["ssh://git@git.synth.example/org/repo.git", "git@git.synth.example:org/repo.git"]) {
+  for (const allowed of [
+    "ssh://git@git.synth.example/org/repo.git",
+    "git@git.synth.example:org/repo.git",
+  ]) {
     assert.equal(scrubSecretStrings(allowed), allowed);
     assert.equal(redactCosmosSecretObject({ url: allowed }).url, allowed);
   }
@@ -1170,7 +1563,11 @@ test("wave0 P1-1: URL userinfo scrubbing covers http(s)/user:pass/clipped author
 
 test("wave0 round1 A-1/A-2/A-3: URL resume, eq bracket/comma values, authority policy, and preservations", () => {
   const X = synth("W0R1");
-  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJzeW50aC11c2VyIn0", "c3ludGgtdGVzdC1zaWduYXR1cmU"].join(".");
+  const jwt = [
+    "eyJhbGciOiJIUzI1NiJ9",
+    "eyJzdWIiOiJzeW50aC11c2VyIn0",
+    "c3ludGgtdGVzdC1zaWduYXR1cmU",
+  ].join(".");
 
   const leakCases = [
     // A-1: scanner must resume at @ or authStart so trailing/authority secrets still redact.
@@ -1230,14 +1627,26 @@ test("wave0 round1 A-1/A-2/A-3: URL resume, eq bracket/comma values, authority p
 
   for (const [label, sample, secret] of leakCases) {
     const textOut = scrubSecretStrings(sample);
-    assert.equal(textOut.includes(secret), false, `scrubSecretStrings leaked in ${label}: ${textOut}`);
+    assert.equal(
+      textOut.includes(secret),
+      false,
+      `scrubSecretStrings leaked in ${label}: ${textOut}`,
+    );
     assert.equal(scrubSecretStrings(textOut), textOut, `not idempotent in ${label}: ${textOut}`);
 
     const errOut = sanitizeErrorSnippet(sample);
-    assert.equal(errOut.includes(secret), false, `sanitizeErrorSnippet leaked in ${label}: ${errOut}`);
+    assert.equal(
+      errOut.includes(secret),
+      false,
+      `sanitizeErrorSnippet leaked in ${label}: ${errOut}`,
+    );
 
     const objOut = JSON.stringify(redactCosmosSecretObject({ v: sample }));
-    assert.equal(objOut.includes(secret), false, `redactCosmosSecretObject leaked in ${label}: ${objOut}`);
+    assert.equal(
+      objOut.includes(secret),
+      false,
+      `redactCosmosSecretObject leaked in ${label}: ${objOut}`,
+    );
   }
 
   // Exact preservation controls.
@@ -1256,13 +1665,21 @@ test("wave0 round1 A-1/A-2/A-3: URL resume, eq bracket/comma values, authority p
   ];
   for (const sample of preserved) {
     assert.equal(scrubSecretStrings(sample), sample, `expected preservation for: ${sample}`);
-    assert.equal(redactCosmosSecretObject({ v: sample }).v, sample, `expected object preservation for: ${sample}`);
+    assert.equal(
+      redactCosmosSecretObject({ v: sample }).v,
+      sample,
+      `expected object preservation for: ${sample}`,
+    );
   }
 
   // Plain userinfo user:pass@host keeps the host visible; secret-key username fails closed like HEAD.
   const userHostOut = scrubSecretStrings(`https://alice:${X}@h.example/r.git`);
   assert.equal(userHostOut.includes(X), false, `user:pass canary leaked: ${userHostOut}`);
-  assert.equal(userHostOut.includes("@h.example/r.git"), true, `expected host preserved: ${userHostOut}`);
+  assert.equal(
+    userHostOut.includes("@h.example/r.git"),
+    true,
+    `expected host preserved: ${userHostOut}`,
+  );
   const patOut = scrubSecretStrings(`https://x-access-token:${X}@h.example/r.git`);
   assert.equal(patOut.includes(X), false, `PAT canary leaked: ${patOut}`);
 });
@@ -1277,10 +1694,14 @@ test("wave0 round1: linear scaling for repeated a://, a://[, https://u:, token=]
     ["token=,", "token=,"],
   ];
   for (const [label, unit] of patterns) {
-    await assertLinearGrowth(`wave0 ${label}`, (count) => {
-      const input = unit.repeat(count);
-      return () => scrubSecretStrings(input);
-    }, 16_000);
+    await assertLinearGrowth(
+      `wave0 ${label}`,
+      (count) => {
+        const input = unit.repeat(count);
+        return () => scrubSecretStrings(input);
+      },
+      16_000,
+    );
   }
 });
 
@@ -1409,22 +1830,48 @@ test("wave2 round1 A-1: online pushdown JSON pair lexer handles brackets, escape
     ["stringified-level-1", level1Body],
     ["stringified-level-2", level2Body],
     ["stringified-level-3", level3Body],
-    ["stringified-escaped-newline", JSON.stringify({ body: `{"name":"DB_PASSWORD","value":\n"${C}"}` })],
-    ["stringified-escaped-crlf-tab", JSON.stringify({ body: `{"name":"DB_PASSWORD",\r\n\t"value":\t"${C}"}` })],
-    ["stringified-escaped-ws-value-first", JSON.stringify({ body: `{"value":\n"${C}",\t"key":\r\n"API_TOKEN"}` })],
+    [
+      "stringified-escaped-newline",
+      JSON.stringify({ body: `{"name":"DB_PASSWORD","value":\n"${C}"}` }),
+    ],
+    [
+      "stringified-escaped-crlf-tab",
+      JSON.stringify({ body: `{"name":"DB_PASSWORD",\r\n\t"value":\t"${C}"}` }),
+    ],
+    [
+      "stringified-escaped-ws-value-first",
+      JSON.stringify({ body: `{"value":\n"${C}",\t"key":\r\n"API_TOKEN"}` }),
+    ],
     [
       "stringified-escaped-ws-level-2",
-      JSON.stringify({ outer: JSON.stringify({ body: `{"name":"DB_PASSWORD","value":\n"${C}"}` }) }),
+      JSON.stringify({
+        outer: JSON.stringify({ body: `{"name":"DB_PASSWORD","value":\n"${C}"}` }),
+      }),
     ],
     ["standalone-escaped-level-1", escapeJsonDepth(innerObj, 1)],
     ["standalone-escaped-level-2", escapeJsonDepth(innerObj, 2)],
     ["standalone-escaped-level-3", escapeJsonDepth(innerObj, 3)],
     ["standalone-ws-level-1", JSON.stringify(`{"name":"DB_PASSWORD","value":\n"${C}"}`)],
-    ["standalone-ws-level-1-crlf-tab", JSON.stringify(`{"name":"DB_PASSWORD",\r\n\t"value":\t"${C}"}`)],
-    ["standalone-ws-level-1-value-first", JSON.stringify(`{"value":\n"${C}",\r\n"key":\t"API_TOKEN"}`)],
-    ["standalone-ws-level-2", JSON.stringify(JSON.stringify(`{"name":"DB_PASSWORD","value":\n"${C}"}`))],
-    ["standalone-ws-level-2-value-first", JSON.stringify(JSON.stringify(`{"value":\r\n"${C}",\t"name":\n"DB_PASSWORD"}`))],
-    ["standalone-ws-level-3", JSON.stringify(JSON.stringify(JSON.stringify(`{"name":"DB_PASSWORD","value":\n"${C}"}`)))],
+    [
+      "standalone-ws-level-1-crlf-tab",
+      JSON.stringify(`{"name":"DB_PASSWORD",\r\n\t"value":\t"${C}"}`),
+    ],
+    [
+      "standalone-ws-level-1-value-first",
+      JSON.stringify(`{"value":\n"${C}",\r\n"key":\t"API_TOKEN"}`),
+    ],
+    [
+      "standalone-ws-level-2",
+      JSON.stringify(JSON.stringify(`{"name":"DB_PASSWORD","value":\n"${C}"}`)),
+    ],
+    [
+      "standalone-ws-level-2-value-first",
+      JSON.stringify(JSON.stringify(`{"value":\r\n"${C}",\t"name":\n"DB_PASSWORD"}`)),
+    ],
+    [
+      "standalone-ws-level-3",
+      JSON.stringify(JSON.stringify(JSON.stringify(`{"name":"DB_PASSWORD","value":\n"${C}"}`))),
+    ],
     [
       "standalone-ws-level-3-value-first",
       JSON.stringify(JSON.stringify(JSON.stringify(`{"value":\t"${C}",\r\n"key":\n"API_TOKEN"}`))),
@@ -1493,7 +1940,11 @@ test("wave2 round1 A-1: online pushdown JSON pair lexer handles brackets, escape
     { key: "DB_PASSWORD", name: "tokens", value: 987654321 },
   ]) {
     const out = redactSecretLeaves(obj);
-    assert.equal(out.value, REDACTED_VALUE, `R3-7 object leaked numeric secret: ${JSON.stringify(out)}`);
+    assert.equal(
+      out.value,
+      REDACTED_VALUE,
+      `R3-7 object leaked numeric secret: ${JSON.stringify(out)}`,
+    );
   }
 
   const mustPreserve = [
@@ -1521,22 +1972,14 @@ test("wave2 round1 A-1 & A-2: linear 16x equal-work scaling for predicate-prefix
   };
 
   const cases = [
-    [
-      "predicate-prefix-zwsp",
-      (n) => `${"a\u200B".repeat(Math.floor(n / 2))}token:}`,
-      4_000,
-    ],
+    ["predicate-prefix-zwsp", (n) => `${"a\u200B".repeat(Math.floor(n / 2))}token:}`, 4_000],
     ["descending-backslashes", makeDescendingBs, 16_000],
     [
       "repeated-open-braces",
       (n) => `${"{".repeat(n)}{"name":"API_TOKEN","value":"${scaleCanary}"}`,
       16_000,
     ],
-    [
-      "nested-unclosed-name-val",
-      (n) => '{"name":"a'.repeat(Math.floor(n / 10)),
-      16_000,
-    ],
+    ["nested-unclosed-name-val", (n) => '{"name":"a'.repeat(Math.floor(n / 10)), 16_000],
     [
       "nested-unclosed-name-val-quotes",
       (n) => `${'{"name":"a'.repeat(Math.floor(n / 12))}${'" '.repeat(Math.floor(n / 12))}`,
@@ -1549,19 +1992,12 @@ test("wave2 round1 A-1 & A-2: linear 16x equal-work scaling for predicate-prefix
     ],
     [
       "eq-bool-delim-run-zwsp-quoted",
-      (n) => `"${"\u200Buse_".repeat(Math.floor(n / 8))}token=true${",".repeat(Math.floor(n / 2))}"`,
+      (n) =>
+        `"${"\u200Buse_".repeat(Math.floor(n / 8))}token=true${",".repeat(Math.floor(n / 2))}"`,
       16_000,
     ],
-    [
-      "eq-chain-marker-tail",
-      (n) => `[${"token=".repeat(Math.floor(n / 6))},[REDACTED]`,
-      16_000,
-    ],
-    [
-      "eq-chain-quote-tail",
-      (n) => `[${"token=".repeat(Math.floor(n / 6))},'`,
-      16_000,
-    ],
+    ["eq-chain-marker-tail", (n) => `[${"token=".repeat(Math.floor(n / 6))},[REDACTED]`, 16_000],
+    ["eq-chain-quote-tail", (n) => `[${"token=".repeat(Math.floor(n / 6))},'`, 16_000],
     [
       "quoted-escaped-key-zwsp",
       (n) => {
@@ -1698,10 +2134,14 @@ test("wave2 round1 A-1 & A-2: linear 16x equal-work scaling for predicate-prefix
       const out = scrubSecretStrings(build(largeN), opts);
       assert.equal(out.includes(scaleCanary), false, `${label} leaked canary`);
     }
-    await assertLinearGrowth(`wave2 ${label}`, (size) => {
-      const input = build(size);
-      return () => scrubSecretStrings(input, opts);
-    }, largeN);
+    await assertLinearGrowth(
+      `wave2 ${label}`,
+      (size) => {
+        const input = build(size);
+        return () => scrubSecretStrings(input, opts);
+      },
+      largeN,
+    );
   }
 });
 
@@ -1808,7 +2248,11 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
   }
 
   const httpAuthOut = scrubSecretStrings("HTTP_AUTHORIZATION: true");
-  assert.equal(httpAuthOut.includes("true"), false, `HTTP_AUTHORIZATION: true not redacted: ${httpAuthOut}`);
+  assert.equal(
+    httpAuthOut.includes("true"),
+    false,
+    `HTTP_AUTHORIZATION: true not redacted: ${httpAuthOut}`,
+  );
 
   const mustPreserve = [
     "use_token=true",
@@ -1933,7 +2377,9 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     `{"cfg":"\\"requires_authorization\\": true\\nCookie: ${X}"}`,
     `{"cfg":"\\"has_token\\": true\\npassword=${X}"}`,
     JSON.stringify({ name: "token", value: `Cookie: ${X}`, status: 200 }, null, 2),
-    JSON.stringify({ body: JSON.stringify({ name: "token", value: `password=${X}`, status: 200 }) }),
+    JSON.stringify({
+      body: JSON.stringify({ name: "token", value: `password=${X}`, status: 200 }),
+    }),
     JSON.stringify({
       body: JSON.stringify({ name: "token", value: `password=${X}`, status: "a b" }),
     }),
@@ -1941,7 +2387,11 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
       body: JSON.stringify({ name: "token", value: `password=${X}`, status: 200 }, null, "\t"),
     }),
     `{\n  "a": {"name":"token","value":"Cookie: ${X}","x":1},\n  "b": 200,\n  "c": "ok"\n}`,
-    JSON.stringify([JSON.stringify({ name: "token", value: `Cookie: ${X}` }), 200, { ok: 1 }], null, 2),
+    JSON.stringify(
+      [JSON.stringify({ name: "token", value: `Cookie: ${X}` }), 200, { ok: 1 }],
+      null,
+      2,
+    ),
     JSON.stringify(
       {
         body: JSON.stringify({ name: "token", value: `Cookie: ${X}` }, null, 2),
@@ -1960,9 +2410,14 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     `[false\u200bauthorization=},=,[REDACTED_HEADER]passwordsecret${X}`,
   ];
   for (const [input, expectedSibling] of [
-    [JSON.stringify({ name: "token", value: `Cookie: ${X}`, status: 200 }, null, 2), '"status": 200'],
     [
-      JSON.stringify({ body: JSON.stringify({ name: "token", value: `password=${X}`, status: "a b" }) }),
+      JSON.stringify({ name: "token", value: `Cookie: ${X}`, status: 200 }, null, 2),
+      '"status": 200',
+    ],
+    [
+      JSON.stringify({
+        body: JSON.stringify({ name: "token", value: `password=${X}`, status: "a b" }),
+      }),
       '\\"status\\":\\"a b\\"',
     ],
     [
@@ -1984,7 +2439,11 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
   ]) {
     const out = scrubSecretStrings(input);
     assert.equal(out.includes(X), false, `R3-2/R3-3 leaked canary: ${out}`);
-    assert.equal(out.includes(expectedSibling), true, `R3-2/R3-3 lost sibling ${expectedSibling}: ${out}`);
+    assert.equal(
+      out.includes(expectedSibling),
+      true,
+      `R3-2/R3-3 lost sibling ${expectedSibling}: ${out}`,
+    );
     assert.equal(scrubSecretStrings(out), out, `R3-2/R3-3 non-idempotent: ${out}`);
   }
   // Option B JSON value-string boundary preservation: inline headers/Bearer/scalars inside valid
@@ -2009,14 +2468,32 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     [JSON.stringify({ value: "hello", authorization: 123, status: 200 }), '"status":200'],
     [JSON.stringify({ value: "hello", requires_authorization: null, status: 200 }), '"status":200'],
     [JSON.stringify({ log: '[{"use-cookie":true},"ok"]' }), '\\"ok\\"'],
-    [JSON.stringify({ value: "benign", name: `https://u:${X}@host.example/p` }), '"value":"benign"'],
+    [
+      JSON.stringify({ value: "benign", name: `https://u:${X}@host.example/p` }),
+      '"value":"benign"',
+    ],
     [JSON.stringify({ key: `https://u:${X}@host.example/p`, value: false }), '"value":false'],
     // R-2 / R3-4: standalone & nested compact/pretty stringified JSON across escape levels 1..3.
-    [JSON.stringify(JSON.stringify({ value: "benign", cookie: null, status: 200 })), '\\"status\\":200'],
-    [JSON.stringify(JSON.stringify({ value: "benign", cookie: false, status: 200 })), '\\"value\\":\\"benign\\"'],
-    [JSON.stringify(JSON.stringify({ value: "benign", authorization: 123, status: 200 })), '\\"status\\":200'],
-    [JSON.stringify(JSON.stringify({ value: "benign", authorization: X }, null, 2)), '\\"value\\": \\"benign\\"'],
-    [JSON.stringify(JSON.stringify({ value: "benign", cookie: 1 }, null, 2)), '\\"value\\": \\"benign\\"'],
+    [
+      JSON.stringify(JSON.stringify({ value: "benign", cookie: null, status: 200 })),
+      '\\"status\\":200',
+    ],
+    [
+      JSON.stringify(JSON.stringify({ value: "benign", cookie: false, status: 200 })),
+      '\\"value\\":\\"benign\\"',
+    ],
+    [
+      JSON.stringify(JSON.stringify({ value: "benign", authorization: 123, status: 200 })),
+      '\\"status\\":200',
+    ],
+    [
+      JSON.stringify(JSON.stringify({ value: "benign", authorization: X }, null, 2)),
+      '\\"value\\": \\"benign\\"',
+    ],
+    [
+      JSON.stringify(JSON.stringify({ value: "benign", cookie: 1 }, null, 2)),
+      '\\"value\\": \\"benign\\"',
+    ],
     [
       JSON.stringify({ body: JSON.stringify({ a: { authorization: X }, status: 200 }, null, 2) }),
       '\\"status\\": 200',
@@ -2026,8 +2503,10 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
       '\\"status\\": 200',
     ],
     [
-      JSON.stringify(JSON.stringify(JSON.stringify({ value: "benign", cookie: null, status: 200 }))),
-      'status',
+      JSON.stringify(
+        JSON.stringify(JSON.stringify({ value: "benign", cookie: null, status: 200 })),
+      ),
+      "status",
     ],
     // R3-1: escaped structural/predicate preservation alongside escaped secret redaction.
     [`{"\\u0074okens":4096,"pass\\u0077ord":"${X}"}`, "4096"],
@@ -2040,11 +2519,7 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     // R3-1: pretty-printed stringified JSON container-valued headers preserve siblings across escape levels.
     [
       JSON.stringify(
-        JSON.stringify(
-          { value: "benign", a: { HTTP_AUTHORIZATION: [X] }, status: 200 },
-          null,
-          2,
-        ),
+        JSON.stringify({ value: "benign", a: { HTTP_AUTHORIZATION: [X] }, status: 200 }, null, 2),
       ),
       '\\"status\\": 200',
     ],
@@ -2061,11 +2536,7 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     [
       JSON.stringify(
         JSON.stringify(
-          JSON.stringify(
-            { value: "benign", a: { HTTP_AUTHORIZATION: [X] }, status: 200 },
-            null,
-            2,
-          ),
+          JSON.stringify({ value: "benign", a: { HTTP_AUTHORIZATION: [X] }, status: 200 }, null, 2),
         ),
       ),
       "status",
@@ -2089,7 +2560,10 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     [JSON.stringify({ body: `{"Bearer tok123":"${X}","status":200}` }), '\\"status\\":200'],
     // R-2: delimiter-prefixed secret keys preserve balanced quotes, siblings, and following escaped keys.
     [`{"a:password":"${X}","use\\u002dcookie":true,"status":200}`, '"status":200'],
-    [`{"a:password":"${X}","my_token\\u002dpassword":null,"status":200}`, '"my_token\\u002dpassword":null'],
+    [
+      `{"a:password":"${X}","my_token\\u002dpassword":null,"status":200}`,
+      '"my_token\\u002dpassword":null',
+    ],
     [`{"value":"benign","a:password":"${X}"}`, '"value":"benign"'],
     [`{"value":"benign","a/password":"${X}"}`, '"value":"benign"'],
     [`{"value":"benign","a$token":"${X}"}`, '"value":"benign"'],
@@ -2106,7 +2580,10 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     [`{"a\\\\cookie: ${X}":"1","ok":"2"}`, '"ok":"2"'],
     [`{"password:${X}\\u002dtoken":"1","ok":"2"}`, '"ok":"2"'],
     [`{"value":"ok","password=${X}\\\\token":"1","status":200}`, '"status":200'],
-    [JSON.stringify({ body: `{"value":"ok","password=${X}\\u002dtoken":"1","status":200}` }), '\\"status\\":200'],
+    [
+      JSON.stringify({ body: `{"value":"ok","password=${X}\\u002dtoken":"1","status":200}` }),
+      '\\"status\\":200',
+    ],
     [JSON.stringify({ body: `{"x\\u0020password=${X}":"1","ok":"2"}` }), '\\"ok\\":\\"2\\"'],
     [`{"a\\\\password=${X}":null,"ok":"2"}`, '"ok":"2"'],
     [`{"use_a\\\\token=${X}":true,"ok":"2"}`, '"ok":"2"'],
@@ -2116,7 +2593,11 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
   ]) {
     for (const truncatedTail of [false, true]) {
       const p1 = scrubSecretStrings(input, { truncatedTail });
-      assert.equal(p1.includes(X), false, `JSON-bound leaked canary (trunc=${truncatedTail}): ${p1}`);
+      assert.equal(
+        p1.includes(X),
+        false,
+        `JSON-bound leaked canary (trunc=${truncatedTail}): ${p1}`,
+      );
       assert.doesNotThrow(
         () => JSON.parse(p1),
         `JSON-bound output is no longer valid JSON (trunc=${truncatedTail}): ${p1}`,
@@ -2234,11 +2715,17 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     const pass1 = scrubSecretStrings(input);
     const pass2 = scrubSecretStrings(pass1);
     assert.equal(pass1.includes(X), false, `A-3 leaked canary in "${input}": ${pass1}`);
-    assert.equal(pass2, pass1, `A-3 non-idempotent on "${input}": pass1="${pass1}" pass2="${pass2}"`);
+    assert.equal(
+      pass2,
+      pass1,
+      `A-3 non-idempotent on "${input}": pass1="${pass1}" pass2="${pass2}"`,
+    );
   }
 
   // R-1 / R-3 / R3-5: marker-stripping idempotency in text & object redaction (URL keys, JWT fusion, pat).
-  const synthJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJzeW50aCJ9", "c3ludGhfc2lnXzEyMzQ1"].join(".");
+  const synthJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJzeW50aCJ9", "c3ludGhfc2lnXzEyMzQ1"].join(
+    ".",
+  );
   for (const [textCase, expectedVal] of [
     [JSON.stringify({ name: `pass ${synthJwt} word`, value: "benign" }), '"value":"benign"'],
     [JSON.stringify({ name: `pat ${synthJwt}`, value: "benign" }), '"value":"benign"'],
@@ -2248,7 +2735,11 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     for (const truncatedTail of [false, true]) {
       const p1 = scrubSecretStrings(textCase, { truncatedTail });
       assert.equal(p1.includes(synthJwt), false, `R-1 leaked JWT (trunc=${truncatedTail}): ${p1}`);
-      assert.equal(p1.includes(expectedVal), true, `R-1 lost benign value (trunc=${truncatedTail}): ${p1}`);
+      assert.equal(
+        p1.includes(expectedVal),
+        true,
+        `R-1 lost benign value (trunc=${truncatedTail}): ${p1}`,
+      );
       assert.equal(
         scrubSecretStrings(p1, { truncatedTail }),
         p1,
@@ -2257,11 +2748,24 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     }
   }
   for (const base of ["DB_PASSWORD", "signing_key", "secret_key", "access_key", "encryption_key"]) {
-    for (const suffix of [synthJwt, "[REDACTED]", "[REDACTED_SECRET]", "[REDACTED_JWT] [REDACTED]"]) {
+    for (const suffix of [
+      synthJwt,
+      "[REDACTED]",
+      "[REDACTED_SECRET]",
+      "[REDACTED_JWT] [REDACTED]",
+    ]) {
       const secretName = `${base} ${suffix}`;
-      for (const obj of [{ name: secretName, value: X }, { value: X, key: secretName }, { [secretName]: X }]) {
+      for (const obj of [
+        { name: secretName, value: X },
+        { value: X, key: secretName },
+        { [secretName]: X },
+      ]) {
         const text = scrubSecretStrings(JSON.stringify(obj));
-        assert.equal(text.includes(X), false, `R-1 failed to redact real secret (${secretName}): ${text}`);
+        assert.equal(
+          text.includes(X),
+          false,
+          `R-1 failed to redact real secret (${secretName}): ${text}`,
+        );
         assert.equal(scrubSecretStrings(text), text);
         const tree = redactCosmosSecretObject(obj);
         assert.equal(JSON.stringify(tree).includes(X), false, `object leaked (${secretName})`);
@@ -2270,9 +2774,19 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     }
   }
   for (const truncatedTail of [false, true]) {
-    const numEscOut = scrubSecretStrings('{"pass\\u0077ord":987654321,"ok":"safe"}', { truncatedTail });
-    assert.equal(numEscOut.includes("987654321"), false, `R3-1 leaked numeric escaped secret: ${numEscOut}`);
-    assert.equal(numEscOut.includes('"ok":"safe"'), true, `R3-1 dropped safe sibling: ${numEscOut}`);
+    const numEscOut = scrubSecretStrings('{"pass\\u0077ord":987654321,"ok":"safe"}', {
+      truncatedTail,
+    });
+    assert.equal(
+      numEscOut.includes("987654321"),
+      false,
+      `R3-1 leaked numeric escaped secret: ${numEscOut}`,
+    );
+    assert.equal(
+      numEscOut.includes('"ok":"safe"'),
+      true,
+      `R3-1 dropped safe sibling: ${numEscOut}`,
+    );
     assert.equal(scrubSecretStrings(numEscOut, { truncatedTail }), numEscOut);
   }
 
@@ -2284,17 +2798,33 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
     const objP1 = redactCosmosSecretObject(objCase);
     assert.equal(JSON.stringify(objP1).includes(X), false, "object redactor leaked canary");
     assert.equal(JSON.stringify(objP1).includes(synthJwt), false, "object redactor leaked JWT");
-    assert.equal(objP1.value, "benign", `benign sibling unexpectedly redacted: ${JSON.stringify(objP1)}`);
-    assert.deepEqual(redactCosmosSecretObject(objP1), objP1, `object redactor non-idempotent: ${JSON.stringify(objP1)}`);
+    assert.equal(
+      objP1.value,
+      "benign",
+      `benign sibling unexpectedly redacted: ${JSON.stringify(objP1)}`,
+    );
+    assert.deepEqual(
+      redactCosmosSecretObject(objP1),
+      objP1,
+      `object redactor non-idempotent: ${JSON.stringify(objP1)}`,
+    );
   }
 
   // R3-5: URL property name whose Pass 1 marker contains "SECRET" must stay idempotent on Pass 2.
   const urlPropObj = { [`https://u:${X}@host.example/p`]: { status: 200 } };
   const urlPropP1 = redactCosmosSecretObject(urlPropObj);
-  assert.equal(JSON.stringify(urlPropP1).includes(X), false, "R3-5 leaked canary in URL property name");
+  assert.equal(
+    JSON.stringify(urlPropP1).includes(X),
+    false,
+    "R3-5 leaked canary in URL property name",
+  );
   const urlPropEntries = Object.entries(urlPropP1);
   assert.equal(urlPropEntries.length, 1);
-  assert.deepEqual(urlPropEntries[0]?.[1], { status: 200 }, `R3-5 lost structured value on Pass 1: ${JSON.stringify(urlPropP1)}`);
+  assert.deepEqual(
+    urlPropEntries[0]?.[1],
+    { status: 200 },
+    `R3-5 lost structured value on Pass 1: ${JSON.stringify(urlPropP1)}`,
+  );
   assert.deepEqual(
     redactCosmosSecretObject(urlPropP1),
     urlPropP1,
@@ -2303,12 +2833,16 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
 
   // R-2: trailing literal backslashes on closing stringified-wrapper quotes invalidate inner bounds.
   for (const [malformedWrap, forbiddenSuffix] of [
-    [`{"outer":"{\\"cookie\\":false}\\\\", "b":"ok"}`, '}\\\\'],
+    [`{"outer":"{\\"cookie\\":false}\\\\", "b":"ok"}`, "}\\\\"],
     [`{"outer":"\\"{\\\\\\"cookie\\\\\\":false}\\\\\\\\\\"", "b":"ok"}`, '}\\\\\\\\\\"'],
   ]) {
     for (const truncatedTail of [false, true]) {
       const p1 = scrubSecretStrings(malformedWrap, { truncatedTail });
-      assert.equal(p1.includes(forbiddenSuffix), false, `R-2 preserved malformed wrapper tail: ${p1}`);
+      assert.equal(
+        p1.includes(forbiddenSuffix),
+        false,
+        `R-2 preserved malformed wrapper tail: ${p1}`,
+      );
       assert.equal(p1.includes('"b":"ok"'), true, `R-2 dropped valid outer sibling: ${p1}`);
       assert.equal(scrubSecretStrings(p1, { truncatedTail }), p1);
     }
@@ -2416,7 +2950,11 @@ test("wave2 round1 A-3: boolean exemption refuses trailing secrets and preserves
 
   // Fail closed when trailing text is attached directly to a redaction marker after comma.
   const attachedAfterMarker = scrubSecretStrings(`{use_token=false,[REDACTED_SECRET]${X}}`);
-  assert.equal(attachedAfterMarker.includes(X), false, `attached text after marker leaked: ${attachedAfterMarker}`);
+  assert.equal(
+    attachedAfterMarker.includes(X),
+    false,
+    `attached text after marker leaked: ${attachedAfterMarker}`,
+  );
 });
 
 test("wave2 round1 A-4: REDACTION_MARKER_RE matches every emitted marker alone and embedded", () => {
@@ -2445,12 +2983,19 @@ test("wave2 round1 B-1: truncatedTail fails closed on incomplete URL authority, 
 
   const urlCut = `https://user.${secret}`;
   assert.equal(scrubSecretStrings(urlCut, { truncatedTail: true }).includes(secret), false);
-  assert.equal(scrubSecretStrings("https://example.com/", { truncatedTail: true }), "https://example.com/");
+  assert.equal(
+    scrubSecretStrings("https://example.com/", { truncatedTail: true }),
+    "https://example.com/",
+  );
   for (const sep of [";", ",", ")", "*"]) {
     const punctCut = `https://user.${secret}${sep}trailing`;
     const out = scrubSecretStrings(punctCut, { truncatedTail: true });
     assert.equal(out.includes(secret), false, `R3-3 leaked truncated URL with "${sep}": ${out}`);
-    assert.equal(scrubSecretStrings(out, { truncatedTail: true }), out, `R3-3 non-idempotent for "${sep}"`);
+    assert.equal(
+      scrubSecretStrings(out, { truncatedTail: true }),
+      out,
+      `R3-3 non-idempotent for "${sep}"`,
+    );
   }
   for (const atUrl of [
     `postgres://app:p@ss${secret}`,
@@ -2459,7 +3004,11 @@ test("wave2 round1 B-1: truncatedTail fails closed on incomplete URL authority, 
   ]) {
     const out = scrubSecretStrings(atUrl, { truncatedTail: true });
     assert.equal(out.includes(secret), false, `R-2/R3-2 leaked truncated '@' URL: ${out}`);
-    assert.equal(scrubSecretStrings(out, { truncatedTail: true }), out, `R-2/R3-2 non-idempotent: ${out}`);
+    assert.equal(
+      scrubSecretStrings(out, { truncatedTail: true }),
+      out,
+      `R-2/R3-2 non-idempotent: ${out}`,
+    );
   }
   // Completed host with '/' keeps host visible even under truncatedTail.
   assert.equal(
@@ -2468,15 +3017,9 @@ test("wave2 round1 B-1: truncatedTail fails closed on incomplete URL authority, 
   );
 
   const jwtHeaderCut = jwtHeader.slice(0, 16);
-  assert.equal(
-    scrubSecretStrings(jwtHeaderCut, { truncatedTail: true }),
-    "[REDACTED_JWT]",
-  );
+  assert.equal(scrubSecretStrings(jwtHeaderCut, { truncatedTail: true }), "[REDACTED_JWT]");
   const jwtPayloadCut = `${jwtHeader}.${jwtPayload.slice(0, 12)}`;
-  assert.equal(
-    scrubSecretStrings(jwtPayloadCut, { truncatedTail: true }),
-    "[REDACTED_JWT]",
-  );
+  assert.equal(scrubSecretStrings(jwtPayloadCut, { truncatedTail: true }), "[REDACTED_JWT]");
   assert.equal(scrubSecretStrings(jwtPayloadCut), jwtPayloadCut);
 
   const nameFirstCut = `{"name":"API_TOKEN","value":"${secret}","pad":"abc`;
@@ -2497,26 +3040,52 @@ test("wave2 round1 B-1: truncatedTail fails closed on incomplete URL authority, 
     for (let cut = startCut; cut < full.length; cut += 1) {
       const prefix = full.slice(0, cut);
       const out = scrubSecretStrings(prefix, { truncatedTail: true });
-      assert.equal(out.includes(secret), false, `R2/R3-4 leaked at cut=${cut} on ${prefix}: ${out}`);
+      assert.equal(
+        out.includes(secret),
+        false,
+        `R2/R3-4 leaked at cut=${cut} on ${prefix}: ${out}`,
+      );
     }
   }
 
   // R3-3: still-open pre-clipped objects fail closed even after an earlier benign/structural sibling
   // because a stronger secret sibling ("key":"DB_PASSWORD") may lie past the cut.
   const openBenignThenKeyCut = `{"name":"region","value":"${secret}","pad":"abc`;
-  assert.equal(scrubSecretStrings(openBenignThenKeyCut, { truncatedTail: true }).includes(secret), false);
+  assert.equal(
+    scrubSecretStrings(openBenignThenKeyCut, { truncatedTail: true }).includes(secret),
+    false,
+  );
   const openStructuralNumCut = '{"name":"tokens","value":987654321,"pad":"abc';
-  assert.equal(scrubSecretStrings(openStructuralNumCut, { truncatedTail: true }).includes("987654321"), false);
+  assert.equal(
+    scrubSecretStrings(openStructuralNumCut, { truncatedTail: true }).includes("987654321"),
+    false,
+  );
 
   // Closed benign objects before EOF MUST NOT be over-redacted under truncatedTail.
   const closedBenignPrefix =
     '{"name":"region","value":"us-east-1"}\n{"name":"tokens","value":4096}\n{"id":1,"value":"benign-label"}\n{"value":"' +
     secret;
   const closedBenignOut = scrubSecretStrings(closedBenignPrefix, { truncatedTail: true });
-  assert.equal(closedBenignOut.includes("us-east-1"), true, `closed benign name/value over-redacted: ${closedBenignOut}`);
-  assert.equal(closedBenignOut.includes("4096"), true, `closed structural numeric over-redacted: ${closedBenignOut}`);
-  assert.equal(closedBenignOut.includes("benign-label"), true, `closed benign object over-redacted: ${closedBenignOut}`);
-  assert.equal(closedBenignOut.includes(secret), false, `open EOF value-only object leaked: ${closedBenignOut}`);
+  assert.equal(
+    closedBenignOut.includes("us-east-1"),
+    true,
+    `closed benign name/value over-redacted: ${closedBenignOut}`,
+  );
+  assert.equal(
+    closedBenignOut.includes("4096"),
+    true,
+    `closed structural numeric over-redacted: ${closedBenignOut}`,
+  );
+  assert.equal(
+    closedBenignOut.includes("benign-label"),
+    true,
+    `closed benign object over-redacted: ${closedBenignOut}`,
+  );
+  assert.equal(
+    closedBenignOut.includes(secret),
+    false,
+    `open EOF value-only object leaked: ${closedBenignOut}`,
+  );
 });
 
 test("wave2: adjoinedValueEnd preserves enclosing quotes and trailingRunBehindMarkers skips recursive scrubbing", () => {
@@ -2530,10 +3099,18 @@ test("wave2: adjoinedValueEnd preserves enclosing quotes and trailingRunBehindMa
   for (const truncatedTail of [false, true]) {
     const pass1 = scrubSecretStrings(idemMal, { truncatedTail });
     for (const c of [c1, c2, c3, c4, c5]) {
-      assert.equal(pass1.includes(c), false, `idemMal (trunc=${truncatedTail}) leaked ${c}: ${pass1}`);
+      assert.equal(
+        pass1.includes(c),
+        false,
+        `idemMal (trunc=${truncatedTail}) leaked ${c}: ${pass1}`,
+      );
     }
     // Under simple_small_coarse, malformed JSON with an invalid escape (`\uote`) intentionally fails closed coarsely (`{[REDACTED_SECRET]`).
-    assert.equal(pass1, "{[REDACTED_SECRET]", `idemMal (trunc=${truncatedTail}) unexpected output: ${pass1}`);
+    assert.equal(
+      pass1,
+      "{[REDACTED_SECRET]",
+      `idemMal (trunc=${truncatedTail}) unexpected output: ${pass1}`,
+    );
     assert.equal(
       scrubSecretStrings(pass1, { truncatedTail }),
       pass1,
@@ -2552,10 +3129,18 @@ test("wave2: adjoinedValueEnd preserves enclosing quotes and trailingRunBehindMa
     for (const truncatedTail of [false, true]) {
       const out = scrubSecretStrings(input, { truncatedTail });
       for (const leak of leaks) {
-        assert.equal(out.includes(leak), false, `wrapped (trunc=${truncatedTail}) leaked "${leak}": ${out}`);
+        assert.equal(
+          out.includes(leak),
+          false,
+          `wrapped (trunc=${truncatedTail}) leaked "${leak}": ${out}`,
+        );
       }
       if (suffix !== "") {
-        assert.equal(out.endsWith(suffix), true, `wrapped (trunc=${truncatedTail}) lost suffix "${suffix}": ${out}`);
+        assert.equal(
+          out.endsWith(suffix),
+          true,
+          `wrapped (trunc=${truncatedTail}) lost suffix "${suffix}": ${out}`,
+        );
       }
       assert.equal(
         scrubSecretStrings(out, { truncatedTail }),
@@ -2573,7 +3158,11 @@ test("wave2: adjoinedValueEnd preserves enclosing quotes and trailingRunBehindMa
   // Nested JSON-like key containing non-JWT `eyJ password=foo` stays idempotent without recursive scrubbing.
   const nestedKeyWithPassword = `{"{\\"k\\":\\"eyJ password=foo\\"}":"${c1}"}`;
   const nestedPwOut = scrubSecretStrings(nestedKeyWithPassword);
-  assert.equal(scrubSecretStrings(nestedPwOut), nestedPwOut, `nested eyJ key non-idempotent: ${nestedPwOut}`);
+  assert.equal(
+    scrubSecretStrings(nestedPwOut),
+    nestedPwOut,
+    `nested eyJ key non-idempotent: ${nestedPwOut}`,
+  );
 
   // Real JWT after `access_key` in a key is stripped to whitespace so `access_key` still triggers redaction.
   const jwt = synthJwt("KEY");
@@ -2656,7 +3245,11 @@ test("wave2 simple_small_coarse: strict valid JSON, coarse fail-closed on broken
     const out = scrubSecretStrings(sample);
     assert.equal(out.includes(c1), false, `A-2 leaked c1: ${out}`);
     assert.equal(out.includes(c2), false, `A-2 leaked c2: ${out}`);
-    assert.deepEqual(Object.keys(JSON.parse(out)), Object.keys(JSON.parse(sample)), `A-2 mutated keys: ${out}`);
+    assert.deepEqual(
+      Object.keys(JSON.parse(out)),
+      Object.keys(JSON.parse(sample)),
+      `A-2 mutated keys: ${out}`,
+    );
     assert.equal(scrubSecretStrings(out), out, `A-2 non-idempotent: ${out}`);
   }
   assert.equal(scrubSecretStrings(`{"my_\\token":"${c1}","ok":1}`).includes("my_\\token"), true);
@@ -2664,12 +3257,20 @@ test("wave2 simple_small_coarse: strict valid JSON, coarse fail-closed on broken
   // A-3 ZWSP inside `eyJ` in marker-masked key must still classify the trailing key.
   const zwspJwt = `ey\u200bJ${jwt.slice(3)}`;
   const maskedObj = redactCosmosSecretObject({ key: `access_key ${zwspJwt}`, value: c3 });
-  assert.equal(JSON.stringify(maskedObj).includes(c3), false, `A-3 ZWSP JWT bypassed key: ${JSON.stringify(maskedObj)}`);
+  assert.equal(
+    JSON.stringify(maskedObj).includes(c3),
+    false,
+    `A-3 ZWSP JWT bypassed key: ${JSON.stringify(maskedObj)}`,
+  );
 
   // A-5 multi-record log isolation preserves valid later record under truncatedTail.
   const multi = `INFO "Bearer one" "Bearer two"\n{"name":"region","value":"west"}`;
   const multiOut = scrubSecretStrings(multi, { truncatedTail: true });
-  assert.equal(multiOut.includes('"west"'), true, `A-5 over-redacted later valid record: ${multiOut}`);
+  assert.equal(
+    multiOut.includes('"west"'),
+    true,
+    `A-5 over-redacted later valid record: ${multiOut}`,
+  );
   assert.equal(scrubSecretStrings(multiOut, { truncatedTail: true }), multiOut);
 
   // Coarse fail-closed on broken multiline / value-before-name JSON.
@@ -2690,7 +3291,11 @@ test("wave2 simple_small_coarse: strict valid JSON, coarse fail-closed on broken
     `{"name":"DB_PASSWORD","value":tr`,
   ]) {
     const out = scrubSecretStrings(truncSecret, { truncatedTail: true });
-    assert.equal(out, `{"name":"DB_PASSWORD","value":"[REDACTED]"`, `truncated FIELD_VALUE leaked: ${out}`);
+    assert.equal(
+      out,
+      `{"name":"DB_PASSWORD","value":"[REDACTED]"`,
+      `truncated FIELD_VALUE leaked: ${out}`,
+    );
     assert.equal(scrubSecretStrings(out, { truncatedTail: true }), out);
   }
   assert.equal(
@@ -2715,13 +3320,24 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
     for (const truncatedTail of [false, true]) {
       const out = scrubSecretStrings(input, { truncatedTail });
       for (const secret of leaks) {
-        assert.equal(out.includes(secret), false, `${label} (trunc=${truncatedTail}) leaked: ${out}`);
+        assert.equal(
+          out.includes(secret),
+          false,
+          `${label} (trunc=${truncatedTail}) leaked: ${out}`,
+        );
       }
       for (const needle of keep) {
-        assert.equal(out.includes(needle), true, `${label} (trunc=${truncatedTail}) dropped ${needle}: ${out}`);
+        assert.equal(
+          out.includes(needle),
+          true,
+          `${label} (trunc=${truncatedTail}) dropped ${needle}: ${out}`,
+        );
       }
       if (validJson) {
-        assert.doesNotThrow(() => JSON.parse(out), `${label} (trunc=${truncatedTail}) invalid JSON: ${out}`);
+        assert.doesNotThrow(
+          () => JSON.parse(out),
+          `${label} (trunc=${truncatedTail}) invalid JSON: ${out}`,
+        );
       }
       assert.equal(
         scrubSecretStrings(out, { truncatedTail }),
@@ -2738,17 +3354,27 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
   check("A-1 raw newline", `{"a":"line1\nline2","name":"DB_PASSWORD","value":"${s}"}`, [s]);
   check("A-1 C:\\Users", `{"p":"C:\\Users\\a","name":"DB_PASSWORD","value":"${s}"}`, [s]);
   check("A-1 // comment", `{\n// comment\n"name":"DB_PASSWORD","value":"${s}"}`, [s]);
-  check("A-1 embedded pair", `{"msg":"received {\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${s}`, [s]);
+  check("A-1 embedded pair", `{"msg":"received {\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${s}`, [
+    s,
+  ]);
   check("A-1 embedded \\u0074oken", `{"msg":"received {\\"\\u0074oken\\":\\"${s}`, [s]);
   check("A-1 raw unescaped pair", `{"msg":"received {"name":"DB_PASSWORD","value":"${s}"}"}`, [s]);
   check("A-1 raw unescaped \\u0074oken", String.raw`{"msg":"received {"\u0074oken":"${s}"}"}`, [s]);
-  check("A-1 name >300 chars away", `{"value":"${s}","pad":"${pad320}","a":None,"name":"DB_PASSWORD"}`, [s]);
+  check(
+    "A-1 name >300 chars away",
+    `{"value":"${s}","pad":"${pad320}","a":None,"name":"DB_PASSWORD"}`,
+    [s],
+  );
 
   // A-1 negative: secret name alone must NOT wipe.
   for (const truncatedTail of [false, true]) {
     const solo = `{"a":None,"name":"DB_PASSWORD","status":"ok"}`;
     const soloOut = scrubSecretStrings(solo, { truncatedTail });
-    assert.equal(soloOut.includes('"status":"ok"'), true, `A-1 solo name wiped (trunc=${truncatedTail}): ${soloOut}`);
+    assert.equal(
+      soloOut.includes('"status":"ok"'),
+      true,
+      `A-1 solo name wiped (trunc=${truncatedTail}): ${soloOut}`,
+    );
     assert.equal(scrubSecretStrings(soloOut, { truncatedTail }), soloOut);
   }
 
@@ -2757,14 +3383,30 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
   check("A-2 missing brace", `{"value":"${s}","name":"DB_PASSWORD"`, [s]);
   check("A-2 inside array", `[{"value":"${s}","name":"DB_PASSWORD",]`, [s]);
   check("A-2 object value", `{"value":{"k":"${s}"},"name":"DB_PASSWORD"`, [s]);
-  check("A-2 token-then-BROKEN", `{"value":"${s}","token":"${t}",BROKEN,"name":"DB_PASSWORD"}`, [s, t]);
+  check("A-2 token-then-BROKEN", `{"value":"${s}","token":"${t}",BROKEN,"name":"DB_PASSWORD"}`, [
+    s,
+    t,
+  ]);
 
   // A-3: top-level strings with leading space/prefix (with inner prefix text), Docker log line, logfmt survival.
-  check("A-3 leading space", `  ${JSON.stringify(`{"name":"DB_PASSWORD","value":"${s}"}`)}`, [s], { validJson: true });
-  check("A-3 leading space inner text", `  ${JSON.stringify(`prefix {"name":"DB_PASSWORD","value":"${s}"}`)}`, [s], { validJson: true });
-  check("A-3 prefix text", `INFO ${JSON.stringify(`prefix {"name":"DB_PASSWORD","value":"${s}"}`)}`, [s]);
+  check("A-3 leading space", `  ${JSON.stringify(`{"name":"DB_PASSWORD","value":"${s}"}`)}`, [s], {
+    validJson: true,
+  });
+  check(
+    "A-3 leading space inner text",
+    `  ${JSON.stringify(`prefix {"name":"DB_PASSWORD","value":"${s}"}`)}`,
+    [s],
+    { validJson: true },
+  );
+  check(
+    "A-3 prefix text",
+    `INFO ${JSON.stringify(`prefix {"name":"DB_PASSWORD","value":"${s}"}`)}`,
+    [s],
+  );
   const dockerInner = `level=error msg="req body: {\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${s}\\"}"\n`;
-  check("A-3 docker log line", JSON.stringify({ log: dockerInner, stream: "stderr" }), [s], { validJson: true });
+  check("A-3 docker log line", JSON.stringify({ log: dockerInner, stream: "stderr" }), [s], {
+    validJson: true,
+  });
   check(
     "A-3 logfmt tail survives",
     `INFO "req body: {\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${s}\\"}" status=200\nnext line ok`,
@@ -2775,7 +3417,9 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
   // Round 18 fuzz-v3 regressions: vetted non-lead string idempotency, glued quote boundary, backslash-escaped broken-JSON keys.
   const idemTok = synth("IDEM1");
   const idemLine = `level=error msg="req body: {\\"token\\":\\"${idemTok}\\",\\"ok\\":true}" status=200\n`;
-  check("R18 vetted logfmt idempotency", idemLine, [idemTok], { keep: ['\\"ok\\":true', "status=200\n"] });
+  check("R18 vetted logfmt idempotency", idemLine, [idemTok], {
+    keep: ['\\"ok\\":true', "status=200\n"],
+  });
   check(
     "R18 vetted docker logfmt idempotency",
     JSON.stringify({ log: idemLine, stream: "stderr" }),
@@ -2790,13 +3434,29 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
   );
   const bsBearer = synth("BSBR1");
   const bsBearerObj = synth("BSBR2");
-  check("R18 broken JSON \\\\bearer scalar", `{"note",:"x","\\\\bearer":"${bsBearer}"}`, [bsBearer]);
-  check("R18 broken JSON \\\\bearer object", `{name":"ok","\\\\bearer":{"x":"${bsBearerObj}"}}`, [bsBearerObj]);
+  check("R18 broken JSON \\\\bearer scalar", `{"note",:"x","\\\\bearer":"${bsBearer}"}`, [
+    bsBearer,
+  ]);
+  check("R18 broken JSON \\\\bearer object", `{name":"ok","\\\\bearer":{"x":"${bsBearerObj}"}}`, [
+    bsBearerObj,
+  ]);
 
   // A-4 & A-5: JSON escape bytes for invisible chars in name/value keys; trailing JSON whitespace preserves valid JSON.
-  check("A-4 na\\u200bme/va\\u200blue", String.raw`{"na\u200bme":"DB_PASSWORD","va\u200blue":"${s}"}`, [s], { validJson: true });
-  for (const [label, ws] of [["space", " "], ["tab", "\t"], ["LF", "\n"], ["CRLF", "\r\n"]]) {
-    check(`A-5 trailing ${label}`, `${JSON.stringify("[] password=x")}${ws}`, ["password=x"], { validJson: true });
+  check(
+    "A-4 na\\u200bme/va\\u200blue",
+    String.raw`{"na\u200bme":"DB_PASSWORD","va\u200blue":"${s}"}`,
+    [s],
+    { validJson: true },
+  );
+  for (const [label, ws] of [
+    ["space", " "],
+    ["tab", "\t"],
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+  ]) {
+    check(`A-5 trailing ${label}`, `${JSON.stringify("[] password=x")}${ws}`, ["password=x"], {
+      validJson: true,
+    });
   }
 
   // A-7: benign escapes stay byte-identical; \u0009oken\u200b idempotent; \u0009oken=... redacted.
@@ -2807,7 +3467,10 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
     assert.equal(scrubSecretStrings(benignRk, { truncatedTail }), benignRk);
     const zwspEsc = `{"msg":"\\u0009oken\\u200b"}`;
     assert.equal(scrubSecretStrings(zwspEsc, { truncatedTail }), zwspEsc);
-    assert.equal(scrubSecretStrings(scrubSecretStrings(zwspEsc, { truncatedTail }), { truncatedTail }), zwspEsc);
+    assert.equal(
+      scrubSecretStrings(scrubSecretStrings(zwspEsc, { truncatedTail }), { truncatedTail }),
+      zwspEsc,
+    );
   }
   check("A-7 \\u0009oken=... redacted", `{"msg":"\\u0009oken=${s}"}`, [s], { validJson: true });
 
@@ -2819,14 +3482,25 @@ test("wave2 round18: A-1..A-8 regressions across truncatedTail false/true", () =
     assert.equal(out6.includes(s), false, `A-8 6-wrap leaked (trunc=${truncatedTail})`);
     let parsed6 = out6;
     for (let k = 0; k < 7; k += 1) parsed6 = JSON.parse(parsed6);
-    assert.equal(parsed6.password, "[REDACTED]", `A-8 6-wrap lost JSON structure (trunc=${truncatedTail}): ${out6}`);
+    assert.equal(
+      parsed6.password,
+      "[REDACTED]",
+      `A-8 6-wrap lost JSON structure (trunc=${truncatedTail}): ${out6}`,
+    );
     assert.equal(scrubSecretStrings(out6, { truncatedTail }), out6);
 
     const w7 = wrap(basePayload, 7);
     const out7 = scrubSecretStrings(w7, { truncatedTail });
     assert.equal(out7.includes(s), false, `A-8 7-wrap leaked (trunc=${truncatedTail})`);
-    assert.equal(out7.includes("[REDACTED_SECRET]"), true, `A-8 7-wrap missing marker (trunc=${truncatedTail}): ${out7}`);
-    assert.doesNotThrow(() => JSON.parse(out7), `A-8 7-wrap invalid JSON (trunc=${truncatedTail}): ${out7}`);
+    assert.equal(
+      out7.includes("[REDACTED_SECRET]"),
+      true,
+      `A-8 7-wrap missing marker (trunc=${truncatedTail}): ${out7}`,
+    );
+    assert.doesNotThrow(
+      () => JSON.parse(out7),
+      `A-8 7-wrap invalid JSON (trunc=${truncatedTail}): ${out7}`,
+    );
     assert.equal(scrubSecretStrings(out7, { truncatedTail }), out7);
   }
 });
@@ -2841,13 +3515,24 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
     for (const truncatedTail of [false, true]) {
       const out = scrubSecretStrings(input, { truncatedTail });
       for (const secret of leaks) {
-        assert.equal(out.includes(secret), false, `${label} (trunc=${truncatedTail}) leaked: ${out}`);
+        assert.equal(
+          out.includes(secret),
+          false,
+          `${label} (trunc=${truncatedTail}) leaked: ${out}`,
+        );
       }
       for (const needle of keep) {
-        assert.equal(out.includes(needle), true, `${label} (trunc=${truncatedTail}) dropped ${needle}: ${out}`);
+        assert.equal(
+          out.includes(needle),
+          true,
+          `${label} (trunc=${truncatedTail}) dropped ${needle}: ${out}`,
+        );
       }
       if (validJson) {
-        assert.doesNotThrow(() => JSON.parse(out), `${label} (trunc=${truncatedTail}) invalid JSON: ${out}`);
+        assert.doesNotThrow(
+          () => JSON.parse(out),
+          `${label} (trunc=${truncatedTail}) invalid JSON: ${out}`,
+        );
       }
       assert.equal(
         scrubSecretStrings(out, { truncatedTail }),
@@ -2860,9 +3545,15 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
   // A-1: literal U+200B boundary inside JSON strings, truncated prefix, and before JWT.
   const a1 = synth("A1B1");
   const a1Jwt = synthJwt("A1JWT");
-  check("A-1 literal zwsp bearer", JSON.stringify({ msg: `Bearer\u200b${a1}` }), [a1], { validJson: true });
-  check("A-1 truncated zwsp bearer", JSON.stringify({ msg: `Bearer\u200b${a1}` }).slice(0, -2), [a1]);
-  check("A-1 literal zwsp jwt", JSON.stringify({ msg: `\u200b${a1Jwt}` }), [a1Jwt], { validJson: true });
+  check("A-1 literal zwsp bearer", JSON.stringify({ msg: `Bearer\u200b${a1}` }), [a1], {
+    validJson: true,
+  });
+  check("A-1 truncated zwsp bearer", JSON.stringify({ msg: `Bearer\u200b${a1}` }).slice(0, -2), [
+    a1,
+  ]);
+  check("A-1 literal zwsp jwt", JSON.stringify({ msg: `\u200b${a1Jwt}` }), [a1Jwt], {
+    validJson: true,
+  });
 
   // A-2: closing quotes before `{`/`[`/`\n`/`,`, embedded `\uXXXX` with logfmt tail, unescaped value-first quote.
   const a2_1 = synth("A2_1");
@@ -2873,14 +3564,46 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
   const a2_5b = synth("A2_5B");
   const a2_5c = synth("A2_5C");
   const a2_6 = synth("A2_6");
-  check("A-2 ok. before obj", `{"log":"status \\"ok.\\"{\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${a2_1}\\"}"}`, [a2_1], { validJson: true });
-  check("A-2 url quote before arr", `HTTP 502 from "https://x.example/"[{"name":"DB_PASSWORD","value":"${a2_2}"}]`, [a2_2]);
+  check(
+    "A-2 ok. before obj",
+    `{"log":"status \\"ok.\\"{\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${a2_1}\\"}"}`,
+    [a2_1],
+    { validJson: true },
+  );
+  check(
+    "A-2 url quote before arr",
+    `HTTP 502 from "https://x.example/"[{"name":"DB_PASSWORD","value":"${a2_2}"}]`,
+    [a2_2],
+  );
   check("A-2 done. newline obj", `"done."\n{"name":"DB_PASSWORD","value":"${a2_3}"}`, [a2_3]);
-  check("A-2 broken missing comma", `{"a":None,"p":"/tmp/""name":"DB_PASSWORD","value":"${a2_4}"}`, [a2_4]);
-  check("A-2 logfmt \\u0074oken", `{"log":"msg=\\"prefix {\\\\\\"a\\\\\\":1} \\\\u0074oken=${a2_5}\\" status=200\\n","stream":"stdout"}`, [a2_5], { validJson: true });
-  check("A-2 logfmt api_\\u006bey", `{"log":"msg=\\"prefix {\\\\\\"a\\\\\\":1} api_\\\\u006bey: ${a2_5b}\\" status=200\\n","stream":"stdout"}`, [a2_5b], { validJson: true });
-  check("A-2 logfmt broken \\u0022 pair", `{"log":"msg=\\"prefix {\\\\\\"a\\\\\\":1} {\\\\u0022name\\\\u0022:\\\\u0022DB_PASSWORD\\\\u0022,\\\\u0022value\\\\u0022:\\\\u0022${a2_5c}\\\\u0022,BROKEN\\" status=200\\n"}`, [a2_5c], { validJson: true });
-  check("A-2 unescaped value-first", `msg="received {\\"a\\":1, \\"value\\": "${a2_6}", \\"name\\": \\"DB_PASSWORD\\"}"`, [a2_6]);
+  check(
+    "A-2 broken missing comma",
+    `{"a":None,"p":"/tmp/""name":"DB_PASSWORD","value":"${a2_4}"}`,
+    [a2_4],
+  );
+  check(
+    "A-2 logfmt \\u0074oken",
+    `{"log":"msg=\\"prefix {\\\\\\"a\\\\\\":1} \\\\u0074oken=${a2_5}\\" status=200\\n","stream":"stdout"}`,
+    [a2_5],
+    { validJson: true },
+  );
+  check(
+    "A-2 logfmt api_\\u006bey",
+    `{"log":"msg=\\"prefix {\\\\\\"a\\\\\\":1} api_\\\\u006bey: ${a2_5b}\\" status=200\\n","stream":"stdout"}`,
+    [a2_5b],
+    { validJson: true },
+  );
+  check(
+    "A-2 logfmt broken \\u0022 pair",
+    `{"log":"msg=\\"prefix {\\\\\\"a\\\\\\":1} {\\\\u0022name\\\\u0022:\\\\u0022DB_PASSWORD\\\\u0022,\\\\u0022value\\\\u0022:\\\\u0022${a2_5c}\\\\u0022,BROKEN\\" status=200\\n"}`,
+    [a2_5c],
+    { validJson: true },
+  );
+  check(
+    "A-2 unescaped value-first",
+    `msg="received {\\"a\\":1, \\"value\\": "${a2_6}", \\"name\\": \\"DB_PASSWORD\\"}"`,
+    [a2_6],
+  );
 
   // A-3 & A-4: \u0022 embedded JSON and raw whole-doc \uXXXX escapes.
   const a3_1 = synth("A3_1");
@@ -2888,9 +3611,20 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
   const a3_2 = synth("A3_2");
   const a4_1 = synth("A4_1");
   const a4_2 = synth("A4_2");
-  check("A-3 payload \\u0022", `INFO payload="sent {\\u0022api_key\\u0022:\\u0022${a3_1}\\u0022}" status=500`, [a3_1]);
-  check("A-3 broken \\u0022", `{"a":None,"msg":"x {\\u0022token\\u0022:\\u0022${a3_1b}\\u0022}"}`, [a3_1b]);
-  check("A-3 log \\u0022 pair", `{"log":"msg=\\"received {\\\\u0022name\\\\u0022:\\\\u0022DB_PASSWORD\\\\u0022,\\\\u0022value\\\\u0022:\\\\u0022${a3_2}\\\\u0022}\\" status=200\\n"}`, [a3_2], { validJson: true });
+  check(
+    "A-3 payload \\u0022",
+    `INFO payload="sent {\\u0022api_key\\u0022:\\u0022${a3_1}\\u0022}" status=500`,
+    [a3_1],
+  );
+  check("A-3 broken \\u0022", `{"a":None,"msg":"x {\\u0022token\\u0022:\\u0022${a3_1b}\\u0022}"}`, [
+    a3_1b,
+  ]);
+  check(
+    "A-3 log \\u0022 pair",
+    `{"log":"msg=\\"received {\\\\u0022name\\\\u0022:\\\\u0022DB_PASSWORD\\\\u0022,\\\\u0022value\\\\u0022:\\\\u0022${a3_2}\\\\u0022}\\" status=200\\n"}`,
+    [a3_2],
+    { validJson: true },
+  );
   check("A-4 raw whole-doc \\u003d", `"token\\u003d${a4_1}"`, [a4_1], { validJson: true });
   check("A-4 raw whole-doc \\u0042earer", `"\\u0042earer ${a4_2}"`, [a4_2], { validJson: true });
 
@@ -2904,33 +3638,70 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
   check("A-5 HTTP_COOKIE", `HTTP_COOKIE: id=123; session=${a5_2}`, [a5_2]);
   check("A-5 setCookie", `setCookie: a=1; session=${a5_3}`, [a5_3]);
   check("A-5 cookies", `cookies: a=1; session=${a5_4}`, [a5_4]);
-  check("A-5 use_set-cookie preserved", `use_set-cookie: true; sid=${a5Keep}`, [a5Keep], { keep: ["use_set-cookie: true"] });
+  check("A-5 use_set-cookie preserved", `use_set-cookie: true; sid=${a5Keep}`, [a5Keep], {
+    keep: ["use_set-cookie: true"],
+  });
 
   // A-6: original pair name classification before rewrite + truncated open marker.
   const a6_1 = synth("A6_1");
   const a6_2 = synth("A6_2");
   const a6_3 = synth("A6_3");
-  check("A-6 name=placeholder", `{"name":"DB_PASSWORD=placeholder","value":"${a6_1}"}`, [a6_1], { validJson: true });
-  check("A-6 reversed key:placeholder", `{"value":"${a6_2}","key":"authorization:placeholder"}`, [a6_2], { validJson: true });
-  check("A-6 truncated name=placeholder", `{"name":"DB_PASSWORD=placeholder","value":"${a6_3}`, [a6_3]);
+  check("A-6 name=placeholder", `{"name":"DB_PASSWORD=placeholder","value":"${a6_1}"}`, [a6_1], {
+    validJson: true,
+  });
+  check(
+    "A-6 reversed key:placeholder",
+    `{"value":"${a6_2}","key":"authorization:placeholder"}`,
+    [a6_2],
+    { validJson: true },
+  );
+  check("A-6 truncated name=placeholder", `{"name":"DB_PASSWORD=placeholder","value":"${a6_3}`, [
+    a6_3,
+  ]);
 
   // A-7: loose member probe with escaped inner quotes and leading backslash-equals.
   const a7_1 = synth("A7_1");
   const a7_2 = synth("A7_2");
   const a7_3 = synth("A7_3");
-  check("A-7 broken key embedded \\u0074oken", `{ BROKEN, "prefix {\\"a\\":1} \\u0074oken": "${a7_1}" }`, [a7_1]);
-  check("A-7 broken name with \\\"", `{ BROKEN, "name": "DB_\\"PASSWORD", "value": "${a7_2}" }`, [a7_2]);
-  check("A-7 broken \\= escaped pair", `{\\="name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${a7_3}\\"}`, [a7_3]);
+  check(
+    "A-7 broken key embedded \\u0074oken",
+    `{ BROKEN, "prefix {\\"a\\":1} \\u0074oken": "${a7_1}" }`,
+    [a7_1],
+  );
+  check('A-7 broken name with \\"', `{ BROKEN, "name": "DB_\\"PASSWORD", "value": "${a7_2}" }`, [
+    a7_2,
+  ]);
+  check(
+    "A-7 broken \\= escaped pair",
+    `{\\="name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${a7_3}\\"}`,
+    [a7_3],
+  );
 
   // A-8: Bearer followed by newline (and optional quote) and JSON object.
   const a8_1 = synth("A8_1");
   const a8_2 = synth("A8_2");
   const a8_3 = synth("A8_3");
   const a8_4 = synth("A8_4");
-  check("A-8 standalone Bearer \\n json", `Bearer \n{"name":"DB_PASSWORD","value":"${a8_1}"}`, [a8_1]);
-  check("A-8 inside json Bearer \\n json", JSON.stringify({ msg: `Bearer \n{"name":"DB_PASSWORD","value":"${a8_2}"}` }), [a8_2], { validJson: true });
-  check("A-8 standalone Bearer \\n quoted json", `Bearer \n"{"name":"DB_PASSWORD","value":"${a8_3}"}"`, [a8_3]);
-  check("A-8 inside json Bearer \\n quoted json", JSON.stringify({ msg: `Bearer \n"{"name":"DB_PASSWORD","value":"${a8_4}"}"` }), [a8_4], { validJson: true });
+  check("A-8 standalone Bearer \\n json", `Bearer \n{"name":"DB_PASSWORD","value":"${a8_1}"}`, [
+    a8_1,
+  ]);
+  check(
+    "A-8 inside json Bearer \\n json",
+    JSON.stringify({ msg: `Bearer \n{"name":"DB_PASSWORD","value":"${a8_2}"}` }),
+    [a8_2],
+    { validJson: true },
+  );
+  check(
+    "A-8 standalone Bearer \\n quoted json",
+    `Bearer \n"{"name":"DB_PASSWORD","value":"${a8_3}"}"`,
+    [a8_3],
+  );
+  check(
+    "A-8 inside json Bearer \\n quoted json",
+    JSON.stringify({ msg: `Bearer \n"{"name":"DB_PASSWORD","value":"${a8_4}"}"` }),
+    [a8_4],
+    { validJson: true },
+  );
 
   // A-9: 6-wrapped prose with \u0022 stays idempotent; 7-wrapped \u0022-encoded JSON is capped.
   const a9_1 = synth("A9_1");
@@ -2943,20 +3714,51 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
     assert.equal(out6.includes(a9_1), false, `A-9 6-wrap leaked (trunc=${truncatedTail}): ${out6}`);
     let p6 = out6;
     for (let k = 0; k < 7; k += 1) p6 = JSON.parse(p6);
-    assert.equal(p6.msg, 'say "hello" [REDACTED_SECRET]', `A-9 6-wrap altered (trunc=${truncatedTail}): ${out6}`);
-    assert.equal(scrubSecretStrings(out6, { truncatedTail }), out6, `A-9 6-wrap non-idempotent (trunc=${truncatedTail})`);
+    assert.equal(
+      p6.msg,
+      'say "hello" [REDACTED_SECRET]',
+      `A-9 6-wrap altered (trunc=${truncatedTail}): ${out6}`,
+    );
+    assert.equal(
+      scrubSecretStrings(out6, { truncatedTail }),
+      out6,
+      `A-9 6-wrap non-idempotent (trunc=${truncatedTail})`,
+    );
 
     const out7 = scrubSecretStrings(a9w7, { truncatedTail });
     assert.equal(out7.includes(a9_2), false, `A-9 7-wrap leaked (trunc=${truncatedTail}): ${out7}`);
-    assert.equal(out7.includes("[REDACTED_SECRET]"), true, `A-9 7-wrap missing marker (trunc=${truncatedTail}): ${out7}`);
-    assert.doesNotThrow(() => JSON.parse(out7), `A-9 7-wrap invalid JSON (trunc=${truncatedTail}): ${out7}`);
-    assert.equal(scrubSecretStrings(out7, { truncatedTail }), out7, `A-9 7-wrap non-idempotent (trunc=${truncatedTail})`);
+    assert.equal(
+      out7.includes("[REDACTED_SECRET]"),
+      true,
+      `A-9 7-wrap missing marker (trunc=${truncatedTail}): ${out7}`,
+    );
+    assert.doesNotThrow(
+      () => JSON.parse(out7),
+      `A-9 7-wrap invalid JSON (trunc=${truncatedTail}): ${out7}`,
+    );
+    assert.equal(
+      scrubSecretStrings(out7, { truncatedTail }),
+      out7,
+      `A-9 7-wrap non-idempotent (trunc=${truncatedTail})`,
+    );
   }
 
   // A-10: benign Windows paths with structural/bool-pred keys keep trailing log lines.
-  check("A-10 Windows tokens count", `Metric "C:\\app\\tokens": 42\nnext line must survive`, [], { keep: ["next line must survive"] });
-  check("A-10 Windows is_token_valid bool", `Check "C:\\app\\is_token_valid": true\nnext line must survive`, [], { keep: ["next line must survive"] });
-  check("A-10 JSON log Windows tokens", `{"log":"Metric \\"C:\\\\app\\\\tokens\\": 42\nstatus=200\n"}`, [], { keep: ["status=200"] });
+  check("A-10 Windows tokens count", `Metric "C:\\app\\tokens": 42\nnext line must survive`, [], {
+    keep: ["next line must survive"],
+  });
+  check(
+    "A-10 Windows is_token_valid bool",
+    `Check "C:\\app\\is_token_valid": true\nnext line must survive`,
+    [],
+    { keep: ["next line must survive"] },
+  );
+  check(
+    "A-10 JSON log Windows tokens",
+    `{"log":"Metric \\"C:\\\\app\\\\tokens\\": 42\nstatus=200\n"}`,
+    [],
+    { keep: ["status=200"] },
+  );
 
   // A-11: mixed benign \t/\r escapes and real secret preserve exact decoded benign prefix.
   const a11_1 = synth("A11_1");
@@ -2967,7 +3769,9 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
     assert.equal(JSON.parse(out1).msg, "a\token ok [REDACTED_SECRET]");
     assert.equal(scrubSecretStrings(out1, { truncatedTail }), out1);
 
-    const out2 = scrubSecretStrings(`{"msg":"a\\routing_key ok password=${a11_2}"}`, { truncatedTail });
+    const out2 = scrubSecretStrings(`{"msg":"a\\routing_key ok password=${a11_2}"}`, {
+      truncatedTail,
+    });
     assert.equal(out2.includes(a11_2), false);
     assert.equal(JSON.parse(out2).msg, "a\routing_key ok [REDACTED_SECRET]");
     assert.equal(scrubSecretStrings(out2, { truncatedTail }), out2);
@@ -2976,28 +3780,57 @@ test("wave2 round19: A-1..A-14 regressions across truncatedTail false/true", () 
   // A-13 & A-14: idempotency on awkward valid JSON and object redactor with embedded JSON in name.
   const a13_1 = synth("A13_1");
   const a13_2 = synth("A13_2");
-  check("A-13 sticky marker valid JSON", `{"log":"x\\"{\\" {\\"token\\":\\"${a13_1}\\"},{\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${a13_2}\\"}"}`, [a13_1, a13_2], { validJson: true });
+  check(
+    "A-13 sticky marker valid JSON",
+    `{"log":"x\\"{\\" {\\"token\\":\\"${a13_1}\\"},{\\"name\\":\\"DB_PASSWORD\\",\\"value\\":\\"${a13_2}\\"}"}`,
+    [a13_1, a13_2],
+    { validJson: true },
+  );
   const a14_1 = synth("A14_1");
   const a14_2 = synth("A14_2");
   const objOut = redactCosmosSecretObject({ name: `prefix {"token":"${a14_1}"}`, value: a14_2 });
-  assert.equal(JSON.stringify(objOut).includes(a14_1), false, `A-14 leaked name token: ${JSON.stringify(objOut)}`);
-  assert.equal(JSON.stringify(objOut).includes(a14_2), false, `A-14 leaked value: ${JSON.stringify(objOut)}`);
+  assert.equal(
+    JSON.stringify(objOut).includes(a14_1),
+    false,
+    `A-14 leaked name token: ${JSON.stringify(objOut)}`,
+  );
+  assert.equal(
+    JSON.stringify(objOut).includes(a14_2),
+    false,
+    `A-14 leaked value: ${JSON.stringify(objOut)}`,
+  );
   assert.deepEqual(redactCosmosSecretObject(objOut), objOut, "A-14 object redactor non-idempotent");
 });
 
 test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () => {
-  const check = (label, input, leaks = [], { validJson = false, keep = [], onlyTruncated = false } = {}) => {
+  const check = (
+    label,
+    input,
+    leaks = [],
+    { validJson = false, keep = [], onlyTruncated = false } = {},
+  ) => {
     const modes = onlyTruncated ? [true] : [false, true];
     for (const truncatedTail of modes) {
       const out = scrubSecretStrings(input, { truncatedTail });
       for (const secret of leaks) {
-        assert.equal(out.includes(secret), false, `${label} (trunc=${truncatedTail}) leaked: ${out}`);
+        assert.equal(
+          out.includes(secret),
+          false,
+          `${label} (trunc=${truncatedTail}) leaked: ${out}`,
+        );
       }
       for (const needle of keep) {
-        assert.equal(out.includes(needle), true, `${label} (trunc=${truncatedTail}) dropped ${needle}: ${out}`);
+        assert.equal(
+          out.includes(needle),
+          true,
+          `${label} (trunc=${truncatedTail}) dropped ${needle}: ${out}`,
+        );
       }
       if (validJson) {
-        assert.doesNotThrow(() => JSON.parse(out), `${label} (trunc=${truncatedTail}) invalid JSON: ${out}`);
+        assert.doesNotThrow(
+          () => JSON.parse(out),
+          `${label} (trunc=${truncatedTail}) invalid JSON: ${out}`,
+        );
       }
       assert.equal(
         scrubSecretStrings(out, { truncatedTail }),
@@ -3049,12 +3882,16 @@ test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () 
         if (isRawEsc && off === 1 && kw.startsWith("\\")) {
           // Literal backslash before escape boundary (in JSON, `\b` cannot be split by `\uXXXX`).
           const piece = `\\\\${bVal}${kw.slice(1)}${sep}${a1}`;
-          check(`A-1 key ${bName} ${kw}@${off}`, `{"${piece}":"${a1Other}","ok":1}`, [a1], { validJson: true });
+          check(`A-1 key ${bName} ${kw}@${off}`, `{"${piece}":"${a1Other}","ok":1}`, [a1], {
+            validJson: true,
+          });
           check(`A-1 val ${bName} ${kw}@${off}`, `{"msg":"${piece}"}`, [a1], { validJson: true });
           continue;
         }
         const piece = `${insertAt(kw, off, bVal)}${sep}${a1}`;
-        const rawKeyJson = isRawEsc ? `{"${piece}":"${a1Other}","ok":1}` : JSON.stringify({ [piece]: a1Other, ok: 1 });
+        const rawKeyJson = isRawEsc
+          ? `{"${piece}":"${a1Other}","ok":1}`
+          : JSON.stringify({ [piece]: a1Other, ok: 1 });
         const rawValJson = isRawEsc ? `{"msg":"${piece}"}` : JSON.stringify({ msg: piece });
         check(`A-1 key ${bName} ${kw}@${off}`, rawKeyJson, [a1], { validJson: true });
         check(`A-1 val ${bName} ${kw}@${off}`, rawValJson, [a1], { validJson: true });
@@ -3064,9 +3901,13 @@ test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () 
     const pemTail = ` PRIVATE KEY${"-----"}\n${a1}\n${"-----"}END PRIVATE KEY${"-----"}`;
     for (let off = 1; off < pemWord.length; off += 1) {
       const piece = insertAt(pemWord, off, bVal) + pemTail;
-      const valJson = isRawEsc ? `{"msg":"${piece.replace(/\n/g, "\\n")}"}` : JSON.stringify({ msg: piece });
+      const valJson = isRawEsc
+        ? `{"msg":"${piece.replace(/\n/g, "\\n")}"}`
+        : JSON.stringify({ msg: piece });
       check(`A-1 pem val ${bName}@${off}`, valJson, [a1], { validJson: true });
-      const keyJson = isRawEsc ? `{"${piece.replace(/\n/g, "\\n")}":"ok"}` : JSON.stringify({ [piece]: "ok" });
+      const keyJson = isRawEsc
+        ? `{"${piece.replace(/\n/g, "\\n")}":"ok"}`
+        : JSON.stringify({ [piece]: "ok" });
       check(`A-1 pem key ${bName}@${off}`, keyJson, [a1], { validJson: true });
     }
     for (let off = 1; off < 4; off += 1) {
@@ -3079,21 +3920,50 @@ test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () 
   }
   check("A-1 key \\token=", `{"\\token=${a1}":"${a1Other}","ok":1}`, [a1], { validJson: true });
   check("A-1 key \\bearer ", `{"\\bearer ${a1}":"${a1Other}"}`, [a1], { validJson: true });
-  check("A-1 key \\routing_key=", `{"\\routing_key=${a1}":"${a1Other}"}`, [a1], { validJson: true });
+  check("A-1 key \\routing_key=", `{"\\routing_key=${a1}":"${a1Other}"}`, [a1], {
+    validJson: true,
+  });
   check("A-1 val \\token_2=", `{"msg":"\\token_2=${a1}"}`, [a1], { validJson: true });
   check("A-1 val \\routing_key_2=", `{"msg":"\\routing_key_2=${a1}"}`, [a1], { validJson: true });
   check("A-6 \\bearer\\token=", `{"msg":"\\bearer\\token=${a1}"}`, [a1], { validJson: true });
   for (const truncatedTail of [false, true]) {
-    const outE000 = scrubSecretStrings(`{"msg":"\ue000a\\token ok password=${a1}"}`, { truncatedTail });
-    assert.equal(outE000.includes(a1), false, `A-6 uE000 leaked (trunc=${truncatedTail}): ${outE000}`);
-    assert.equal(JSON.parse(outE000).msg, "\ue000a\token ok [REDACTED_SECRET]", `A-6 uE000 altered (trunc=${truncatedTail}): ${outE000}`);
-    assert.equal(scrubSecretStrings(outE000, { truncatedTail }), outE000, `A-6 uE000 non-idempotent (trunc=${truncatedTail})`);
+    const outE000 = scrubSecretStrings(`{"msg":"\ue000a\\token ok password=${a1}"}`, {
+      truncatedTail,
+    });
+    assert.equal(
+      outE000.includes(a1),
+      false,
+      `A-6 uE000 leaked (trunc=${truncatedTail}): ${outE000}`,
+    );
+    assert.equal(
+      JSON.parse(outE000).msg,
+      "\ue000a\token ok [REDACTED_SECRET]",
+      `A-6 uE000 altered (trunc=${truncatedTail}): ${outE000}`,
+    );
+    assert.equal(
+      scrubSecretStrings(outE000, { truncatedTail }),
+      outE000,
+      `A-6 uE000 non-idempotent (trunc=${truncatedTail})`,
+    );
   }
 
   // A-3: valid JSON with quote followed by punctuation (', .).
   const a3 = synth("R20A3");
-  check("A-3 trailing squote", `{"log":"\\"{\\\\\\"password\\\\\\":\\\\\\"${a3}\\\\\\",\\\\\\"ok\\\\\\":true}\\""}`.replace(`\\"}"`, `\\"'}"`), [a3], { validJson: true });
-  check("A-3 trailing dot preserves null", `{"log":"body \\"{\\\\\\"password\\\\\\":null,\\\\\\"ok\\\\\\":1}\\"."}`, [], { validJson: true, keep: ["null"] });
+  check(
+    "A-3 trailing squote",
+    `{"log":"\\"{\\\\\\"password\\\\\\":\\\\\\"${a3}\\\\\\",\\\\\\"ok\\\\\\":true}\\""}`.replace(
+      `\\"}"`,
+      `\\"'}"`,
+    ),
+    [a3],
+    { validJson: true },
+  );
+  check(
+    "A-3 trailing dot preserves null",
+    `{"log":"body \\"{\\\\\\"password\\\\\\":null,\\\\\\"ok\\\\\\":1}\\"."}`,
+    [],
+    { validJson: true, keep: ["null"] },
+  );
 
   // A-4: container jump across prefixes, wrappers, and suffixes.
   const a4 = synth("R20A4");
@@ -3103,41 +3973,84 @@ test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () 
   check("A-4 Bearer \\n [[pair]]", `Bearer \n[[${a4Pair}]]`, [a4]);
   check("A-4 Bearer \\n escaped pair", `Bearer \n${a4EscPair}`, [a4]);
   check("A-4 Bearer trn benign", `Bearer trn {"safe":"hello"}`, [], { keep: ['{"safe":"hello"}'] });
-  check("A-4 Bearer json tail", JSON.stringify({ msg: 'Bearer {"a":1}tail' }), [], { validJson: true });
-  for (const prefix of ["password=x,", "Bearer abc", "Bearer `", "password='x'", "token: x|", "is_token=true,"]) {
-    for (const [wName, wrapped] of [["obj", a4Pair], ["arr", `[${a4Pair}]`], ["arr2", `[[${a4Pair}]]`]]) {
+  check("A-4 Bearer json tail", JSON.stringify({ msg: 'Bearer {"a":1}tail' }), [], {
+    validJson: true,
+  });
+  for (const prefix of [
+    "password=x,",
+    "Bearer abc",
+    "Bearer `",
+    "password='x'",
+    "token: x|",
+    "is_token=true,",
+  ]) {
+    for (const [wName, wrapped] of [
+      ["obj", a4Pair],
+      ["arr", `[${a4Pair}]`],
+      ["arr2", `[[${a4Pair}]]`],
+    ]) {
       for (const suffix of ["", "tail", "`", "."]) {
-        check(`A-4 ${prefix} ${wName} + ${JSON.stringify(suffix)}`, `${prefix}${wrapped}${suffix}`, [a4]);
+        check(
+          `A-4 ${prefix} ${wName} + ${JSON.stringify(suffix)}`,
+          `${prefix}${wrapped}${suffix}`,
+          [a4],
+        );
       }
     }
   }
-  check("A-4 url quote container", `"token":"${a4}"{"a":1}"https://u:p@host.example/{"name": "DB_PASSWORD", "value": "${a4b}"}"`, [a4, a4b]);
-  check("A-4 squote is_token pair Bearer", `'is_token=true{'name':'DB_PASSWORD','value':'${a4}'}Bearer ${a4b}`, [a4, a4b]);
+  check(
+    "A-4 url quote container",
+    `"token":"${a4}"{"a":1}"https://u:p@host.example/{"name": "DB_PASSWORD", "value": "${a4b}"}"`,
+    [a4, a4b],
+  );
+  check(
+    "A-4 squote is_token pair Bearer",
+    `'is_token=true{'name':'DB_PASSWORD','value':'${a4}'}Bearer ${a4b}`,
+    [a4, a4b],
+  );
 
   // A-5 & A-9: PEM end boundary and container end boundary before credential.
   const a5 = synth("R20A5");
   const a9 = synth("R20A9");
-  check("A-5 PEM END directly before password=", `${synthPem("PRIVATE KEY", a5)}password=${a5}`, [a5]);
+  check("A-5 PEM END directly before password=", `${synthPem("PRIVATE KEY", a5)}password=${a5}`, [
+    a5,
+  ]);
   check("A-9 password container before Bearer", `password: {"a":1}Bearer ${a9}`, [a9]);
 
   // A-7: stronger key class between original and shown key (object redactor + JSON text).
   const a7 = synth("R20A7");
   const a7ObjIn = { [JSON.stringify({ access_key: "alpha" })]: a7 };
   const a7ObjOut = redactCosmosSecretObject(a7ObjIn);
-  assert.equal(JSON.stringify(a7ObjOut).includes(a7), false, `A-7 obj leaked: ${JSON.stringify(a7ObjOut)}`);
+  assert.equal(
+    JSON.stringify(a7ObjOut).includes(a7),
+    false,
+    `A-7 obj leaked: ${JSON.stringify(a7ObjOut)}`,
+  );
   assert.deepEqual(redactCosmosSecretObject(a7ObjOut), a7ObjOut, "A-7 obj non-idempotent");
-  check("A-7 JSON text embedded access_key key", JSON.stringify(a7ObjIn), [a7], { validJson: true });
+  check("A-7 JSON text embedded access_key key", JSON.stringify(a7ObjIn), [a7], {
+    validJson: true,
+  });
   check("A-7 \\bearer X\\\\tokens: 5", `{"\\bearer X\\\\tokens": 5}`, [], { validJson: true });
 
   // A-8: loose marker followed by trailing secret.
   const a8_1 = synth("R20A81");
   const a8_2 = synth("R20A82");
-  check("A-8 broken pair value [REDACTED] secret", `{ BROKEN, "name": "DB_PASSWORD", "value": [REDACTED] ${a8_1} }`, [a8_1]);
-  check("A-8 broken \\u0070assword marker secret", `{ BROKEN, "\\u0070assword": "[REDACTED]" ${a8_2} }`, [a8_2]);
+  check(
+    "A-8 broken pair value [REDACTED] secret",
+    `{ BROKEN, "name": "DB_PASSWORD", "value": [REDACTED] ${a8_1} }`,
+    [a8_1],
+  );
+  check(
+    "A-8 broken \\u0070assword marker secret",
+    `{ BROKEN, "\\u0070assword": "[REDACTED]" ${a8_2} }`,
+    [a8_2],
+  );
 
   // A-11: truncated quoted JSON with value field.
   const a11 = synth("R20A11");
-  check("A-11 truncated quoted JSON value", `INFO "{\n "value": "${a11}",\n `, [a11], { onlyTruncated: true });
+  check("A-11 truncated quoted JSON value", `INFO "{\n "value": "${a11}",\n `, [a11], {
+    onlyTruncated: true,
+  });
 
   // fuzz-v3: split control escape + Unicode invisible escape in same JSON key.
   const f1 = synth("R20F1");
@@ -3145,7 +4058,14 @@ test("wave2 round20: A-1..A-12 regressions across truncatedTail false/true", () 
   const f3 = synth("R20F3");
   const f4 = synth("R20F4");
   check("fuzz-v3 key \\beare\\u200br", `{"\\beare\\u200br":"${f1}"}`, [f1], { validJson: true });
-  check("fuzz-v3 key \\routin\\u200bg_key", `{"\\routin\\u200bg_key":"${f2}"}`, [f2], { validJson: true });
+  check("fuzz-v3 key \\routin\\u200bg_key", `{"\\routin\\u200bg_key":"${f2}"}`, [f2], {
+    validJson: true,
+  });
   check("fuzz-v3 key \\toke\\u200bn", `{"\\toke\\u200bn":"${f3}"}`, [f3], { validJson: true });
-  check("fuzz-v3 nested key \\beare\\u200br", JSON.stringify({ k: `{"\\beare\\u200br":"${f4}"}` }), [f4], { validJson: true });
+  check(
+    "fuzz-v3 nested key \\beare\\u200br",
+    JSON.stringify({ k: `{"\\beare\\u200br":"${f4}"}` }),
+    [f4],
+    { validJson: true },
+  );
 });

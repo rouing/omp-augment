@@ -120,7 +120,11 @@ export function shouldSuppressErrorBody(endpoint: string): boolean {
   return SUPPRESS_ERROR_BODY_PREFIXES.some((prefix) => endpoint.startsWith(prefix));
 }
 
-export const PROTOTYPE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+export const PROTOTYPE_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 const EXECUTION_ENV_BY_NAME: Readonly<Record<string, CosmosExecutionEnvironment>> = {
   CLI: "CLI",
@@ -162,7 +166,11 @@ export interface CosmosRawResponse {
 export interface CosmosTransport {
   readonly tenantOrigin: string;
   postJson: (endpoint: string, body: JsonRecord, opts: CosmosPostOptions) => Promise<JsonRecord>;
-  postUnknown: (endpoint: string, body: JsonRecord, options?: CosmosPostOptions) => Promise<unknown>;
+  postUnknown: (
+    endpoint: string,
+    body: JsonRecord,
+    options?: CosmosPostOptions,
+  ) => Promise<unknown>;
   postRaw: (
     endpoint: string,
     body: string | ReadableStream<Uint8Array>,
@@ -245,7 +253,9 @@ export function asStringArray(value: unknown): string[] {
 export function asStringRecord(value: unknown): Record<string, string> {
   if (!isRecord(value)) return {};
   return Object.fromEntries(
-    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
   );
 }
 
@@ -260,15 +270,29 @@ export function lookupString(obj: JsonRecord, keys: readonly string[]): string |
   return asRawString(lookupField(obj, keys));
 }
 
-export function classifyHttpStatus(status: number): { code: string; hint: string; retryable: boolean } {
-  if (status === 401) return { code: "UNAUTHORIZED", hint: "Run 'omp login augment' and retry.", retryable: false };
-  if (status === 403) return { code: "FORBIDDEN", hint: "Insufficient role or tenant access.", retryable: false };
-  if (status === 404) return { code: "NOT_FOUND", hint: "Resource not found or feature disabled.", retryable: false };
-  if (status === 409) return { code: "CONFLICT", hint: "Request conflicted with current state.", retryable: false };
-  if (status === 400 || status === 422) return { code: "BAD_REQUEST", hint: "Request rejected as invalid.", retryable: false };
-  if (status === 429) return { code: "RATE_LIMITED", hint: "Rate limited; retry later.", retryable: true };
+export function classifyHttpStatus(status: number): {
+  code: string;
+  hint: string;
+  retryable: boolean;
+} {
+  if (status === 401)
+    return { code: "UNAUTHORIZED", hint: "Run 'omp login augment' and retry.", retryable: false };
+  if (status === 403)
+    return { code: "FORBIDDEN", hint: "Insufficient role or tenant access.", retryable: false };
+  if (status === 404)
+    return { code: "NOT_FOUND", hint: "Resource not found or feature disabled.", retryable: false };
+  if (status === 409)
+    return { code: "CONFLICT", hint: "Request conflicted with current state.", retryable: false };
+  if (status === 400 || status === 422)
+    return { code: "BAD_REQUEST", hint: "Request rejected as invalid.", retryable: false };
+  if (status === 429)
+    return { code: "RATE_LIMITED", hint: "Rate limited; retry later.", retryable: true };
   if (status >= 500) {
-    return { code: "SERVER_ERROR", hint: "Cosmos service error.", retryable: RETRYABLE_HTTP_STATUSES.has(status) };
+    return {
+      code: "SERVER_ERROR",
+      hint: "Cosmos service error.",
+      retryable: RETRYABLE_HTTP_STATUSES.has(status),
+    };
   }
   return { code: "HTTP_ERROR", hint: `Unexpected HTTP status ${status}.`, retryable: false };
 }
@@ -276,7 +300,10 @@ export function classifyHttpStatus(status: number): { code: string; hint: string
 export function normalizeAgentStatus(raw: unknown): CosmosAgentStatus {
   if (typeof raw === "number") return COSMOS_AGENT_STATUSES[raw] ?? "UNKNOWN";
   if (typeof raw === "string") {
-    const trimmed = raw.trim().toUpperCase().replace(/^CLOUD_AGENT_STATUS_/, "");
+    const trimmed = raw
+      .trim()
+      .toUpperCase()
+      .replace(/^CLOUD_AGENT_STATUS_/, "");
     return COSMOS_AGENT_STATUSES.find((status) => status === trimmed) ?? "UNKNOWN";
   }
   return "UNKNOWN";
@@ -295,7 +322,10 @@ export function normalizeScope(raw: unknown): CosmosScope {
 export function normalizeExecutionEnvironment(raw: unknown): CosmosExecutionEnvironment {
   if (typeof raw === "number") return COSMOS_EXECUTION_ENV_BY_CODE[raw] ?? "unspecified";
   if (typeof raw === "string") {
-    const upper = raw.trim().toUpperCase().replace(/^AGENT_EXECUTION_ENVIRONMENT_/, "");
+    const upper = raw
+      .trim()
+      .toUpperCase()
+      .replace(/^AGENT_EXECUTION_ENVIRONMENT_/, "");
     return EXECUTION_ENV_BY_NAME[upper] ?? "unspecified";
   }
   return "unspecified";
@@ -378,8 +408,10 @@ export function parseVmConfig(raw: unknown): CosmosVmConfig | undefined {
     memoryMib: asNumber(raw.memory_mib) ?? (resources ? asNumber(resources.memory_mib) : undefined),
     timeoutSeconds: asNumber(raw.timeout_seconds),
     idleTimeoutSeconds: asNumber(raw.idle_timeout_seconds),
-    installGitCredentials: typeof raw.install_git_credentials === "boolean" ? raw.install_git_credentials : undefined,
-    installUserSecrets: typeof raw.install_user_secrets === "boolean" ? raw.install_user_secrets : undefined,
+    installGitCredentials:
+      typeof raw.install_git_credentials === "boolean" ? raw.install_git_credentials : undefined,
+    installUserSecrets:
+      typeof raw.install_user_secrets === "boolean" ? raw.install_user_secrets : undefined,
     cloneRepos: parseCloneRepos(raw.clone_repos),
     envVarNames: extractEnvVarNames(raw.environment_variables),
   };
@@ -391,10 +423,13 @@ export function parseSessionConfig(raw: unknown): CosmosSessionConfig | undefine
     model: asString(raw.model),
     reasoningEffort: asString(raw.reasoning_effort),
     includeDefaultSystemPrompt:
-      typeof raw.include_default_system_prompt === "boolean" ? raw.include_default_system_prompt : undefined,
+      typeof raw.include_default_system_prompt === "boolean"
+        ? raw.include_default_system_prompt
+        : undefined,
     systemPrompt: asRawString(raw.system_prompt),
     visibility: asString(raw.visibility),
-    autoCleanupOnIdle: typeof raw.auto_cleanup_on_idle === "boolean" ? raw.auto_cleanup_on_idle : undefined,
+    autoCleanupOnIdle:
+      typeof raw.auto_cleanup_on_idle === "boolean" ? raw.auto_cleanup_on_idle : undefined,
   };
 }
 
@@ -402,12 +437,20 @@ export function parseExpertConfig(raw: unknown): CosmosExpertConfig | undefined 
   if (!isRecord(raw)) return undefined;
   const routing = isRecord(raw.routing_target) ? raw.routing_target : undefined;
   const poolId = routing ? asString(routing.pool_id) : undefined;
-  const daemonVmId = poolId ? undefined : ((routing ? asString(routing.daemon_vm_id) : undefined) ?? asString(raw.daemon_vm_id));
+  const daemonVmId = poolId
+    ? undefined
+    : ((routing ? asString(routing.daemon_vm_id) : undefined) ?? asString(raw.daemon_vm_id));
   const builtinCapabilities = Array.isArray(raw.builtin_capabilities)
-    ? raw.builtin_capabilities.filter((item): item is string | number => typeof item === "string" || typeof item === "number").map(String)
+    ? raw.builtin_capabilities
+        .filter(
+          (item): item is string | number => typeof item === "string" || typeof item === "number",
+        )
+        .map(String)
     : [];
   const tags = asStringRecord(raw.tags);
-  const mcpConfigIds = Array.isArray(raw.mcp_config_ids) ? asStringArray(raw.mcp_config_ids) : undefined;
+  const mcpConfigIds = Array.isArray(raw.mcp_config_ids)
+    ? asStringArray(raw.mcp_config_ids)
+    : undefined;
   const skillPins: CosmosSkillPins | undefined =
     raw.has_skill_pins === true
       ? { skillIds: asStringArray(raw.skill_ids), onlyPinned: raw.only_pinned_skills === true }
@@ -417,7 +460,9 @@ export function parseExpertConfig(raw: unknown): CosmosExpertConfig | undefined 
     description: asRawString(raw.description),
     initialMessages: asStringArray(raw.initial_messages),
     builtinCapabilities,
-    capabilityNames: Array.isArray(raw.capability_names) ? asStringArray(raw.capability_names) : undefined,
+    capabilityNames: Array.isArray(raw.capability_names)
+      ? asStringArray(raw.capability_names)
+      : undefined,
     useAllBuiltinCapabilities: raw.use_all_builtin_capabilities === true,
     capabilityInstanceIds: asStringArray(raw.capability_instance_ids),
     sessionConfig: parseSessionConfig(raw.session_config),
@@ -477,7 +522,10 @@ export function parseAgent(raw: unknown): CosmosAgent {
     daemonPoolId: asString(obj.daemon_pool_id),
     parentAgentId: asString(obj.parent_agent_id),
     archived: typeof obj.archived === "boolean" ? obj.archived : undefined,
-    executionEnvironment: obj.execution_environment === undefined ? undefined : normalizeExecutionEnvironment(obj.execution_environment),
+    executionEnvironment:
+      obj.execution_environment === undefined
+        ? undefined
+        : normalizeExecutionEnvironment(obj.execution_environment),
     residentId: asString(obj.resident_id),
     vmStatus: asString(obj.vm_status),
     vmErrorMessage: asString(obj.vm_error_message),
@@ -489,8 +537,10 @@ function lookupWireField(obj: JsonRecord, snake: string, alias?: string): unknow
   const pascal = `${camel[0]?.toUpperCase() ?? ""}${camel.slice(1)}`;
   if (Object.hasOwn(obj, snake) && obj[snake] !== undefined) return obj[snake];
   if (camel !== snake && Object.hasOwn(obj, camel) && obj[camel] !== undefined) return obj[camel];
-  if (pascal !== camel && Object.hasOwn(obj, pascal) && obj[pascal] !== undefined) return obj[pascal];
-  if (alias !== undefined && Object.hasOwn(obj, alias) && obj[alias] !== undefined) return obj[alias];
+  if (pascal !== camel && Object.hasOwn(obj, pascal) && obj[pascal] !== undefined)
+    return obj[pascal];
+  if (alias !== undefined && Object.hasOwn(obj, alias) && obj[alias] !== undefined)
+    return obj[alias];
   return undefined;
 }
 
@@ -517,9 +567,14 @@ export function parseContentBlock(raw: unknown): CosmosContentBlock | null {
     const toolUseId = lookupWireString(toolUse, "tool_use_id", "id") ?? "";
     const toolName = lookupWireString(toolUse, "tool_name", "name") ?? "";
     const rawInput = lookupWireField(toolUse, "input_json", "input");
-    const inputJson = typeof rawInput === "string"
-      ? (rawInput.trim().length > 0 ? rawInput : "{}")
-      : rawInput === undefined ? "{}" : JSON.stringify(rawInput);
+    const inputJson =
+      typeof rawInput === "string"
+        ? rawInput.trim().length > 0
+          ? rawInput
+          : "{}"
+        : rawInput === undefined
+          ? "{}"
+          : JSON.stringify(rawInput);
     if (!toolUseId && !toolName) return null;
     return { kind: "tool_use", toolUseId, toolName, inputJson };
   }
@@ -587,18 +642,30 @@ export function parseMessage(raw: unknown): CosmosMessage {
 }
 
 const VM_CONFIG_RECOGNIZED_KEYS: readonly string[] = [
-  "base_image", "baseImage",
-  "base_image_id", "baseImageId",
-  "snapshot_id", "snapshotId",
-  "image_source", "imageSource",
-  "cpu_cores", "cpuCores",
-  "memory_mib", "memoryMib",
-  "timeout_seconds", "timeoutSeconds",
-  "idle_timeout_seconds", "idleTimeoutSeconds",
-  "install_git_credentials", "installGitCredentials",
-  "install_user_secrets", "installUserSecrets",
-  "clone_repos", "cloneRepos",
-  "env_vars", "envVars",
+  "base_image",
+  "baseImage",
+  "base_image_id",
+  "baseImageId",
+  "snapshot_id",
+  "snapshotId",
+  "image_source",
+  "imageSource",
+  "cpu_cores",
+  "cpuCores",
+  "memory_mib",
+  "memoryMib",
+  "timeout_seconds",
+  "timeoutSeconds",
+  "idle_timeout_seconds",
+  "idleTimeoutSeconds",
+  "install_git_credentials",
+  "installGitCredentials",
+  "install_user_secrets",
+  "installUserSecrets",
+  "clone_repos",
+  "cloneRepos",
+  "env_vars",
+  "envVars",
   "environment_variables",
 ];
 
@@ -746,7 +813,8 @@ export function parseResidentConfig(raw: unknown): CosmosResidentConfig | undefi
 export function parseResident(raw: unknown): CosmosResident {
   const obj = isRecord(raw) ? raw : {};
   const presenceStatus = isRecord(obj.presence_status) ? obj.presence_status : undefined;
-  const slackStatus = presenceStatus && isRecord(presenceStatus.slack) ? presenceStatus.slack : undefined;
+  const slackStatus =
+    presenceStatus && isRecord(presenceStatus.slack) ? presenceStatus.slack : undefined;
   return {
     residentId: asRawString(obj.resident_id) ?? "",
     scope: normalizeScope(obj.scope),
@@ -822,7 +890,11 @@ export function makeNotFoundError(kind: string, id: string, endpoint: string): C
 }
 
 /** Builds a non-retryable `INVALID_RESPONSE` {@link CosmosApiError} for malformed or unexpected server payloads. */
-export function makeInvalidResponseError(message: string, status: number, endpoint: string): CosmosApiError {
+export function makeInvalidResponseError(
+  message: string,
+  status: number,
+  endpoint: string,
+): CosmosApiError {
   return new CosmosApiError({
     message,
     status,
@@ -833,7 +905,11 @@ export function makeInvalidResponseError(message: string, status: number, endpoi
 }
 
 /** Builds a non-retryable `INVALID_INPUT` {@link CosmosApiError} with `notDispatched: true` (default HTTP status 400). */
-export function makeValidationError(message: string, endpoint: string, status = 400): CosmosApiError {
+export function makeValidationError(
+  message: string,
+  endpoint: string,
+  status = 400,
+): CosmosApiError {
   return new CosmosApiError({
     message,
     status,
@@ -867,9 +943,7 @@ export function parsePostWriteResponse<T>(parse: () => T): T {
     ) {
       const suffix = err.remoteDetail ? ` — ${err.remoteDetail}` : "";
       const baseMessage =
-        suffix && err.message.endsWith(suffix)
-          ? err.message.slice(0, -suffix.length)
-          : err.message;
+        suffix && err.message.endsWith(suffix) ? err.message.slice(0, -suffix.length) : err.message;
       const message = baseMessage.includes(POST_WRITE_HINT)
         ? baseMessage
         : `${baseMessage} ${POST_WRITE_HINT}`;
@@ -925,7 +999,11 @@ export function assertStructuralVfsPath(rawPath: string, endpoint: string): void
   }
 }
 
-export function makeConflictError(message: string, endpoint: string, notDispatched?: boolean): CosmosApiError {
+export function makeConflictError(
+  message: string,
+  endpoint: string,
+  notDispatched?: boolean,
+): CosmosApiError {
   return new CosmosApiError({
     message,
     status: 409,
@@ -962,7 +1040,11 @@ function validateSingleLine(
   }
   const trimmed = raw.trim();
   if (opts.required && trimmed.length === 0) {
-    throw makeValidationError(`Invalid ${field}: must be non-empty single-line text.`, endpoint, opts.status);
+    throw makeValidationError(
+      `Invalid ${field}: must be non-empty single-line text.`,
+      endpoint,
+      opts.status,
+    );
   }
   if (opts.maxChars !== undefined && trimmed.length > opts.maxChars) {
     throw makeValidationError(
@@ -975,12 +1057,22 @@ function validateSingleLine(
 }
 
 /** Validates a required single-line string (optional `maxChars` cap); throws `INVALID_INPUT` when missing or invalid. */
-export function requireSingleLineText(raw: unknown, field: string, endpoint: string, maxChars?: number): string {
+export function requireSingleLineText(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+  maxChars?: number,
+): string {
   return validateSingleLine(raw, field, endpoint, { required: true, maxChars });
 }
 
 /** Validates an optional single-line string (optional `maxChars` cap); returns `""` when absent. */
-export function validateSingleLineText(raw: unknown, field: string, endpoint: string, maxChars?: number): string {
+export function validateSingleLineText(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+  maxChars?: number,
+): string {
   return validateSingleLine(raw, field, endpoint, { maxChars });
 }
 
@@ -1014,7 +1106,8 @@ const WHITESPACE_RE = /\s/;
 
 /** Returns `true` for non-empty `https:` URLs with a hostname and no whitespace, control chars, or userinfo. */
 export function isValidHttpsUrl(raw: string): boolean {
-  if (raw.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(raw) || WHITESPACE_RE.test(raw)) return false;
+  if (raw.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(raw) || WHITESPACE_RE.test(raw))
+    return false;
   try {
     const parsed = new URL(raw);
     return (
@@ -1071,7 +1164,11 @@ export function validateIdempotencyKey(raw: unknown, endpoint: string): string {
  * text without control/invisible characters, and values must be single-line strings without
  * control/invisible characters or newlines. Throws `INVALID_INPUT` on violation.
  */
-export function validateTagRecord(raw: unknown, field: string, endpoint: string): Record<string, string> {
+export function validateTagRecord(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+): Record<string, string> {
   if (!isPlainObject(raw)) {
     throw makeValidationError(`Invalid ${field}: expected a plain object.`, endpoint);
   }
@@ -1148,13 +1245,22 @@ export function validateEnvVarUpserts(
     }
     const name = validateEnvVarName(entry.name, endpoint);
     if (seen.has(name)) {
-      throw makeInputError(`Duplicate environment variable name in envVarUpserts: ${name}.`, endpoint);
+      throw makeInputError(
+        `Duplicate environment variable name in envVarUpserts: ${name}.`,
+        endpoint,
+      );
     }
     if (typeof entry.value !== "string") {
-      throw makeInputError(`Invalid environment variable value for ${name}: expected a string.`, endpoint);
+      throw makeInputError(
+        `Invalid environment variable value for ${name}: expected a string.`,
+        endpoint,
+      );
     }
     if (REDACTION_MARKER_RE.test(entry.value)) {
-      throw makeInputError("Refusing to write redacted placeholder as environment variable value.", endpoint);
+      throw makeInputError(
+        "Refusing to write redacted placeholder as environment variable value.",
+        endpoint,
+      );
     }
     seen.add(name);
     out.push({ name, value: entry.value });
@@ -1422,7 +1528,11 @@ export function requireEntityRecord(
     throw makeNotFoundError(kind, expectedId, endpoint);
   }
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError(`Cosmos ${kind} response was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos ${kind} response was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   requireResponseId(raw[idField], expectedId, kind, endpoint);
   return raw;
@@ -1481,7 +1591,11 @@ export async function fetchResourceVersion<T extends { readonly resourceVersion:
   opts: FetchResourceVersionOptions<T>,
 ): Promise<T> {
   const id = requireSingleLineText(opts.id, opts.idParam, opts.endpoint);
-  const resourceVersion = requireNonNegativeSafeInt(opts.resourceVersion, "resourceVersion", opts.endpoint);
+  const resourceVersion = requireNonNegativeSafeInt(
+    opts.resourceVersion,
+    "resourceVersion",
+    opts.endpoint,
+  );
   const data = await transport.postJson(
     opts.endpoint,
     { [opts.idField]: id, resource_version: resourceVersion },

@@ -56,10 +56,7 @@ import { createCosmosCommandHandler } from "../../cosmos/ui.ts";
 import { parseCosmosCommandArgs } from "../../cosmos/ui/hub.ts";
 import { runRenameSession } from "../../cosmos/ui/sessions.ts";
 import { createVfsKbFlows } from "../../cosmos/ui/vfs-kb.ts";
-import {
-  isDeniedLlmUploadPath,
-  readLocalFileForLlmUpload,
-} from "../../cosmos/uploads.ts";
+import { isDeniedLlmUploadPath, readLocalFileForLlmUpload } from "../../cosmos/uploads.ts";
 import { OVERSIZED_URL_MARKER } from "../../cosmos/tools-shared.ts";
 import {
   SYNTHETIC_CREDS,
@@ -213,7 +210,13 @@ test("sessions extras: updateSessionTag set/delete validation, wire body, and ag
   });
 
   await assert.rejects(
-    () => updateSessionTag(transport, { agentId: SYNTHETIC_IDS.agent, key: "env", value: "x", delete: true }),
+    () =>
+      updateSessionTag(transport, {
+        agentId: SYNTHETIC_IDS.agent,
+        key: "env",
+        value: "x",
+        delete: true,
+      }),
     /must be omitted or empty/i,
   );
   await assert.rejects(
@@ -221,7 +224,8 @@ test("sessions extras: updateSessionTag set/delete validation, wire body, and ag
     /Invalid value/i,
   );
   await assert.rejects(
-    () => updateSessionTag(transport, { agentId: SYNTHETIC_IDS.agent, key: "env", value: "bad\nline" }),
+    () =>
+      updateSessionTag(transport, { agentId: SYNTHETIC_IDS.agent, key: "env", value: "bad\nline" }),
     /Invalid value/i,
   );
 
@@ -229,7 +233,12 @@ test("sessions extras: updateSessionTag set/delete validation, wire body, and ag
     postJson: async () => ({ agent: { agent_id: "other-agent" } }),
   });
   await assert.rejects(
-    () => updateSessionTag(mismatched.transport, { agentId: SYNTHETIC_IDS.agent, key: "k", value: "v" }),
+    () =>
+      updateSessionTag(mismatched.transport, {
+        agentId: SYNTHETIC_IDS.agent,
+        key: "k",
+        value: "v",
+      }),
     /mismatched agent_id/i,
   );
 });
@@ -283,7 +292,8 @@ test("sessions extras: requestSessionMcpServer and refreshGitCredentials invaria
   ]) {
     const realTransport = createCosmosTransport({
       credentials: SYNTHETIC_CREDS,
-      fetchImpl: async () => new Response(body, { status: 200, headers: { "Content-Type": contentType } }),
+      fetchImpl: async () =>
+        new Response(body, { status: 200, headers: { "Content-Type": contentType } }),
     });
     const okRes = await refreshGitCredentials(realTransport, {
       agentId: SYNTHETIC_IDS.agent,
@@ -310,7 +320,8 @@ test("sessions extras: requestSessionMcpServer and refreshGitCredentials invaria
   );
   const streamTransport = createCosmosTransport({
     credentials: SYNTHETIC_CREDS,
-    fetchImpl: async () => new Response(oversizedStream, { status: 200, headers: { "Content-Type": "text/plain" } }),
+    fetchImpl: async () =>
+      new Response(oversizedStream, { status: 200, headers: { "Content-Type": "text/plain" } }),
   });
   const streamRes = await refreshGitCredentials(streamTransport, {
     agentId: SYNTHETIC_IDS.agent,
@@ -333,10 +344,7 @@ test("sessions extras: requestSessionMcpServer and refreshGitCredentials invaria
     { agentId: "a".repeat(257) },
     { agentId: "a", owner: "x".repeat(257) },
   ]) {
-    await assert.rejects(
-      () => refreshGitCredentials(transport, badField),
-      /exceeds 256 bytes/i,
-    );
+    await assert.rejects(() => refreshGitCredentials(transport, badField), /exceeds 256 bytes/i);
   }
 });
 
@@ -378,10 +386,17 @@ test("cosmos_session_ops: all 7 actions, no unarchive, no host param, attachment
     },
   });
 
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: fake.transportFactory,
-  getAttachment: () => attached,
-  onAttachment: (entry) => { syncedEntries.push(entry); }, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: fake.transportFactory,
+      getAttachment: () => attached,
+      onAttachment: (entry) => {
+        syncedEntries.push(entry);
+      },
+    }),
+  );
 
   const tool = mock.state.tools.get("cosmos_session_ops");
   assert.ok(tool);
@@ -407,13 +422,95 @@ test("cosmos_session_ops: all 7 actions, no unarchive, no host param, attachment
     },
   });
 
-  assert.equal((await tool.execute("t1", { action: "pin", agentId: SYNTHETIC_IDS.agent }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t2", { action: "unpin", agentId: SYNTHETIC_IDS.agent }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t3", { action: "set_model", agentId: SYNTHETIC_IDS.agent, model: "model-synth-2" }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t4", { action: "set_tag", agentId: SYNTHETIC_IDS.agent, key: "team", value: "core" }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t5", { action: "delete_tag", agentId: SYNTHETIC_IDS.agent, key: "team" }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t6", { action: "request_mcp_server", agentId: SYNTHETIC_IDS.agent, mcpConfigId: "mcp-1" }, undefined, undefined, ctx)).isError, undefined);
-  assert.equal((await tool.execute("t7", { action: "refresh_git_credentials", daemonVmId: SYNTHETIC_IDS.daemon, owner: "synth-org", skipCache: true }, undefined, undefined, ctx)).isError, undefined);
+  assert.equal(
+    (
+      await tool.execute(
+        "t1",
+        { action: "pin", agentId: SYNTHETIC_IDS.agent },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      await tool.execute(
+        "t2",
+        { action: "unpin", agentId: SYNTHETIC_IDS.agent },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      await tool.execute(
+        "t3",
+        { action: "set_model", agentId: SYNTHETIC_IDS.agent, model: "model-synth-2" },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      await tool.execute(
+        "t4",
+        { action: "set_tag", agentId: SYNTHETIC_IDS.agent, key: "team", value: "core" },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      await tool.execute(
+        "t5",
+        { action: "delete_tag", agentId: SYNTHETIC_IDS.agent, key: "team" },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      await tool.execute(
+        "t6",
+        { action: "request_mcp_server", agentId: SYNTHETIC_IDS.agent, mcpConfigId: "mcp-1" },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      await tool.execute(
+        "t7",
+        {
+          action: "refresh_git_credentials",
+          daemonVmId: SYNTHETIC_IDS.daemon,
+          owner: "synth-org",
+          skipCache: true,
+        },
+        undefined,
+        undefined,
+        ctx,
+      )
+    ).isError,
+    undefined,
+  );
 
   assert.equal(syncedEntries.length, 1);
   assert.equal(syncedEntries[0].model, "model-synth-2");
@@ -434,7 +531,11 @@ test("cosmos_session_ops: all 7 actions, no unarchive, no host param, attachment
 
   const badXor = await tool.execute(
     "t9",
-    { action: "refresh_git_credentials", agentId: SYNTHETIC_IDS.agent, daemonVmId: SYNTHETIC_IDS.daemon },
+    {
+      action: "refresh_git_credentials",
+      agentId: SYNTHETIC_IDS.agent,
+      daemonVmId: SYNTHETIC_IDS.daemon,
+    },
     undefined,
     undefined,
     ctx,
@@ -466,7 +567,10 @@ test("vfs path validation: rejects traversal/drive/backslash/control/overflow an
   assert.equal(validateVfsPathPrefix("docs/"), "docs/");
   assert.throws(() => validateVfsPathPrefix("/"), /empty|relative/i);
   assert.throws(() => validateVfsPathPrefix("docs//"), /empty segments/i);
-  assert.deepEqual(validateVfsScope({ filesystemId: "tenant" }), { filesystemId: "org", spaceId: "" });
+  assert.deepEqual(validateVfsScope({ filesystemId: "tenant" }), {
+    filesystemId: "org",
+    spaceId: "",
+  });
   assert.throws(() => validateVfsScope({ filesystemId: "space" }), /spaceId/i);
 });
 
@@ -484,17 +588,22 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
       }
       if (endpoint.endsWith("/fetch-content")) {
         return {
-          files: [{
-            path: "docs/a.md",
-            content: Buffer.from("hello", "utf8").toString("base64"),
-            seq: "42",
-            size: "5",
-            mtime: 1700000001,
-          }],
+          files: [
+            {
+              path: "docs/a.md",
+              content: Buffer.from("hello", "utf8").toString("base64"),
+              seq: "42",
+              size: "5",
+              mtime: 1700000001,
+            },
+          ],
         };
       }
       if (endpoint.endsWith("/list-versioned-files")) {
-        return { files: [{ path: "docs/a.md", version_count: 3, latest_timestamp: "t1", deleted: false }], next_page_token: "p2" };
+        return {
+          files: [{ path: "docs/a.md", version_count: 3, latest_timestamp: "t1", deleted: false }],
+          next_page_token: "p2",
+        };
       }
       if (endpoint.endsWith("/list-file-versions")) {
         return { versions: [{ timestamp: "t1", seq: "42", size: "5", modified_by: "user" }] };
@@ -526,10 +635,22 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
       }
       if (endpoint.endsWith("/ensure-file-identity")) {
         if (body.path === "missing-id.md") return { identity: { current_path: "missing-id.md" } };
-        return { identity: { file_id: "fid-1", current_path: "docs/a.md" }, web_app_base_url: "https://tenant-one.augmentcode.com" };
+        return {
+          identity: { file_id: "fid-1", current_path: "docs/a.md" },
+          web_app_base_url: "https://tenant-one.augmentcode.com",
+        };
       }
       if (endpoint.endsWith("/resolve-file-identity")) {
-        return { identity: { filesystem_id: "user", space_id: "", owner_user_id: "u1", current_path: "docs/a.md", deleted: false }, caller_user_id: "u1" };
+        return {
+          identity: {
+            filesystem_id: "user",
+            space_id: "",
+            owner_user_id: "u1",
+            current_path: "docs/a.md",
+            deleted: false,
+          },
+          caller_user_id: "u1",
+        };
       }
       if (endpoint.endsWith("/list-comments")) {
         return {
@@ -569,24 +690,51 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   assert.equal(numChanges.changes[0].size, 8);
 
   const content = await fetchVfsContent(transport, { filesystemId: "user", paths: ["docs/a.md"] });
-  assert.deepEqual(Object.keys(content.files[0]).sort(), ["content", "mtime", "path", "seq", "size"]);
+  assert.deepEqual(Object.keys(content.files[0]).sort(), [
+    "content",
+    "mtime",
+    "path",
+    "seq",
+    "size",
+  ]);
   assert.equal(Buffer.from(content.files[0].content).toString("utf8"), "hello");
   assert.equal(content.files[0].seq, 42);
   assert.equal(content.files[0].size, 5);
   assert.equal(content.files[0].mtime, "1700000001");
 
-  const versioned = await listVfsVersionedFiles(transport, { filesystemId: "user", includeDeleted: true, pathPrefix: "docs/" });
+  const versioned = await listVfsVersionedFiles(transport, {
+    filesystemId: "user",
+    includeDeleted: true,
+    pathPrefix: "docs/",
+  });
   assert.equal(versioned.nextPageToken, "p2");
   assert.equal(versioned.files[0].versionCount, 3);
   assert.equal(calls.at(-1).body.path_prefix, "docs/");
 
-  const versions = await listVfsFileVersions(transport, { filesystemId: "user", path: "docs/a.md" });
+  const versions = await listVfsFileVersions(transport, {
+    filesystemId: "user",
+    path: "docs/a.md",
+  });
   assert.equal(versions.versions[0].seq, 42);
   assert.equal(versions.versions[0].size, 5);
 
-  await readVfsFileVersion(transport, { filesystemId: "user", path: "docs/a.md", timestamp: "t1", seq: 0 });
-  assert.equal("seq" in calls.at(-1).body, false, "seq=0 must be omitted from read-file-version body");
-  const verRead = await readVfsFileVersion(transport, { filesystemId: "user", path: "docs/a.md", timestamp: "t1", seq: 10 });
+  await readVfsFileVersion(transport, {
+    filesystemId: "user",
+    path: "docs/a.md",
+    timestamp: "t1",
+    seq: 0,
+  });
+  assert.equal(
+    "seq" in calls.at(-1).body,
+    false,
+    "seq=0 must be omitted from read-file-version body",
+  );
+  const verRead = await readVfsFileVersion(transport, {
+    filesystemId: "user",
+    path: "docs/a.md",
+    timestamp: "t1",
+    seq: 10,
+  });
   assert.equal(calls.at(-1).body.seq, 10);
   assert.equal(Buffer.from(verRead.content).toString("utf8"), "old");
   assert.equal(verRead.mtime, "1700000002");
@@ -594,33 +742,36 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   // A-14 / S1A-Ctx-2: single-delete matching skip -> MUTATION_REJECTED (unambiguous rejection);
   // malformed or unexpected-path skipped_files -> CONFLICT (ambiguous, notDispatched unset).
   await assert.rejects(
-    () => deleteVfsFile(transport, {
-      filesystemId: "user",
-      modifiedBy: "user",
-      path: "conflict.md",
-      baseSeq: 1,
-    }),
+    () =>
+      deleteVfsFile(transport, {
+        filesystemId: "user",
+        modifiedBy: "user",
+        path: "conflict.md",
+        baseSeq: 1,
+      }),
     (err) => err.code === "MUTATION_REJECTED" && err.notDispatched === undefined,
     "expected MUTATION_REJECTED with notDispatched unset when requested delete path is skipped",
   );
   await assert.rejects(
-    () => deleteVfsFile(transport, {
-      filesystemId: "user",
-      modifiedBy: "user",
-      path: "unexpected.md",
-      baseSeq: 1,
-    }),
+    () =>
+      deleteVfsFile(transport, {
+        filesystemId: "user",
+        modifiedBy: "user",
+        path: "unexpected.md",
+        baseSeq: 1,
+      }),
     (err) => err.code === "CONFLICT" && err.notDispatched === undefined,
     "expected CONFLICT with notDispatched unset for unexpected skipped path",
   );
   for (const badPath of ["skip-null.md", "skip-str.md", "skip-bad-type.md", "skip-bad-obj.md"]) {
     await assert.rejects(
-      () => deleteVfsFile(transport, {
-        filesystemId: "user",
-        modifiedBy: "user",
-        path: badPath,
-        baseSeq: 1,
-      }),
+      () =>
+        deleteVfsFile(transport, {
+          filesystemId: "user",
+          modifiedBy: "user",
+          path: badPath,
+          baseSeq: 1,
+        }),
       (err) => err.code === "CONFLICT" && err.notDispatched === undefined,
       `expected CONFLICT for ${badPath}`,
     );
@@ -656,7 +807,10 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   assert.equal(noNewSeq.newSeq, undefined);
   assert.equal("newSeq" in noNewSeq, false);
 
-  const ensured = await ensureVfsFileIdentity(transport, { filesystemId: "user", path: "docs/a.md" });
+  const ensured = await ensureVfsFileIdentity(transport, {
+    filesystemId: "user",
+    path: "docs/a.md",
+  });
   assert.equal(ensured.fileId, "fid-1");
   await assert.rejects(
     () => ensureVfsFileIdentity(transport, { filesystemId: "user", path: "missing-id.md" }),
@@ -677,7 +831,12 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   // fileId target sends empty filesystem_id/space_id and writes file_id inside event.
   const appended = await appendVfsComment(transport, {
     fileId: "fid-1",
-    event: { kind: VFS_COMMENT_KIND.REACTION, commentId: "c1", reactionEmoji: "🔥", reactionOp: VFS_REACTION_OP.REMOVE },
+    event: {
+      kind: VFS_COMMENT_KIND.REACTION,
+      commentId: "c1",
+      reactionEmoji: "🔥",
+      reactionOp: VFS_REACTION_OP.REMOVE,
+    },
   });
   assert.equal(calls.at(-1).body.filesystem_id, "");
   assert.equal(calls.at(-1).body.space_id, "");
@@ -689,9 +848,17 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
 
   // Wire content edge cases: absent content (allowed size=0/omitted, rejected size>0), malformed base64, and >4 MiB decoded.
   const absentOk = makeMockTransport({
-    postJson: async () => ({ files: [{ path: "empty.txt", seq: 1, size: 0 }, { path: "omitted.txt", seq: 2 }] }),
+    postJson: async () => ({
+      files: [
+        { path: "empty.txt", seq: 1, size: 0 },
+        { path: "omitted.txt", seq: 2 },
+      ],
+    }),
   });
-  const absentRes = await fetchVfsContent(absentOk.transport, { filesystemId: "user", paths: ["empty.txt", "omitted.txt"] });
+  const absentRes = await fetchVfsContent(absentOk.transport, {
+    filesystemId: "user",
+    paths: ["empty.txt", "omitted.txt"],
+  });
   assert.equal(absentRes.files[0].content.byteLength, 0);
   assert.equal(absentRes.files[1].content.byteLength, 0);
 
@@ -714,7 +881,12 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
     postJson: async () => ({ content: "not valid!", seq: 1, size: 3 }),
   });
   await assert.rejects(
-    () => readVfsFileVersion(badVerB64.transport, { filesystemId: "user", path: "bad.txt", timestamp: "t1" }),
+    () =>
+      readVfsFileVersion(badVerB64.transport, {
+        filesystemId: "user",
+        path: "bad.txt",
+        timestamp: "t1",
+      }),
     /Invalid base64/i,
   );
 
@@ -722,9 +894,14 @@ test("vfs json routes: all 10 routes map base64 wire bytes, int64 strings/number
   const bigBytes = Buffer.alloc(4 * 1024 * 1024 + 128, 0x41);
   const bigB64 = bigBytes.toString("base64");
   const bigTransport = makeMockTransport({
-    postJson: async () => ({ files: [{ path: "big.bin", seq: 1, size: bigBytes.byteLength, content: bigB64 }] }),
+    postJson: async () => ({
+      files: [{ path: "big.bin", seq: 1, size: bigBytes.byteLength, content: bigB64 }],
+    }),
   });
-  const bigRes = await fetchVfsContent(bigTransport.transport, { filesystemId: "user", paths: ["big.bin"] });
+  const bigRes = await fetchVfsContent(bigTransport.transport, {
+    filesystemId: "user",
+    paths: ["big.bin"],
+  });
   assert.equal(bigRes.files[0].content.byteLength, bigBytes.byteLength);
 });
 
@@ -739,7 +916,14 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
     postJson: async (endpoint, body) => {
       if (endpoint.endsWith("/append-comment")) {
         wireBodies.push(body);
-        return { event: { ...body.event, event_id: "ev-1", comment_id: body.event.comment_id ?? "c-new", created_at: "2026-01-01T00:00:00Z" } };
+        return {
+          event: {
+            ...body.event,
+            event_id: "ev-1",
+            comment_id: body.event.comment_id ?? "c-new",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        };
       }
       return {};
     },
@@ -750,42 +934,92 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
     {
       label: "kind 1 create (fileId)",
       params: { fileId: "fid-1", event: { kind: 1, body: "Root comment" } },
-      expected: { filesystem_id: "", space_id: "", event: { kind: 1, file_id: "fid-1", body: "Root comment" } },
+      expected: {
+        filesystem_id: "",
+        space_id: "",
+        event: { kind: 1, file_id: "fid-1", body: "Root comment" },
+      },
     },
     {
       label: "kind 1 reply (fileId + parentId)",
       params: { fileId: "fid-1", event: { kind: 1, parentId: "c1", body: "Reply text" } },
-      expected: { filesystem_id: "", space_id: "", event: { kind: 1, parent_id: "c1", file_id: "fid-1", body: "Reply text" } },
+      expected: {
+        filesystem_id: "",
+        space_id: "",
+        event: { kind: 1, parent_id: "c1", file_id: "fid-1", body: "Reply text" },
+      },
     },
     {
       label: "kind 2 edit (path)",
-      params: { filesystemId: "user", path: "docs/note.md", event: { kind: 2, commentId: "c1", body: "Edited text" } },
-      expected: { filesystem_id: "user", space_id: "", event: { kind: 2, comment_id: "c1", path: "docs/note.md", body: "Edited text" } },
+      params: {
+        filesystemId: "user",
+        path: "docs/note.md",
+        event: { kind: 2, commentId: "c1", body: "Edited text" },
+      },
+      expected: {
+        filesystem_id: "user",
+        space_id: "",
+        event: { kind: 2, comment_id: "c1", path: "docs/note.md", body: "Edited text" },
+      },
     },
     {
       label: "kind 3 resolve",
       params: { filesystemId: "user", path: "docs/note.md", event: { kind: 3, commentId: "c1" } },
-      expected: { filesystem_id: "user", space_id: "", event: { kind: 3, comment_id: "c1", path: "docs/note.md" } },
+      expected: {
+        filesystem_id: "user",
+        space_id: "",
+        event: { kind: 3, comment_id: "c1", path: "docs/note.md" },
+      },
     },
     {
       label: "kind 4 delete (fileId)",
       params: { fileId: "fid-1", event: { kind: 4, commentId: "c1" } },
-      expected: { filesystem_id: "", space_id: "", event: { kind: 4, comment_id: "c1", file_id: "fid-1" } },
+      expected: {
+        filesystem_id: "",
+        space_id: "",
+        event: { kind: 4, comment_id: "c1", file_id: "fid-1" },
+      },
     },
     {
       label: "kind 5 reanchor",
-      params: { filesystemId: "user", path: "docs/note.md", event: { kind: 5, commentId: "c1", anchor: { line: 4 } } },
-      expected: { filesystem_id: "user", space_id: "", event: { kind: 5, comment_id: "c1", path: "docs/note.md", anchor: { line: 4 } } },
+      params: {
+        filesystemId: "user",
+        path: "docs/note.md",
+        event: { kind: 5, commentId: "c1", anchor: { line: 4 } },
+      },
+      expected: {
+        filesystem_id: "user",
+        space_id: "",
+        event: { kind: 5, comment_id: "c1", path: "docs/note.md", anchor: { line: 4 } },
+      },
     },
     {
       label: "kind 6 reopen",
       params: { filesystemId: "user", path: "docs/note.md", event: { kind: 6, commentId: "c1" } },
-      expected: { filesystem_id: "user", space_id: "", event: { kind: 6, comment_id: "c1", path: "docs/note.md" } },
+      expected: {
+        filesystem_id: "user",
+        space_id: "",
+        event: { kind: 6, comment_id: "c1", path: "docs/note.md" },
+      },
     },
     {
       label: "kind 7 reaction add",
-      params: { filesystemId: "user", path: "docs/note.md", event: { kind: 7, commentId: "c1", reactionEmoji: "👍", reactionOp: 1 } },
-      expected: { filesystem_id: "user", space_id: "", event: { kind: 7, comment_id: "c1", path: "docs/note.md", reaction_emoji: "👍", reaction_op: 1 } },
+      params: {
+        filesystemId: "user",
+        path: "docs/note.md",
+        event: { kind: 7, commentId: "c1", reactionEmoji: "👍", reactionOp: 1 },
+      },
+      expected: {
+        filesystem_id: "user",
+        space_id: "",
+        event: {
+          kind: 7,
+          comment_id: "c1",
+          path: "docs/note.md",
+          reaction_emoji: "👍",
+          reaction_op: 1,
+        },
+      },
     },
   ];
   for (const wc of wireCases) {
@@ -795,11 +1029,12 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
 
   // path + fileId together rejected.
   await assert.rejects(
-    () => appendVfsComment(rawCommentTransport.transport, {
-      fileId: "fid-1",
-      path: "docs/note.md",
-      event: { kind: 1, body: "nope" },
-    }),
+    () =>
+      appendVfsComment(rawCommentTransport.transport, {
+        fileId: "fid-1",
+        path: "docs/note.md",
+        event: { kind: 1, body: "nope" },
+      }),
     /Cannot combine fileId/i,
   );
 
@@ -815,7 +1050,14 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
       changes: changeEntries,
     }),
     "/cloud-agents/vfs/fetch-content": () => ({
-      files: [{ path: "docs/note.md", content: Buffer.from(readBytes).toString("base64"), seq: 7, size: readBytes.byteLength }],
+      files: [
+        {
+          path: "docs/note.md",
+          content: Buffer.from(readBytes).toString("base64"),
+          seq: 7,
+          size: readBytes.byteLength,
+        },
+      ],
     }),
     "/cloud-agents/vfs/read-file-version": () => ({
       content: Buffer.from(verBytes).toString("base64"),
@@ -824,17 +1066,19 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
       modified_by: "user",
     }),
     "/cloud-agents/vfs/list-comments": () => ({
-      events: [{
-        comment_id: "c1",
-        file_id: "fid-1",
-        author_id: "auth-99",
-        author_display_name: "Bob Reviewer",
-        created_at: "2026-01-02T03:04:05Z",
-        kind: 7,
-        body: "nice",
-        reaction_emoji: "👍",
-        reaction_op: 1,
-      }],
+      events: [
+        {
+          comment_id: "c1",
+          file_id: "fid-1",
+          author_id: "auth-99",
+          author_display_name: "Bob Reviewer",
+          created_at: "2026-01-02T03:04:05Z",
+          kind: 7,
+          body: "nice",
+          reaction_emoji: "👍",
+          reaction_op: 1,
+        },
+      ],
     }),
     "/cloud-agents/vfs/append-comment": (body) => {
       sent.push(body);
@@ -861,8 +1105,13 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
     },
   });
 
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
-  transportFactory: fake.transportFactory, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings({ enableDestructiveAdminTools: true }) }),
+      transportFactory: fake.transportFactory,
+    }),
+  );
 
   const ctx = makeTuiCtx({
     ui: {
@@ -875,7 +1124,13 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
 
   // Verify cosmos_vfs_read frames text, decodes UTF-8, handles binary content, and renders real author fields.
   const vfsRead = mock.state.tools.get("cosmos_vfs_read");
-  const readRes = await vfsRead.execute("r1", { action: "read", filesystemId: "user", path: "docs/note.md" }, undefined, undefined, ctx);
+  const readRes = await vfsRead.execute(
+    "r1",
+    { action: "read", filesystemId: "user", path: "docs/note.md" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal("content" in readRes.details.files[0], false);
   assert.equal(readRes.details.files[0].binary, false);
   assert.match(readRes.details.files[0].contentText, /UNTRUSTED/i);
@@ -883,28 +1138,96 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
 
   readBytes = Buffer.from([0xff, 0xfe, 0x00, 0x80]);
   verBytes = Buffer.from([0xff, 0xfe, 0x00, 0x80]);
-  const binRead = await vfsRead.execute("r1-bin", { action: "read", filesystemId: "user", path: "docs/note.md" }, undefined, undefined, ctx);
+  const binRead = await vfsRead.execute(
+    "r1-bin",
+    { action: "read", filesystemId: "user", path: "docs/note.md" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(binRead.details.files[0].binary, true);
   assert.match(binRead.details.files[0].contentText, /\[binary content: 4 bytes\]/);
-  const binVer = await vfsRead.execute("r2-bin", { action: "read_version", filesystemId: "user", path: "docs/note.md", timestamp: "t1" }, undefined, undefined, ctx);
+  const binVer = await vfsRead.execute(
+    "r2-bin",
+    { action: "read_version", filesystemId: "user", path: "docs/note.md", timestamp: "t1" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(binVer.details.binary, true);
   assert.match(binVer.details.contentText, /\[binary content: 4 bytes\]/);
 
-  const cmRes = await vfsRead.execute("r3", { action: "comments", filesystemId: "user", path: "docs/note.md" }, undefined, undefined, ctx);
+  const cmRes = await vfsRead.execute(
+    "r3",
+    { action: "comments", filesystemId: "user", path: "docs/note.md" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.match(cmRes.details.commentsText, /UNTRUSTED/i);
   assert.match(cmRes.details.commentsText, /author=Bob Reviewer/);
   assert.match(cmRes.details.commentsText, /reactionOp=1/);
 
   const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
   const cases = [
-    { params: { fileId: "fid-1", kind: 1, body: "Root comment" }, expectedLabel: "Create VFS comment", expectedKind: 1 },
-    { params: { fileId: "fid-1", kind: 1, parentId: "c1", body: "Reply text" }, expectedLabel: "Reply to VFS comment", expectedKind: 1 },
-    { params: { filesystemId: "user", path: "docs/note.md", kind: 2, commentId: "c1", body: "Edited text" }, expectedLabel: "Edit VFS comment", expectedKind: 2 },
-    { params: { filesystemId: "user", kind: 3, commentId: "c1" }, expectedLabel: "Resolve VFS comment", expectedKind: 3 },
-    { params: { filesystemId: "user", kind: 5, commentId: "c1", anchorJson: '{"line":4}' }, expectedLabel: "Reanchor VFS comment", expectedKind: 5 },
-    { params: { filesystemId: "user", kind: 6, commentId: "c1" }, expectedLabel: "Reopen VFS comment", expectedKind: 6 },
-    { params: { filesystemId: "user", kind: 7, commentId: "c1", reactionEmoji: "👍", reactionOp: 1 }, expectedLabel: "Add VFS reaction", expectedKind: 7 },
-    { params: { filesystemId: "user", kind: 7, commentId: "c1", reactionEmoji: "👍", reactionOp: 2 }, expectedLabel: "Remove VFS reaction", expectedKind: 7 },
+    {
+      params: { fileId: "fid-1", kind: 1, body: "Root comment" },
+      expectedLabel: "Create VFS comment",
+      expectedKind: 1,
+    },
+    {
+      params: { fileId: "fid-1", kind: 1, parentId: "c1", body: "Reply text" },
+      expectedLabel: "Reply to VFS comment",
+      expectedKind: 1,
+    },
+    {
+      params: {
+        filesystemId: "user",
+        path: "docs/note.md",
+        kind: 2,
+        commentId: "c1",
+        body: "Edited text",
+      },
+      expectedLabel: "Edit VFS comment",
+      expectedKind: 2,
+    },
+    {
+      params: { filesystemId: "user", kind: 3, commentId: "c1" },
+      expectedLabel: "Resolve VFS comment",
+      expectedKind: 3,
+    },
+    {
+      params: { filesystemId: "user", kind: 5, commentId: "c1", anchorJson: '{"line":4}' },
+      expectedLabel: "Reanchor VFS comment",
+      expectedKind: 5,
+    },
+    {
+      params: { filesystemId: "user", kind: 6, commentId: "c1" },
+      expectedLabel: "Reopen VFS comment",
+      expectedKind: 6,
+    },
+    {
+      params: {
+        filesystemId: "user",
+        kind: 7,
+        commentId: "c1",
+        reactionEmoji: "👍",
+        reactionOp: 1,
+      },
+      expectedLabel: "Add VFS reaction",
+      expectedKind: 7,
+    },
+    {
+      params: {
+        filesystemId: "user",
+        kind: 7,
+        commentId: "c1",
+        reactionEmoji: "👍",
+        reactionOp: 2,
+      },
+      expectedLabel: "Remove VFS reaction",
+      expectedKind: 7,
+    },
   ];
 
   for (let i = 0; i < cases.length; i++) {
@@ -921,14 +1244,29 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
     assert.equal(sent.at(-1).event.kind, tc.expectedKind);
     // Remote body and anchor must NEVER leak into content text or details.
     const serialized = JSON.stringify({ content: res.content, details: res.details });
-    assert.equal(serialized.includes("LEAK_BODY_CANARY"), false, "append_comment leaked remote body");
-    assert.equal(serialized.includes("LEAK_ANCHOR_CANARY"), false, "append_comment leaked remote anchor");
+    assert.equal(
+      serialized.includes("LEAK_BODY_CANARY"),
+      false,
+      "append_comment leaked remote body",
+    );
+    assert.equal(
+      serialized.includes("LEAK_ANCHOR_CANARY"),
+      false,
+      "append_comment leaked remote anchor",
+    );
   }
 
   // Kind 2 empty body and kind 5 missing anchorJson rejected.
   const emptyEdit = await vfsWrite.execute(
     "cw-empty-edit",
-    { action: "append_comment", filesystemId: "user", path: "docs/note.md", kind: 2, commentId: "c1", body: "" },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/note.md",
+      kind: 2,
+      commentId: "c1",
+      body: "",
+    },
     undefined,
     undefined,
     ctx,
@@ -970,9 +1308,20 @@ test("vfs comments: all 7 wire kinds golden serialized bodies, binary read, auth
   assert.equal(delCommentRes.isError, undefined);
   assert.match(prompts.at(-1).full, /DESTRUCTIVE — CANNOT BE UNDONE/);
   assert.equal(sent.at(-1).event.kind, VFS_COMMENT_KIND.DELETED);
-  const delSerialized = JSON.stringify({ content: delCommentRes.content, details: delCommentRes.details });
-  assert.equal(delSerialized.includes("LEAK_BODY_CANARY"), false, "vfs_comment delete leaked remote body");
-  assert.equal(delSerialized.includes("LEAK_ANCHOR_CANARY"), false, "vfs_comment delete leaked remote anchor");
+  const delSerialized = JSON.stringify({
+    content: delCommentRes.content,
+    details: delCommentRes.details,
+  });
+  assert.equal(
+    delSerialized.includes("LEAK_BODY_CANARY"),
+    false,
+    "vfs_comment delete leaked remote body",
+  );
+  assert.equal(
+    delSerialized.includes("LEAK_ANCHOR_CANARY"),
+    false,
+    "vfs_comment delete leaked remote anchor",
+  );
 
   // vfs_file delete refuses non-matching path, deleted entry, and seq <= 0.
   for (const badChanges of [
@@ -1019,7 +1368,12 @@ test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejecte
   const b64Transport = makeFakeTransport({
     "/cloud-agents/vfs/upload-file": async (body) => {
       b64RawSent = await collectBodyBytes(body);
-      return { file_id: "fid-u1", seq: "4", size: String(payload.byteLength), sha256: digest.toString("base64") };
+      return {
+        file_id: "fid-u1",
+        seq: "4",
+        size: String(payload.byteLength),
+        sha256: digest.toString("base64"),
+      };
     },
   });
   const resB64 = await uploadVfsFile(b64Transport.transport, {
@@ -1046,7 +1400,14 @@ test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejecte
   const arrTransport = makeMockTransport({
     postRaw: async () => ({
       contentType: "application/json",
-      bytes: Buffer.from(JSON.stringify({ file_id: "fid-u1", seq: 5, size: payload.byteLength, sha256: [...digest] })),
+      bytes: Buffer.from(
+        JSON.stringify({
+          file_id: "fid-u1",
+          seq: 5,
+          size: payload.byteLength,
+          sha256: [...digest],
+        }),
+      ),
     }),
   });
   const resArr = await uploadVfsFile(arrTransport.transport, {
@@ -1061,11 +1422,20 @@ test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejecte
   const missingFileId = makeMockTransport({
     postRaw: async () => ({
       contentType: "application/json",
-      bytes: Buffer.from(JSON.stringify({ seq: 4, size: payload.byteLength, sha256: digest.toString("base64") })),
+      bytes: Buffer.from(
+        JSON.stringify({ seq: 4, size: payload.byteLength, sha256: digest.toString("base64") }),
+      ),
     }),
   });
   await assert.rejects(
-    () => uploadVfsFile(missingFileId.transport, { filesystemId: "user", path: "big.bin", baseSeq: -1, bytes: payload, modifiedBy: "user" }),
+    () =>
+      uploadVfsFile(missingFileId.transport, {
+        filesystemId: "user",
+        path: "big.bin",
+        baseSeq: -1,
+        bytes: payload,
+        modifiedBy: "user",
+      }),
     /Missing file_id/i,
   );
 
@@ -1083,27 +1453,56 @@ test("vfs chunked upload: multi-chunk (>256 KiB), baseSeq=-1 allowed / 0 rejecte
     },
   });
   await assert.rejects(
-    () => uploadVfsFile(http400.transport, { filesystemId: "user", path: "big.bin", baseSeq: 3, bytes: payload, modifiedBy: "user" }),
+    () =>
+      uploadVfsFile(http400.transport, {
+        filesystemId: "user",
+        path: "big.bin",
+        baseSeq: 3,
+        bytes: payload,
+        modifiedBy: "user",
+      }),
     (err) =>
       err instanceof CosmosApiError &&
       err.status === 400 &&
-      err.message === "VFS upload rejected (HTTP 400). If baseSeq was supplied, re-read the file before retrying." &&
+      err.message ===
+        "VFS upload rejected (HTTP 400). If baseSeq was supplied, re-read the file before retrying." &&
       !err.message.includes(stale400Canary),
   );
 
   await assert.rejects(
-    () => uploadVfsFile(b64Transport.transport, { filesystemId: "user", path: "big.bin", baseSeq: 0, bytes: payload, modifiedBy: "user" }),
+    () =>
+      uploadVfsFile(b64Transport.transport, {
+        filesystemId: "user",
+        path: "big.bin",
+        baseSeq: 0,
+        bytes: payload,
+        modifiedBy: "user",
+      }),
     /baseSeq.*0 is rejected/i,
   );
 
   const badSha = makeMockTransport({
     postRaw: async () => ({
       contentType: "application/json",
-      bytes: Buffer.from(JSON.stringify({ file_id: "fid-u1", seq: 6, size: payload.byteLength, sha256: Buffer.alloc(32, 1).toString("base64") })),
+      bytes: Buffer.from(
+        JSON.stringify({
+          file_id: "fid-u1",
+          seq: 6,
+          size: payload.byteLength,
+          sha256: Buffer.alloc(32, 1).toString("base64"),
+        }),
+      ),
     }),
   });
   await assert.rejects(
-    () => uploadVfsFile(badSha.transport, { filesystemId: "user", path: "big.bin", baseSeq: -1, bytes: payload, modifiedBy: "user" }),
+    () =>
+      uploadVfsFile(badSha.transport, {
+        filesystemId: "user",
+        path: "big.bin",
+        baseSeq: -1,
+        bytes: payload,
+        modifiedBy: "user",
+      }),
     /SHA-256 verification failed/i,
   );
 });
@@ -1118,32 +1517,47 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
 
   // Missing/non-array files
   await assert.rejects(
-    () => fetchKbSyncSnapshot(makeMockTransport({ postJson: async () => ({ version: "v1", files: "bad" }) }).transport),
+    () =>
+      fetchKbSyncSnapshot(
+        makeMockTransport({ postJson: async () => ({ version: "v1", files: "bad" }) }).transport,
+      ),
     /"files" must be an array/i,
   );
 
   // Malformed base64 in deleted tombstone rejects entire snapshot
   await assert.rejects(
-    () => fetchKbSyncSnapshot(makeMockTransport({
-      postJson: async () => ({
-        version: "v1",
-        files: [
-          { path: "ok.md", content: Buffer.from("ok").toString("base64"), deleted: false },
-          { path: "gone.md", content: "!!!not-base64!!!", deleted: true },
-        ],
-      }),
-    }).transport),
+    () =>
+      fetchKbSyncSnapshot(
+        makeMockTransport({
+          postJson: async () => ({
+            version: "v1",
+            files: [
+              { path: "ok.md", content: Buffer.from("ok").toString("base64"), deleted: false },
+              { path: "gone.md", content: "!!!not-base64!!!", deleted: true },
+            ],
+          }),
+        }).transport,
+      ),
     /Invalid base64/i,
   );
 
   // Bad path rejects entire snapshot
   await assert.rejects(
-    () => fetchKbSyncSnapshot(makeMockTransport({
-      postJson: async () => ({
-        version: "v1",
-        files: [{ path: "../escape.md", content: Buffer.from("x").toString("base64"), deleted: false }],
-      }),
-    }).transport),
+    () =>
+      fetchKbSyncSnapshot(
+        makeMockTransport({
+          postJson: async () => ({
+            version: "v1",
+            files: [
+              {
+                path: "../escape.md",
+                content: Buffer.from("x").toString("base64"),
+                deleted: false,
+              },
+            ],
+          }),
+        }).transport,
+      ),
     /segments are not allowed/i,
   );
 
@@ -1157,9 +1571,12 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     ],
   ]) {
     await assert.rejects(
-      () => fetchKbSyncSnapshot(makeMockTransport({
-        postJson: async () => ({ version: "v1", files }),
-      }).transport),
+      () =>
+        fetchKbSyncSnapshot(
+          makeMockTransport({
+            postJson: async () => ({ version: "v1", files }),
+          }).transport,
+        ),
       /reserved path|collision/i,
     );
   }
@@ -1185,11 +1602,20 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
 
     for (const snap of [emptySnap, delOnlySnap]) {
       const emptyPlan = await planKbLocalChanges(kbDir, snap);
-      const res = await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedPlan: emptyPlan, allowedRoot: cwd, restrictToRoot: true });
+      const res = await applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap,
+        approvedPlan: emptyPlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      });
       assert.equal(res.published, false);
       assert.equal(res.reason, "remote snapshot has no files; local copy left unchanged");
       assert.equal(fs.readFileSync(path.join(kbDir, "keep-old.md"), "utf8"), "old-content");
-      assert.equal(JSON.parse(fs.readFileSync(path.join(kbDir, ".kb-state"), "utf8")).version, "v0");
+      assert.equal(
+        JSON.parse(fs.readFileSync(path.join(kbDir, ".kb-state"), "utf8")).version,
+        "v0",
+      );
     }
 
     // cosmos_sync_kb rejects /, $HOME, cwd itself, outside cwd, dot-dir, and non-empty dir without .kb-state.
@@ -1197,12 +1623,35 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     fs.mkdirSync(unmanaged);
     fs.writeFileSync(path.join(unmanaged, "file.txt"), "hi", "utf8");
 
-    await assert.rejects(() => validateKbTargetDir("/", { allowedRoot: cwd, restrictToRoot: true }), /root or home/i);
-    await assert.rejects(() => validateKbTargetDir(os.homedir(), { allowedRoot: cwd, restrictToRoot: true }), /root or home/i);
-    await assert.rejects(() => validateKbTargetDir(cwd, { allowedRoot: cwd, restrictToRoot: true }), /strictly inside/i);
-    await assert.rejects(() => validateKbTargetDir(path.join(root, "outside"), { allowedRoot: cwd, restrictToRoot: true }), /strictly inside/i);
-    await assert.rejects(() => validateKbTargetDir(path.join(cwd, ".hidden-kb"), { allowedRoot: cwd, restrictToRoot: true }), /dot-directory/i);
-    await assert.rejects(() => validateKbTargetDir(unmanaged, { allowedRoot: cwd, restrictToRoot: true }), /\.kb-state/i);
+    await assert.rejects(
+      () => validateKbTargetDir("/", { allowedRoot: cwd, restrictToRoot: true }),
+      /root or home/i,
+    );
+    await assert.rejects(
+      () => validateKbTargetDir(os.homedir(), { allowedRoot: cwd, restrictToRoot: true }),
+      /root or home/i,
+    );
+    await assert.rejects(
+      () => validateKbTargetDir(cwd, { allowedRoot: cwd, restrictToRoot: true }),
+      /strictly inside/i,
+    );
+    await assert.rejects(
+      () =>
+        validateKbTargetDir(path.join(root, "outside"), { allowedRoot: cwd, restrictToRoot: true }),
+      /strictly inside/i,
+    );
+    await assert.rejects(
+      () =>
+        validateKbTargetDir(path.join(cwd, ".hidden-kb"), {
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      /dot-directory/i,
+    );
+    await assert.rejects(
+      () => validateKbTargetDir(unmanaged, { allowedRoot: cwd, restrictToRoot: true }),
+      /\.kb-state/i,
+    );
 
     const mixedSnap = {
       version: "v3",
@@ -1227,10 +1676,15 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     const prompts = [];
     const mock = makeMockPi();
     let currentSnap = mixedSnap;
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
-    transportFactory: makeFakeTransport({
-      "/cloud-agents/kb/sync": () => toRawKbSnapshot(currentSnap),
-    }).transportFactory, }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
+        transportFactory: makeFakeTransport({
+          "/cloud-agents/kb/sync": () => toRawKbSnapshot(currentSnap),
+        }).transportFactory,
+      }),
+    );
 
     const syncTool = mock.state.tools.get("cosmos_sync_kb");
     const ctx = makeTuiCtx({
@@ -1245,9 +1699,18 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
 
     // Empty remote snapshot fails BEFORE approval and leaves local copy untouched.
     currentSnap = emptySnap;
-    const emptyRes = await syncTool.execute("kb-empty", { targetDir: "kb" }, undefined, undefined, ctx);
+    const emptyRes = await syncTool.execute(
+      "kb-empty",
+      { targetDir: "kb" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(emptyRes.isError, true);
-    assert.match(emptyRes.content[0].text, /remote snapshot has no files; local copy left unchanged/);
+    assert.match(
+      emptyRes.content[0].text,
+      /remote snapshot has no files; local copy left unchanged/,
+    );
     assert.equal(prompts.length, 0);
 
     // Mixed snapshot via symlinked cwd shows exact removal count (file + symlink) and publishes atomically.
@@ -1270,7 +1733,13 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
         },
       },
     });
-    const addedRes = await syncTool.execute("kb-added", { targetDir: "kb" }, undefined, undefined, addDuringCtx);
+    const addedRes = await syncTool.execute(
+      "kb-added",
+      { targetDir: "kb" },
+      undefined,
+      undefined,
+      addDuringCtx,
+    );
     assert.equal(addedRes.isError, true);
     assert.match(addedRes.content[0].text, /local files or approval baseline changed/i);
     assert.equal(fs.readFileSync(path.join(kbDir, "sneaky-added.md"), "utf8"), "keep-me");
@@ -1286,7 +1755,11 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     fs.mkdirSync(swapSub, { recursive: true });
     fs.mkdirSync(decoySub, { recursive: true });
     fs.writeFileSync(path.join(swapSub, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
-    fs.writeFileSync(path.join(decoySub, ".kb-state"), JSON.stringify({ version: "decoy" }), "utf8");
+    fs.writeFileSync(
+      path.join(decoySub, ".kb-state"),
+      JSON.stringify({ version: "decoy" }),
+      "utf8",
+    );
     let swapApproved = false;
     const swapCtx = makeTuiCtx({
       cwd: swapCwd,
@@ -1299,12 +1772,24 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
         },
       },
     });
-    const swapRes = await syncTool.execute("kb-swap", { targetDir: "parent/kb" }, undefined, undefined, swapCtx);
+    const swapRes = await syncTool.execute(
+      "kb-swap",
+      { targetDir: "parent/kb" },
+      undefined,
+      undefined,
+      swapCtx,
+    );
     assert.equal(swapApproved, true, "parent swap test must reach approval before swapping");
     assert.equal(swapRes.isError, true);
     assert.match(swapRes.content[0].text, /changed since approval/i);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(decoySub, ".kb-state"), "utf8")).version, "decoy");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(swapParentMoved, "kb", ".kb-state"), "utf8")).version, "v0");
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(decoySub, ".kb-state"), "utf8")).version,
+      "decoy",
+    );
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(swapParentMoved, "kb", ".kb-state"), "utf8")).version,
+      "v0",
+    );
 
     // Swap failure (staging -> target rename throws) must roll backup dir and .kb-state back intact.
     const realRename = fsPromises.rename;
@@ -1325,19 +1810,22 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
     try {
       const rollbackSnap = {
         version: "v4-failed",
-        files: [{ path: "should-not-land.md", deleted: false, content: Buffer.from("bad"), sizeBytes: 3 }],
+        files: [
+          { path: "should-not-land.md", deleted: false, content: Buffer.from("bad"), sizeBytes: 3 },
+        ],
         nonDeletedCount: 1,
         totalBytes: 3,
       };
       const rollbackPlan = await planKbLocalChanges(kbDir, rollbackSnap);
       await assert.rejects(
-        () => applyKbSnapshotToDir({
-          targetDir: kbDir,
-          snapshot: rollbackSnap,
-          approvedPlan: rollbackPlan,
-          allowedRoot: cwd,
-          restrictToRoot: true,
-        }),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: rollbackSnap,
+            approvedPlan: rollbackPlan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
         /simulated-swap-failure/,
       );
       assert.equal(injected, true);
@@ -1374,13 +1862,14 @@ test("kb sync: manifest, malformed snapshot rejections, empty/delete-only guard,
       };
       const failPlan = await planKbLocalChanges(kbDir, failSnap);
       await assert.rejects(
-        () => applyKbSnapshotToDir({
-          targetDir: kbDir,
-          snapshot: failSnap,
-          approvedPlan: failPlan,
-          allowedRoot: cwd,
-          restrictToRoot: true,
-        }),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: failSnap,
+            approvedPlan: failPlan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
         (err) =>
           recordedBackupDir.length > 0 &&
           err.message.includes(recordedBackupDir) &&
@@ -1436,8 +1925,14 @@ test("llm local file upload: cwd required, escape/symlink rejected, case-insensi
     const hardLinkPath = path.join(cwd, "hardlink.txt");
     fs.linkSync(safeFile, hardLinkPath);
 
-    await assert.rejects(() => readLocalFileForLlmUpload("notes.txt", undefined), /cwd.*unavailable/i);
-    await assert.rejects(() => readLocalFileForLlmUpload("../outside-dir/outside.txt", cwd), /escapes/i);
+    await assert.rejects(
+      () => readLocalFileForLlmUpload("notes.txt", undefined),
+      /cwd.*unavailable/i,
+    );
+    await assert.rejects(
+      () => readLocalFileForLlmUpload("../outside-dir/outside.txt", cwd),
+      /escapes/i,
+    );
     await assert.rejects(() => readLocalFileForLlmUpload("link.txt", cwd), /ELOOP|symlink/i);
     await assert.rejects(() => readLocalFileForLlmUpload("hardlink.txt", cwd), /hard-linked/i);
     await assert.rejects(() => readLocalFileForLlmUpload(".envrc", cwd), /denied/i);
@@ -1479,27 +1974,32 @@ test("llm local file upload: cwd required, escape/symlink rejected, case-insensi
     let promptText = "";
     let approveCalls = 0;
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableLocalFileUploadTool: true }) }),
-    transportFactory: makeFakeTransport(
-      {
-        "/cloud-agents/artifacts/create-upload": (body) => {
-          throw new Error(`stop-after-init:${body.sha256_hex}:${body.size_bytes}`);
-        },
-        "/cloud-agents/artifacts/finalize": () => {
-          throw new Error("unreachable");
-        },
-      },
-      {
-        postRaw: async (endpoint, body) => {
-          if (endpoint !== "/cloud-agents/vfs/upload-file") {
-            throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-          }
-          const decoded = await decodeUploadPayload(body);
-          uploadedBytes = Buffer.from(decoded.bytes);
-          return makeUploadRawResponse(decoded.bytes, { fileId: "fid-1", seq: 1 });
-        },
-      },
-    ).transportFactory, }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings({ enableLocalFileUploadTool: true }) }),
+        transportFactory: makeFakeTransport(
+          {
+            "/cloud-agents/artifacts/create-upload": (body) => {
+              throw new Error(`stop-after-init:${body.sha256_hex}:${body.size_bytes}`);
+            },
+            "/cloud-agents/artifacts/finalize": () => {
+              throw new Error("unreachable");
+            },
+          },
+          {
+            postRaw: async (endpoint, body) => {
+              if (endpoint !== "/cloud-agents/vfs/upload-file") {
+                throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+              }
+              const decoded = await decodeUploadPayload(body);
+              uploadedBytes = Buffer.from(decoded.bytes);
+              return makeUploadRawResponse(decoded.bytes, { fileId: "fid-1", seq: 1 });
+            },
+          },
+        ).transportFactory,
+      }),
+    );
 
     const uploadTool = mock.state.tools.get("cosmos_upload_local_file");
     const ctx = makeTuiCtx({
@@ -1552,7 +2052,11 @@ test("llm local file upload: cwd required, escape/symlink rejected, case-insensi
     );
     assert.equal(vfsRes.isError, undefined);
     assert.match(promptText, new RegExp(originalSha));
-    assert.deepEqual(uploadedBytes, original, "commit must upload the exact pre-approval buffer without re-reading");
+    assert.deepEqual(
+      uploadedBytes,
+      original,
+      "commit must upload the exact pre-approval buffer without re-reading",
+    );
 
     // Re-create file and check hosted_artifact disclosure + single-buffer SHA passed to createArtifactUpload.
     fs.writeFileSync(safeFile, original);
@@ -1564,8 +2068,14 @@ test("llm local file upload: cwd required, escape/symlink rejected, case-insensi
       ctx,
     );
     assert.equal(haRes.isError, true);
-    assert.match(promptText, /Anyone with the link may be able to open these files\. Tenant-only links are not supported\./);
-    assert.match(haRes.content[0].text, new RegExp(`stop-after-init:${originalSha}:${original.byteLength}`));
+    assert.match(
+      promptText,
+      /Anyone with the link may be able to open these files\. Tenant-only links are not supported\./,
+    );
+    assert.match(
+      haRes.content[0].text,
+      new RegExp(`stop-after-init:${originalSha}:${original.byteLength}`),
+    );
   });
 });
 
@@ -1574,23 +2084,28 @@ test("llm local file upload: cwd required, escape/symlink rejected, case-insensi
 test("approval prompts: long/whitespace paths stay distinct, commit_text shows SHA-256 + preview, comment shows anchor + body length", async () => {
   const prompts = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport(
-    {
-      "/cloud-agents/vfs/append-comment": (body) => ({
-        event: { kind: body.event.kind, event_id: "e1", comment_id: "c1" },
-      }),
-    },
-    {
-      postRaw: async (endpoint, body) => {
-        if (endpoint !== "/cloud-agents/vfs/upload-file") {
-          throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-        }
-        const decoded = await decodeUploadPayload(body);
-        return makeUploadRawResponse(decoded.bytes, { fileId: "fid-1", seq: 1 });
-      },
-    },
-  ).transportFactory, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport(
+        {
+          "/cloud-agents/vfs/append-comment": (body) => ({
+            event: { kind: body.event.kind, event_id: "e1", comment_id: "c1" },
+          }),
+        },
+        {
+          postRaw: async (endpoint, body) => {
+            if (endpoint !== "/cloud-agents/vfs/upload-file") {
+              throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+            }
+            const decoded = await decodeUploadPayload(body);
+            return makeUploadRawResponse(decoded.bytes, { fileId: "fid-1", seq: 1 });
+          },
+        },
+      ).transportFactory,
+    }),
+  );
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -1603,8 +2118,30 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
 
   // Two long (>600 char) paths differing only at the end.
   const longBase = `dir/${"a".repeat(650)}`;
-  await vfsWrite.execute("lp-1", { action: "commit_text", filesystemId: "user", path: `${longBase}-one.md`, content: "hello preview" }, undefined, undefined, ctx);
-  await vfsWrite.execute("lp-2", { action: "commit_text", filesystemId: "user", path: `${longBase}-two.md`, content: "hello preview" }, undefined, undefined, ctx);
+  await vfsWrite.execute(
+    "lp-1",
+    {
+      action: "commit_text",
+      filesystemId: "user",
+      path: `${longBase}-one.md`,
+      content: "hello preview",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await vfsWrite.execute(
+    "lp-2",
+    {
+      action: "commit_text",
+      filesystemId: "user",
+      path: `${longBase}-two.md`,
+      content: "hello preview",
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.notEqual(prompts[0].full, prompts[1].full);
   assert.notEqual(prompts[0].compact, prompts[1].compact);
   const expectedSha = createHash("sha256").update("hello preview", "utf8").digest("hex");
@@ -1612,15 +2149,35 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
   assert.match(prompts[0].full, /Content \(13 chars, 13 bytes\):\n│ hello preview/);
 
   // Two paths differing only in whitespace.
-  await vfsWrite.execute("ws-1", { action: "commit_text", filesystemId: "user", path: "docs/a  b.md", content: "x" }, undefined, undefined, ctx);
-  await vfsWrite.execute("ws-2", { action: "commit_text", filesystemId: "user", path: "docs/a b.md", content: "x" }, undefined, undefined, ctx);
+  await vfsWrite.execute(
+    "ws-1",
+    { action: "commit_text", filesystemId: "user", path: "docs/a  b.md", content: "x" },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await vfsWrite.execute(
+    "ws-2",
+    { action: "commit_text", filesystemId: "user", path: "docs/a b.md", content: "x" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.notEqual(prompts[2].full, prompts[3].full);
   assert.notEqual(prompts[2].compact, prompts[3].compact);
 
   // Comment prompt includes exact JSON-quoted anchor and full payload body.
   await vfsWrite.execute(
     "cm-p",
-    { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 5, commentId: "c1", anchorJson: '{"line":42}', body: "reanchor note" },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/a.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: '{"line":42}',
+      body: "reanchor note",
+    },
     undefined,
     undefined,
     ctx,
@@ -1631,14 +2188,30 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
   // Two anchors differing only in whitespace produce distinct full and compact prompts.
   await vfsWrite.execute(
     "cm-ws-1",
-    { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 5, commentId: "c1", anchorJson: '{"text":"a  b"}', body: "note" },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/a.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: '{"text":"a  b"}',
+      body: "note",
+    },
     undefined,
     undefined,
     ctx,
   );
   await vfsWrite.execute(
     "cm-ws-2",
-    { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 5, commentId: "c1", anchorJson: '{"text":"a b"}', body: "note" },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/a.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: '{"text":"a b"}',
+      body: "note",
+    },
     undefined,
     undefined,
     ctx,
@@ -1650,14 +2223,30 @@ test("approval prompts: long/whitespace paths stay distinct, commit_text shows S
   const longAnchorPad = "z".repeat(520);
   await vfsWrite.execute(
     "cm-len-1",
-    { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 5, commentId: "c1", anchorJson: JSON.stringify({ pad: longAnchorPad, tail: "one" }), body: "note" },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/a.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: JSON.stringify({ pad: longAnchorPad, tail: "one" }),
+      body: "note",
+    },
     undefined,
     undefined,
     ctx,
   );
   await vfsWrite.execute(
     "cm-len-2",
-    { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 5, commentId: "c1", anchorJson: JSON.stringify({ pad: longAnchorPad, tail: "two" }), body: "note" },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/a.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: JSON.stringify({ pad: longAnchorPad, tail: "two" }),
+      body: "note",
+    },
     undefined,
     undefined,
     ctx,
@@ -1674,7 +2263,13 @@ test("B-1: malformed remote responses omit synthetic canaries from registered to
     {
       name: "append_comment invalid kind",
       tool: "cosmos_vfs_write",
-      params: { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 1, body: "hi" },
+      params: {
+        action: "append_comment",
+        filesystemId: "user",
+        path: "docs/a.md",
+        kind: 1,
+        body: "hi",
+      },
       canaries: ["CANARY_KIND_L1", "CANARY_KIND_L2"],
       responseBody: { event: { kind: "CANARY_KIND_L1\nCANARY_KIND_L2" } },
     },
@@ -1697,7 +2292,9 @@ test("B-1: malformed remote responses omit synthetic canaries from registered to
       tool: "cosmos_vfs_read",
       params: { action: "read", filesystemId: "user", path: "docs/a.md" },
       canaries: ["CANARY_PATH_L1", "CANARY_PATH_L2"],
-      responseBody: { files: [{ path: "CANARY_PATH_L1\nCANARY_PATH_L2", content: "!!!bad-base64!!!" }] },
+      responseBody: {
+        files: [{ path: "CANARY_PATH_L1\nCANARY_PATH_L2", content: "!!!bad-base64!!!" }],
+      },
     },
     {
       name: "kb_sync duplicate path",
@@ -1716,14 +2313,21 @@ test("B-1: malformed remote responses omit synthetic canaries from registered to
 
   for (const tc of cases) {
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: async () => createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      fetchImpl: async () => new Response(JSON.stringify(tc.responseBody), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings() }),
+        transportFactory: async () =>
+          createCosmosTransport({
+            credentials: SYNTHETIC_CREDS,
+            fetchImpl: async () =>
+              new Response(JSON.stringify(tc.responseBody), {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              }),
+          }),
       }),
-    }), }));
+    );
     const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
     const tool = mock.state.tools.get(tc.tool);
     const res = await tool.execute(`b1-${tc.name}`, tc.params, undefined, undefined, ctx);
@@ -1744,14 +2348,21 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   const routes = [
     ["tags", { kind: "tags" }],
     ["tags agent-1", { kind: "tags", agentId: "agent-1" }],
-    ["mcp-request agent-1 cfg-2", { kind: "mcp-request", agentId: "agent-1", mcpConfigId: "cfg-2" }],
+    [
+      "mcp-request agent-1 cfg-2",
+      { kind: "mcp-request", agentId: "agent-1", mcpConfigId: "cfg-2" },
+    ],
     ["refresh-git", { kind: "refresh-git" }],
     ["refresh-git agent-2", { kind: "refresh-git", agentId: "agent-2" }],
     ["vfs user", { kind: "vfs", args: "user" }],
     ["kb sync", { kind: "kb", args: "sync" }],
   ];
   for (const [input, expected] of routes) {
-    assert.deepEqual(parseCosmosCommandArgs(input), expected, `routing mismatch for /cosmos ${input}`);
+    assert.deepEqual(
+      parseCosmosCommandArgs(input),
+      expected,
+      `routing mismatch for /cosmos ${input}`,
+    );
   }
 
   const makeFlows = (client, opts = {}) => {
@@ -1772,8 +2383,12 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
     });
     return {
       flows,
-      setOwner: (c) => { ownerCtx = c; },
-      bumpEpoch: () => { epoch += 1; },
+      setOwner: (c) => {
+        ownerCtx = c;
+      },
+      bumpEpoch: () => {
+        epoch += 1;
+      },
     };
   };
 
@@ -1897,7 +2512,11 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   assert.ok(seenItems.some((i) => i.label.includes("p1.md")));
   assert.ok(seenItems.some((i) => i.label.includes("p2.md [deleted]")));
   assert.ok(pageNotes.some((m) => /truncated.*2 versioned files/i.test(m)));
-  assert.equal(pageNotes.some((m) => m.includes("20")), false, "truncation notice must not mention 20");
+  assert.equal(
+    pageNotes.some((m) => m.includes("20")),
+    false,
+    "truncation notice must not mention 20",
+  );
 
   // Deleted files hide the Delete action.
   const actionLabels = [];
@@ -1922,7 +2541,11 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   hiddenHarness.setOwner(hiddenCtx);
   await hiddenHarness.flows.browseVfs(hiddenCtx, undefined, "user");
   assert.ok(actionLabels.length > 0);
-  assert.equal(actionLabels.some((l) => /delete/i.test(l)), false, "deleted file must hide Delete action");
+  assert.equal(
+    actionLabels.some((l) => /delete/i.test(l)),
+    false,
+    "deleted file must hide Delete action",
+  );
 
   // /cosmos command handler: all 5 new commands through createCosmosCommandHandler.
   const makeCommandHarness = (transportFactory, initialCtx) => {
@@ -1939,7 +2562,12 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
       transportFactory,
     };
     const handler = createCosmosCommandHandler(mock.pi, runtime);
-    return { handler, setOwner: (c) => { ownerCtx = c; } };
+    return {
+      handler,
+      setOwner: (c) => {
+        ownerCtx = c;
+      },
+    };
   };
 
   // tags: approval (with >160 char + double-space value), denial, and non-TUI refusal.
@@ -1977,8 +2605,14 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
   assert.equal(tagCalls[0].key, "env");
   assert.equal(tagCalls[0].value, exactTagValue);
   assert.equal(tagCalls[0].delete, false);
-  assert.ok(tagPrompts[0].full.includes(JSON.stringify(exactTagValue)), "full tag prompt must contain exact value");
-  assert.ok(tagPrompts[0].compact.includes(JSON.stringify(exactTagValue)), "compact tag prompt must contain exact value");
+  assert.ok(
+    tagPrompts[0].full.includes(JSON.stringify(exactTagValue)),
+    "full tag prompt must contain exact value",
+  );
+  assert.ok(
+    tagPrompts[0].compact.includes(JSON.stringify(exactTagValue)),
+    "compact tag prompt must contain exact value",
+  );
 
   tagCalls.length = 0;
   let tagDenyApproves = 0;
@@ -2060,7 +2694,10 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
         return {
           status: 200,
           contentType: "application/json",
-          bytes: Buffer.from(JSON.stringify({ ok: true, request_id: body.request_id ?? "req-1" }), "utf8"),
+          bytes: Buffer.from(
+            JSON.stringify({ ok: true, request_id: body.request_id ?? "req-1" }),
+            "utf8",
+          ),
         };
       },
     },
@@ -2139,7 +2776,13 @@ test("tui flows: /cosmos routing for 5 new commands, non-TUI refusal, epoch drif
       makeFakeTransport({
         "/cloud-agents/kb/sync": {
           version: "v1",
-          files: [{ path: "synced.md", deleted: false, content: Buffer.from("from-tui").toString("base64") }],
+          files: [
+            {
+              path: "synced.md",
+              deleted: false,
+              content: Buffer.from("from-tui").toString("base64"),
+            },
+          ],
         },
       }).transport,
     );
@@ -2175,11 +2818,16 @@ test("3-layer gating: all 6 new Wave 2 tools + cosmos_delete_resource enforce ti
   const defaultSettings = makeSettings();
   const mock = makeMockPi();
   let clientCalls = 0;
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: defaultSettings }),
-  transportFactory: async () => {
-    clientCalls += 1;
-    return makeFakeTransport({}).transport;
-  }, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: defaultSettings }),
+      transportFactory: async () => {
+        clientCalls += 1;
+        return makeFakeTransport({}).transport;
+      },
+    }),
+  );
 
   // Layer 1 active tool sync under default settings in TUI main session.
   const activeDefault = await syncCosmosActiveTools(mock.pi, makeTuiCtx(), defaultSettings);
@@ -2192,7 +2840,15 @@ test("3-layer gating: all 6 new Wave 2 tools + cosmos_delete_resource enforce ti
   assert.equal(activeDefault.includes("cosmos_delete_resource"), false);
 
   // Layer 1 in RPC session allows read tools only.
-  const activeRpc = await syncCosmosActiveTools(mock.pi, makeRpcCtx(), makeSettings({ enableInfraNetworkTools: true, enableLocalFileUploadTool: true, enableDestructiveAdminTools: true }));
+  const activeRpc = await syncCosmosActiveTools(
+    mock.pi,
+    makeRpcCtx(),
+    makeSettings({
+      enableInfraNetworkTools: true,
+      enableLocalFileUploadTool: true,
+      enableDestructiveAdminTools: true,
+    }),
+  );
   assert.equal(activeRpc.includes("cosmos_vfs_read"), true);
   assert.equal(activeRpc.includes("cosmos_kb_inspect"), true);
   assert.equal(activeRpc.includes("cosmos_session_ops"), false);
@@ -2203,12 +2859,32 @@ test("3-layer gating: all 6 new Wave 2 tools + cosmos_delete_resource enforce ti
 
   // Layer 2 blocks subagent even for read tools, blocks RPC for mutating tools, blocks disabled opt-ins.
   for (const name of Object.keys(expectedTiers)) {
-    assert.equal(checkCosmosToolCall(name, makeSubagentCtx(), makeSettings({ enableInfraNetworkTools: true, enableLocalFileUploadTool: true, enableDestructiveAdminTools: true }))?.block, true);
+    assert.equal(
+      checkCosmosToolCall(
+        name,
+        makeSubagentCtx(),
+        makeSettings({
+          enableInfraNetworkTools: true,
+          enableLocalFileUploadTool: true,
+          enableDestructiveAdminTools: true,
+        }),
+      )?.block,
+      true,
+    );
   }
   assert.equal(checkCosmosToolCall("cosmos_sync_kb", makeTuiCtx(), defaultSettings)?.block, true);
-  assert.equal(checkCosmosToolCall("cosmos_upload_local_file", makeTuiCtx(), defaultSettings)?.block, true);
-  assert.equal(checkCosmosToolCall("cosmos_delete_resource", makeTuiCtx(), defaultSettings)?.block, true);
-  assert.equal(checkCosmosToolCall("cosmos_session_ops", makeRpcCtx(), defaultSettings)?.block, true);
+  assert.equal(
+    checkCosmosToolCall("cosmos_upload_local_file", makeTuiCtx(), defaultSettings)?.block,
+    true,
+  );
+  assert.equal(
+    checkCosmosToolCall("cosmos_delete_resource", makeTuiCtx(), defaultSettings)?.block,
+    true,
+  );
+  assert.equal(
+    checkCosmosToolCall("cosmos_session_ops", makeRpcCtx(), defaultSettings)?.block,
+    true,
+  );
   assert.equal(checkCosmosToolCall("cosmos_vfs_write", makeRpcCtx(), defaultSettings)?.block, true);
 
   // Layer 3 execute() fails closed before creating a client.
@@ -2232,15 +2908,17 @@ test("wave0 S2-1/S2-8: KB sync allows deleted tombstones, rejects live invisible
   assert.equal(validateVfsPath(".gitignore"), ".gitignore");
 
   // Deleted tombstones (variation selector and .gitkeep) succeed in fetchKbSyncSnapshot and applyKbSnapshotToDir.
-  const tombstoneSnap = await fetchKbSyncSnapshot(makeMockTransport({
-    postJson: async () => ({
-      version: "v-tomb",
-      files: [
-        { path: heartPath, content: "", deleted: true },
-        { path: ".gitkeep", content: "", deleted: true },
-      ],
-    }),
-  }).transport);
+  const tombstoneSnap = await fetchKbSyncSnapshot(
+    makeMockTransport({
+      postJson: async () => ({
+        version: "v-tomb",
+        files: [
+          { path: heartPath, content: "", deleted: true },
+          { path: ".gitkeep", content: "", deleted: true },
+        ],
+      }),
+    }).transport,
+  );
   assert.equal(tombstoneSnap.files.length, 2);
   assert.equal(tombstoneSnap.nonDeletedCount, 0);
 
@@ -2258,23 +2936,25 @@ test("wave0 S2-1/S2-8: KB sync allows deleted tombstones, rejects live invisible
   });
 
   // Live variation selector, bidi override, .gitkeep, and .git/config are rejected in BOTH fetchKbSyncSnapshot (leak-free files[0] label) and applyKbSnapshotToDir (sanitized path).
-  const liveBadPaths = [
-    heartPath,
-    bidiPath,
-    ".gitkeep",
-    ".git/config",
-  ];
+  const liveBadPaths = [heartPath, bidiPath, ".gitkeep", ".git/config"];
   for (const badPath of liveBadPaths) {
     await assert.rejects(
-      () => fetchKbSyncSnapshot(makeMockTransport({
-        postJson: async () => ({
-          version: "v-bad",
-          files: [{ path: badPath, content: contentB64, deleted: false }],
-        }),
-      }).transport),
+      () =>
+        fetchKbSyncSnapshot(
+          makeMockTransport({
+            postJson: async () => ({
+              version: "v-bad",
+              files: [{ path: badPath, content: contentB64, deleted: false }],
+            }),
+          }).transport,
+        ),
       (err) => {
         assert.match(err.message, /files\[0\]/);
-        assert.equal(err.message.includes(badPath), false, `fetchKbSyncSnapshot leaked raw remote path: ${err.message}`);
+        assert.equal(
+          err.message.includes(badPath),
+          false,
+          `fetchKbSyncSnapshot leaked raw remote path: ${err.message}`,
+        );
         assert.equal(err.message.includes(".gitkeep"), false);
         assert.equal(err.message.includes(".git/config"), false);
         assert.equal(err.message.includes("\u202E"), false);
@@ -2289,18 +2969,33 @@ test("wave0 S2-1/S2-8: KB sync allows deleted tombstones, rejects live invisible
       nonDeletedCount: 1,
       totalBytes: 1,
     };
-    const badPlan = { removals: [], modified: [], approvalDigest: "0".repeat(64), leftoverBackups: [], legacyUnscopedDirs: [] };
+    const badPlan = {
+      removals: [],
+      modified: [],
+      approvalDigest: "0".repeat(64),
+      leftoverBackups: [],
+      legacyUnscopedDirs: [],
+    };
     await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: path.join(os.tmpdir(), "omp-kb-never-created"),
-        snapshot: badSnap,
-        approvedPlan: badPlan,
-        allowedRoot: os.tmpdir(),
-      }),
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: path.join(os.tmpdir(), "omp-kb-never-created"),
+          snapshot: badSnap,
+          approvedPlan: badPlan,
+          allowedRoot: os.tmpdir(),
+        }),
       (err) => {
         assert.match(err.message, /disallowed|control|dot-segment/i);
-        assert.equal(err.message.includes("\u202E"), false, "applyKbSnapshotToDir leaked raw bidi char");
-        assert.equal(err.message.includes("\uFE0F"), false, "applyKbSnapshotToDir leaked raw variation selector");
+        assert.equal(
+          err.message.includes("\u202E"),
+          false,
+          "applyKbSnapshotToDir leaked raw bidi char",
+        );
+        assert.equal(
+          err.message.includes("\uFE0F"),
+          false,
+          "applyKbSnapshotToDir leaked raw variation selector",
+        );
         return true;
       },
     );
@@ -2317,53 +3012,94 @@ test("wave0 S3-1/S3-11: cosmos_vfs_read and cosmos_kb_inspect frame untrusted ou
     const dirtyUrl = "https://app.synth.example/ok\x1b[31m";
 
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableLocalFileUploadTool: true, enableInfraNetworkTools: true }) }),
-    transportFactory: makeFakeTransport(
-      {
-        "/cloud-agents/vfs/resolve-file-identity": {
-          identity: {
-            filesystem_id: "user\x1b[31m",
-            space_id: "sp\x1b[31m",
-            owner_user_id: "u\x1b[31m",
-            current_path: dirtyPath,
-            deleted: false,
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({
+          settings: makeSettings({
+            enableLocalFileUploadTool: true,
+            enableInfraNetworkTools: true,
+          }),
+        }),
+        transportFactory: makeFakeTransport(
+          {
+            "/cloud-agents/vfs/resolve-file-identity": {
+              identity: {
+                filesystem_id: "user\x1b[31m",
+                space_id: "sp\x1b[31m",
+                owner_user_id: "u\x1b[31m",
+                current_path: dirtyPath,
+                deleted: false,
+              },
+              caller_user_id: "c\x1b[31m",
+            },
+            "/cloud-agents/vfs/list-versioned-files": {
+              files: [
+                {
+                  path: dirtyPath,
+                  version_count: 2,
+                  latest_timestamp: "2026-12-28T00:00:00Z\x1b[31m",
+                  deleted: false,
+                },
+              ],
+              next_page_token: dirtyToken,
+            },
+            "/cloud-agents/vfs/list-file-versions": {
+              versions: [
+                {
+                  timestamp: "2026-12-28T00:00:00Z\x1b[31m",
+                  seq: 1,
+                  size: 5,
+                  modified_by: "alice\x1b[31m",
+                  modified_by_user_id: "u1\x1b[31m",
+                  modified_by_user_name: "Alice\x1b[31m",
+                  agent_id: "ag1\x1b[31m",
+                },
+              ],
+              next_page_token: dirtyToken,
+            },
+            "/cloud-agents/vfs/fetch-content": {
+              files: [
+                {
+                  path: dirtyPath,
+                  file_id: dirtyFileId,
+                  seq: 1,
+                  size: 5,
+                  content: Buffer.from("hello").toString("base64"),
+                },
+              ],
+            },
+            "/cloud-agents/kb/manifest": {
+              manifest: { version: "v1\x1b[31m", sha256: "abc\x1b[31m" },
+            },
+            "/cloud-agents/kb/sync": {
+              version: "v1\x1b[31m",
+              files: [
+                {
+                  path: "notes/a.md",
+                  content: Buffer.from("hi").toString("base64"),
+                  deleted: false,
+                },
+              ],
+            },
+            "/cloud-agents/vfs/ensure-file-identity": {
+              identity: { file_id: dirtyFileId, current_path: dirtyPath },
+              web_app_base_url: dirtyUrl,
+              app_path_prefix: "/app\x1b[31m",
+            },
           },
-          caller_user_id: "c\x1b[31m",
-        },
-        "/cloud-agents/vfs/list-versioned-files": {
-          files: [{ path: dirtyPath, version_count: 2, latest_timestamp: "2026-12-28T00:00:00Z\x1b[31m", deleted: false }],
-          next_page_token: dirtyToken,
-        },
-        "/cloud-agents/vfs/list-file-versions": {
-          versions: [{ timestamp: "2026-12-28T00:00:00Z\x1b[31m", seq: 1, size: 5, modified_by: "alice\x1b[31m", modified_by_user_id: "u1\x1b[31m", modified_by_user_name: "Alice\x1b[31m", agent_id: "ag1\x1b[31m" }],
-          next_page_token: dirtyToken,
-        },
-        "/cloud-agents/vfs/fetch-content": {
-          files: [{ path: dirtyPath, file_id: dirtyFileId, seq: 1, size: 5, content: Buffer.from("hello").toString("base64") }],
-        },
-        "/cloud-agents/kb/manifest": {
-          manifest: { version: "v1\x1b[31m", sha256: "abc\x1b[31m" },
-        },
-        "/cloud-agents/kb/sync": {
-          version: "v1\x1b[31m",
-          files: [{ path: "notes/a.md", content: Buffer.from("hi").toString("base64"), deleted: false }],
-        },
-        "/cloud-agents/vfs/ensure-file-identity": {
-          identity: { file_id: dirtyFileId, current_path: dirtyPath },
-          web_app_base_url: dirtyUrl,
-          app_path_prefix: "/app\x1b[31m",
-        },
-      },
-      {
-        postRaw: async (endpoint, body) => {
-          if (endpoint !== "/cloud-agents/vfs/upload-file") {
-            throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-          }
-          const decoded = await decodeUploadPayload(body);
-          return makeUploadRawResponse(decoded.bytes, { fileId: dirtyFileId, seq: 2 });
-        },
-      },
-    ).transportFactory, }));
+          {
+            postRaw: async (endpoint, body) => {
+              if (endpoint !== "/cloud-agents/vfs/upload-file") {
+                throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+              }
+              const decoded = await decodeUploadPayload(body);
+              return makeUploadRawResponse(decoded.bytes, { fileId: dirtyFileId, seq: 2 });
+            },
+          },
+        ).transportFactory,
+      }),
+    );
     const ctx = makeTuiCtx({ cwd: root, ui: { approve: async () => "once" } });
     const vfsRead = mock.state.tools.get("cosmos_vfs_read");
     const kbInspect = mock.state.tools.get("cosmos_kb_inspect");
@@ -2371,54 +3107,114 @@ test("wave0 S3-1/S3-11: cosmos_vfs_read and cosmos_kb_inspect frame untrusted ou
     const syncKb = mock.state.tools.get("cosmos_sync_kb");
     const uploadTool = mock.state.tools.get("cosmos_upload_local_file");
 
-    const resolved = await vfsRead.execute("r-id", { action: "resolve_identity", fileId: "fid-1" }, undefined, undefined, ctx);
+    const resolved = await vfsRead.execute(
+      "r-id",
+      { action: "resolve_identity", fileId: "fid-1" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(resolved.details.untrusted, true);
     assert.equal(resolved.details.pathAltered, true);
     assert.match(resolved.details.note, /fileId/i);
     assert.equal(resolved.details.filesystemId.includes("\x1b"), false);
 
-    const listed = await vfsRead.execute("r-list", { action: "list", filesystemId: "user", includeDeleted: true }, undefined, undefined, ctx);
+    const listed = await vfsRead.execute(
+      "r-list",
+      { action: "list", filesystemId: "user", includeDeleted: true },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(listed.details.untrusted, true);
     assert.equal(listed.details.files[0].pathAltered, true);
     assert.equal(listed.details.nextPageTokenOmitted, true);
     assert.equal("nextPageToken" in listed.details, false);
     assert.match(listed.details.note, /fileId/i);
 
-    const versions = await vfsRead.execute("r-ver", { action: "list_versions", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    const versions = await vfsRead.execute(
+      "r-ver",
+      { action: "list_versions", filesystemId: "user", path: "docs/a.md" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(versions.details.untrusted, true);
     assert.equal(versions.details.nextPageTokenOmitted, true);
     assert.equal(versions.details.versions[0].modifiedBy.includes("\x1b"), false);
     assert.equal(versions.details.versions[0].agentId.includes("\x1b"), false);
 
-    const readRes = await vfsRead.execute("r-read", { action: "read", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    const readRes = await vfsRead.execute(
+      "r-read",
+      { action: "read", filesystemId: "user", path: "docs/a.md" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(readRes.details.untrusted, true);
     assert.equal(readRes.details.files[0].pathAltered, true);
     assert.equal(readRes.details.files[0].fileId.includes("\x1b"), false);
     assert.match(readRes.details.note, /fileId/i);
 
-    const manifest = await kbInspect.execute("kb-m", { action: "manifest" }, undefined, undefined, ctx);
+    const manifest = await kbInspect.execute(
+      "kb-m",
+      { action: "manifest" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(manifest.details.untrusted, true);
     assert.equal(manifest.details.sha256.includes("\x1b"), false);
 
-    const preview = await kbInspect.execute("kb-p", { action: "preview_sync" }, undefined, undefined, ctx);
+    const preview = await kbInspect.execute(
+      "kb-p",
+      { action: "preview_sync" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(preview.details.untrusted, true);
     assert.equal(preview.details.version.includes("\x1b"), false);
 
-    const commitRes = await vfsWrite.execute("w-c", { action: "commit_text", filesystemId: "user", path: "docs/a.md", content: "ok" }, undefined, undefined, ctx);
+    const commitRes = await vfsWrite.execute(
+      "w-c",
+      { action: "commit_text", filesystemId: "user", path: "docs/a.md", content: "ok" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(commitRes.details.fileId.includes("\x1b"), false);
     assert.equal(commitRes.details.sha256Hex.includes("\x1b"), false);
 
-    const ensureRes = await vfsWrite.execute("w-e", { action: "ensure_identity", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    const ensureRes = await vfsWrite.execute(
+      "w-e",
+      { action: "ensure_identity", filesystemId: "user", path: "docs/a.md" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(ensureRes.details.identity.fileId.includes("\x1b"), false);
     assert.equal(ensureRes.details.identity.pathAltered, true);
     assert.equal(ensureRes.details.identity.webAppBaseUrl.includes("\x1b"), false);
     assert.equal(ensureRes.details.identity.appPathPrefix.includes("\x1b"), false);
 
-    const syncRes = await syncKb.execute("s-kb", { targetDir: path.join(root, "kb-out"), confirmPublish: true }, undefined, undefined, ctx);
+    const syncRes = await syncKb.execute(
+      "s-kb",
+      { targetDir: path.join(root, "kb-out"), confirmPublish: true },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(syncRes.details.version.includes("\x1b"), false);
     assert.equal(syncRes.details.targetDir.includes("\x1b"), false);
 
-    const uploadRes = await uploadTool.execute("up-1", { target: "vfs", filesystemId: "user", filePath: "note.txt", vfsPath: "docs/note.txt" }, undefined, undefined, ctx);
+    const uploadRes = await uploadTool.execute(
+      "up-1",
+      { target: "vfs", filesystemId: "user", filePath: "note.txt", vfsPath: "docs/note.txt" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(uploadRes.details.fileId.includes("\x1b"), false);
     assert.equal(uploadRes.details.sha256Hex.includes("\x1b"), false);
   });
@@ -2429,25 +3225,30 @@ test("wave0 S3-2: cosmos_vfs_write renders full payload (no 200-char clip) and e
   let writeCalls = 0;
   let commentCalls = 0;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport(
-    {
-      "/cloud-agents/vfs/append-comment": (body) => {
-        commentCalls += 1;
-        return { event: { kind: body.event.kind, event_id: "e1", comment_id: "c1" } };
-      },
-    },
-    {
-      postRaw: async (endpoint, body) => {
-        if (endpoint !== "/cloud-agents/vfs/upload-file") {
-          throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-        }
-        writeCalls += 1;
-        const decoded = await decodeUploadPayload(body);
-        return makeUploadRawResponse(decoded.bytes, { fileId: "fid-cap", seq: 1 });
-      },
-    },
-  ).transportFactory, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport(
+        {
+          "/cloud-agents/vfs/append-comment": (body) => {
+            commentCalls += 1;
+            return { event: { kind: body.event.kind, event_id: "e1", comment_id: "c1" } };
+          },
+        },
+        {
+          postRaw: async (endpoint, body) => {
+            if (endpoint !== "/cloud-agents/vfs/upload-file") {
+              throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+            }
+            writeCalls += 1;
+            const decoded = await decodeUploadPayload(body);
+            return makeUploadRawResponse(decoded.bytes, { fileId: "fid-cap", seq: 1 });
+          },
+        },
+      ).transportFactory,
+    }),
+  );
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -2461,14 +3262,29 @@ test("wave0 S3-2: cosmos_vfs_write renders full payload (no 200-char clip) and e
   // Single line content has "│ " (2 chars) prefix, so 31,998 chars renders as exactly 32,000 chars.
   const exactContent = `${"x".repeat(31_990)}TAILMARK`;
   assert.equal(exactContent.length, 31_998);
-  const exactRes = await vfsWrite.execute("cap-ok", { action: "commit_text", filesystemId: "user", path: "docs/cap.md", content: exactContent }, undefined, undefined, ctx);
+  const exactRes = await vfsWrite.execute(
+    "cap-ok",
+    { action: "commit_text", filesystemId: "user", path: "docs/cap.md", content: exactContent },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(exactRes.isError, undefined);
   assert.equal(writeCalls, 1);
-  assert.ok(prompts[0].full.includes("TAILMARK"), "full payload tail must not be clipped at 200 chars");
+  assert.ok(
+    prompts[0].full.includes("TAILMARK"),
+    "full payload tail must not be clipped at 200 chars",
+  );
 
   // 31,999 chars renders as 32,001 chars -> rejected BEFORE approval with zero writes.
   const overContent = "y".repeat(31_999);
-  const overRes = await vfsWrite.execute("cap-over", { action: "commit_text", filesystemId: "user", path: "docs/cap.md", content: overContent }, undefined, undefined, ctx);
+  const overRes = await vfsWrite.execute(
+    "cap-over",
+    { action: "commit_text", filesystemId: "user", path: "docs/cap.md", content: overContent },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(overRes.isError, true);
   assert.match(overRes.content[0].text, /32,000/);
   assert.equal(prompts.length, 1);
@@ -2476,12 +3292,40 @@ test("wave0 S3-2: cosmos_vfs_write renders full payload (no 200-char clip) and e
 
   // append_comment also renders full payload past 200 chars and enforces the 32,000-char cap.
   const commentBody = `${"c".repeat(400)}ENDCOMMENT`;
-  const okComment = await vfsWrite.execute("cm-ok", { action: "append_comment", filesystemId: "user", path: "docs/cap.md", kind: 5, commentId: "c1", anchorJson: '{"line":1}', body: commentBody }, undefined, undefined, ctx);
+  const okComment = await vfsWrite.execute(
+    "cm-ok",
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/cap.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: '{"line":1}',
+      body: commentBody,
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(okComment.isError, undefined);
   assert.ok(prompts[1].full.includes("ENDCOMMENT"));
   assert.equal(commentCalls, 1);
 
-  const overComment = await vfsWrite.execute("cm-over", { action: "append_comment", filesystemId: "user", path: "docs/cap.md", kind: 5, commentId: "c1", anchorJson: '{"line":1}', body: "z".repeat(31_999) }, undefined, undefined, ctx);
+  const overComment = await vfsWrite.execute(
+    "cm-over",
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/cap.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson: '{"line":1}',
+      body: "z".repeat(31_999),
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(overComment.isError, true);
   assert.match(overComment.content[0].text, /32,000/);
   assert.equal(prompts.length, 2);
@@ -2490,19 +3334,24 @@ test("wave0 S3-2: cosmos_vfs_write renders full payload (no 200-char clip) and e
 
 test("wave0 A-7: cosmos_vfs_write keeps confirmed write successful when remote fileId is 50,000 chars", async () => {
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport(
-    {},
-    {
-      postRaw: async (endpoint, body) => {
-        if (endpoint !== "/cloud-agents/vfs/upload-file") {
-          throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-        }
-        const decoded = await decodeUploadPayload(body);
-        return makeUploadRawResponse(decoded.bytes, { fileId: "f".repeat(50_000), seq: 7 });
-      },
-    },
-  ).transportFactory, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport(
+        {},
+        {
+          postRaw: async (endpoint, body) => {
+            if (endpoint !== "/cloud-agents/vfs/upload-file") {
+              throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+            }
+            const decoded = await decodeUploadPayload(body);
+            return makeUploadRawResponse(decoded.bytes, { fileId: "f".repeat(50_000), seq: 7 });
+          },
+        },
+      ).transportFactory,
+    }),
+  );
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
   const res = await vfsWrite.execute(
@@ -2522,16 +3371,21 @@ test("wave0 A-7: cosmos_vfs_write keeps confirmed write successful when remote f
 test("wave2 D-1: tool and TUI allow displayName variation selector while rejecting ZWJ in identifier fields", async () => {
   const renamed = [];
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport({
-    "/cloud-agents/agents/get": (body) => ({
-      agent: { agent_id: body.agent_id, agent_name: "Old", status: "IDLE" },
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/agents/get": (body) => ({
+          agent: { agent_id: body.agent_id, agent_name: "Old", status: "IDLE" },
+        }),
+        "/cloud-agents/agents/rename": (body) => {
+          renamed.push({ agentId: body.agent_id, newName: body.new_name });
+          return { agent: { agent_id: body.agent_id, agent_name: body.new_name, status: "IDLE" } };
+        },
+      }).transportFactory,
     }),
-    "/cloud-agents/agents/rename": (body) => {
-      renamed.push({ agentId: body.agent_id, newName: body.new_name });
-      return { agent: { agent_id: body.agent_id, agent_name: body.new_name, status: "IDLE" } };
-    },
-  }).transportFactory, }));
+  );
   const ctx = makeTuiCtx({ ui: { approve: async () => "once" } });
   const renameTool = mock.state.tools.get("cosmos_rename_session");
 
@@ -2627,15 +3481,18 @@ test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, an
   // Case-fold collision rejected in fetchKbSyncSnapshot.
   const b64 = Buffer.from("same", "utf8").toString("base64");
   await assert.rejects(
-    () => fetchKbSyncSnapshot(makeMockTransport({
-      postJson: async () => ({
-        version: "v-case",
-        files: [
-          { path: "Docs/A.md", content: b64, deleted: false },
-          { path: "docs/a.md", content: b64, deleted: false },
-        ],
-      }),
-    }).transport),
+    () =>
+      fetchKbSyncSnapshot(
+        makeMockTransport({
+          postJson: async () => ({
+            version: "v-case",
+            files: [
+              { path: "Docs/A.md", content: b64, deleted: false },
+              { path: "docs/a.md", content: b64, deleted: false },
+            ],
+          }),
+        }).transport,
+      ),
     /case-fold path collision/i,
   );
 
@@ -2668,10 +3525,19 @@ test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, an
 
     // Parent dir has no lock, stage, or scoped backup left behind; legacy unscoped dirs preserved.
     const parentEntries = fs.readdirSync(cwd);
-    assert.equal(parentEntries.some((n) => n.startsWith(".kb-lock-")), false);
+    assert.equal(
+      parentEntries.some((n) => n.startsWith(".kb-lock-")),
+      false,
+    );
     const hash = kbTargetHash(kbDir);
-    assert.equal(parentEntries.some((n) => n.startsWith(`.kb-stage-${hash}-`)), false);
-    assert.equal(parentEntries.some((n) => n.startsWith(`.kb-backup-${hash}-`)), false);
+    assert.equal(
+      parentEntries.some((n) => n.startsWith(`.kb-stage-${hash}-`)),
+      false,
+    );
+    assert.equal(
+      parentEntries.some((n) => n.startsWith(`.kb-backup-${hash}-`)),
+      false,
+    );
     assert.equal(fs.existsSync(legacyBackup), true);
     assert.equal(fs.existsSync(legacyStage), true);
 
@@ -2691,10 +3557,15 @@ test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, an
     // Approval prompt discloses preserved legacy unscoped directories.
     const prompts = [];
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
-    transportFactory: makeFakeTransport({
-      "/cloud-agents/kb/sync": () => toRawKbSnapshot(snap),
-    }).transportFactory, }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
+        transportFactory: makeFakeTransport({
+          "/cloud-agents/kb/sync": () => toRawKbSnapshot(snap),
+        }).transportFactory,
+      }),
+    );
     const syncTool = mock.state.tools.get("cosmos_sync_kb");
     const ctx = makeTuiCtx({
       cwd,
@@ -2705,7 +3576,13 @@ test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, an
         },
       },
     });
-    const toolRes = await syncTool.execute("kb-legacy", { targetDir: "kb" }, undefined, undefined, ctx);
+    const toolRes = await syncTool.execute(
+      "kb-legacy",
+      { targetDir: "kb" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(toolRes.isError, undefined, toolRes.content[0]?.text);
     assert.match(prompts[0], /Legacy Unscoped Dirs \(Preserved\)/);
     assert.equal(fs.existsSync(legacyBackup), true);
@@ -2713,149 +3590,175 @@ test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, an
   });
 });
 
-test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PID locks, and concurrent race", { timeout: 30_000 }, async () => {
-  await withAsyncTempDir("omp-kb-w4-lock-", async (root) => {
-    const cwd = fs.realpathSync(root);
-    const kbDir = path.join(cwd, "kb");
-    fs.mkdirSync(kbDir, { recursive: true });
-    fs.writeFileSync(path.join(kbDir, "doc.md"), "original", "utf8");
-    fs.writeFileSync(path.join(kbDir, ".kb-state"), JSON.stringify({ version: "v1" }), "utf8");
-    const hash = kbTargetHash(kbDir);
-    const lockPath = path.join(cwd, `.kb-lock-${hash}`);
+test(
+  "wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PID locks, and concurrent race",
+  { timeout: 30_000 },
+  async () => {
+    await withAsyncTempDir("omp-kb-w4-lock-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const kbDir = path.join(cwd, "kb");
+      fs.mkdirSync(kbDir, { recursive: true });
+      fs.writeFileSync(path.join(kbDir, "doc.md"), "original", "utf8");
+      fs.writeFileSync(path.join(kbDir, ".kb-state"), JSON.stringify({ version: "v1" }), "utf8");
+      const hash = kbTargetHash(kbDir);
+      const lockPath = path.join(cwd, `.kb-lock-${hash}`);
 
-    // Pre-aborted signal rejects before touching target or creating lock/stage.
-    const preAc = new AbortController();
-    preAc.abort(new Error("cancelled-before-start"));
-    const snap = makeKbSnap("v2", [{ path: "doc.md", text: "updated" }]);
-    const prePlan = await planKbLocalChanges(kbDir, snap);
-    await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: snap,
-        approvedPlan: prePlan,
-        allowedRoot: cwd,
-        restrictToRoot: true,
-        signal: preAc.signal,
-      }),
-      /cancelled-before-start/,
-    );
-    assert.equal(fs.existsSync(lockPath), false);
-    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "original");
+      // Pre-aborted signal rejects before touching target or creating lock/stage.
+      const preAc = new AbortController();
+      preAc.abort(new Error("cancelled-before-start"));
+      const snap = makeKbSnap("v2", [{ path: "doc.md", text: "updated" }]);
+      const prePlan = await planKbLocalChanges(kbDir, snap);
+      await assert.rejects(
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: snap,
+            approvedPlan: prePlan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+            signal: preAc.signal,
+          }),
+        /cancelled-before-start/,
+      );
+      assert.equal(fs.existsSync(lockPath), false);
+      assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "original");
 
-    // Mid-staging abort cleans up stage and lock, leaving target untouched.
-    const midAc = new AbortController();
-    const realMkdir = fsPromises.mkdir;
-    fsPromises.mkdir = async (p, opts) => {
-      const out = await realMkdir(p, opts);
-      if (path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
-        midAc.abort(new Error("cancelled-mid-stage"));
+      // Mid-staging abort cleans up stage and lock, leaving target untouched.
+      const midAc = new AbortController();
+      const realMkdir = fsPromises.mkdir;
+      fsPromises.mkdir = async (p, opts) => {
+        const out = await realMkdir(p, opts);
+        if (path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
+          midAc.abort(new Error("cancelled-mid-stage"));
+        }
+        return out;
+      };
+      syncBuiltinESMExports();
+      try {
+        const plan = await planKbLocalChanges(kbDir, snap);
+        await assert.rejects(
+          () =>
+            applyKbSnapshotToDir({
+              targetDir: kbDir,
+              snapshot: snap,
+              approvedPlan: plan,
+              allowedRoot: cwd,
+              restrictToRoot: true,
+              signal: midAc.signal,
+            }),
+          /cancelled-mid-stage/,
+        );
+      } finally {
+        fsPromises.mkdir = realMkdir;
+        syncBuiltinESMExports();
       }
-      return out;
-    };
-    syncBuiltinESMExports();
-    try {
+      assert.equal(fs.existsSync(lockPath), false);
+      assert.equal(
+        fs.readdirSync(cwd).some((n) => n.startsWith(`.kb-stage-${hash}-`)),
+        false,
+      );
+      assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "original");
+
+      // Live-PID lock blocks takeover and names the lock path.
+      const liveMeta = {
+        pid: process.pid,
+        host: os.hostname(),
+        nonce: "live-nonce",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      };
+      fs.writeFileSync(lockPath, JSON.stringify(liveMeta), "utf8");
       const plan = await planKbLocalChanges(kbDir, snap);
       await assert.rejects(
-        () => applyKbSnapshotToDir({
-          targetDir: kbDir,
-          snapshot: snap,
-          approvedPlan: plan,
-          allowedRoot: cwd,
-          restrictToRoot: true,
-          signal: midAc.signal,
-        }),
-        /cancelled-mid-stage/,
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: snap,
+            approvedPlan: plan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          err.notDispatched === true &&
+          err.message.includes(lockPath),
       );
-    } finally {
-      fsPromises.mkdir = realMkdir;
-      syncBuiltinESMExports();
-    }
-    assert.equal(fs.existsSync(lockPath), false);
-    assert.equal(fs.readdirSync(cwd).some((n) => n.startsWith(`.kb-stage-${hash}-`)), false);
-    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "original");
+      fs.unlinkSync(lockPath);
 
-    // Live-PID lock blocks takeover and names the lock path.
-    const liveMeta = { pid: process.pid, host: os.hostname(), nonce: "live-nonce", createdAt: new Date().toISOString(), targetDir: kbDir };
-    fs.writeFileSync(lockPath, JSON.stringify(liveMeta), "utf8");
-    const plan = await planKbLocalChanges(kbDir, snap);
-    await assert.rejects(
-      () => applyKbSnapshotToDir({
+      // Dead-PID lock is taken over cleanly via recursive claim + atomic rename + nonce recheck.
+      const deadMeta = {
+        pid: findProvablyDeadPid(),
+        host: os.hostname(),
+        nonce: "dead-nonce",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      };
+      fs.writeFileSync(lockPath, JSON.stringify(deadMeta), "utf8");
+      const deadRes = await applyKbSnapshotToDir({
         targetDir: kbDir,
         snapshot: snap,
         approvedPlan: plan,
         allowedRoot: cwd,
         restrictToRoot: true,
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && err.message.includes(lockPath),
-    );
-    fs.unlinkSync(lockPath);
-
-    // Dead-PID lock is taken over cleanly via recursive claim + atomic rename + nonce recheck.
-    const deadMeta = { pid: findProvablyDeadPid(), host: os.hostname(), nonce: "dead-nonce", createdAt: new Date().toISOString(), targetDir: kbDir };
-    fs.writeFileSync(lockPath, JSON.stringify(deadMeta), "utf8");
-    const deadRes = await applyKbSnapshotToDir({
-      targetDir: kbDir,
-      snapshot: snap,
-      approvedPlan: plan,
-      allowedRoot: cwd,
-      restrictToRoot: true,
-    });
-    assert.equal(deadRes.published, true);
-    assert.equal(fs.existsSync(lockPath), false);
-    assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "updated");
-
-    // Two concurrent operations racing lock acquisition: exactly one wins, the loser aborts with CONFLICT.
-    const raceSnap = makeKbSnap("v3", [{ path: "doc.md", text: "raced" }]);
-    const racePlan = await planKbLocalChanges(kbDir, raceSnap);
-    const firstEntered = Promise.withResolvers();
-    const allowFirstExit = Promise.withResolvers();
-    let held = false;
-    fsPromises.mkdir = async (p, opts) => {
-      const out = await realMkdir(p, opts);
-      if (!held && path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
-        held = true;
-        firstEntered.resolve();
-        await allowFirstExit.promise;
-      }
-      return out;
-    };
-    syncBuiltinESMExports();
-    let op1;
-    try {
-      op1 = applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: raceSnap,
-        approvedPlan: racePlan,
-        allowedRoot: cwd,
-        restrictToRoot: true,
       });
-      await firstEntered.promise;
-      const op2 = applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: raceSnap,
-        approvedPlan: racePlan,
-        allowedRoot: cwd,
-        restrictToRoot: true,
-      });
-      await op2.catch(() => {});
-      allowFirstExit.resolve();
-      const outcomes = await Promise.allSettled([op1, op2]);
-      const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
-      const rejected = outcomes.filter((o) => o.status === "rejected");
-      assert.equal(fulfilled.length, 1);
-      assert.equal(rejected.length, 1);
-      assert.equal(rejected[0].reason instanceof CosmosApiError, true);
-      assert.equal(rejected[0].reason.code, "CONFLICT");
-      assert.equal(rejected[0].reason.notDispatched, true);
-    } finally {
-      allowFirstExit.resolve();
-      await op1?.catch(() => {});
-      fsPromises.mkdir = realMkdir;
+      assert.equal(deadRes.published, true);
+      assert.equal(fs.existsSync(lockPath), false);
+      assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "updated");
+
+      // Two concurrent operations racing lock acquisition: exactly one wins, the loser aborts with CONFLICT.
+      const raceSnap = makeKbSnap("v3", [{ path: "doc.md", text: "raced" }]);
+      const racePlan = await planKbLocalChanges(kbDir, raceSnap);
+      const firstEntered = Promise.withResolvers();
+      const allowFirstExit = Promise.withResolvers();
+      let held = false;
+      fsPromises.mkdir = async (p, opts) => {
+        const out = await realMkdir(p, opts);
+        if (!held && path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
+          held = true;
+          firstEntered.resolve();
+          await allowFirstExit.promise;
+        }
+        return out;
+      };
       syncBuiltinESMExports();
-    }
-    assert.equal(fs.existsSync(lockPath), false);
-  });
-});
+      let op1;
+      try {
+        op1 = applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: raceSnap,
+          approvedPlan: racePlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        });
+        await firstEntered.promise;
+        const op2 = applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: raceSnap,
+          approvedPlan: racePlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        });
+        await op2.catch(() => {});
+        allowFirstExit.resolve();
+        const outcomes = await Promise.allSettled([op1, op2]);
+        const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+        const rejected = outcomes.filter((o) => o.status === "rejected");
+        assert.equal(fulfilled.length, 1);
+        assert.equal(rejected.length, 1);
+        assert.equal(rejected[0].reason instanceof CosmosApiError, true);
+        assert.equal(rejected[0].reason.code, "CONFLICT");
+        assert.equal(rejected[0].reason.notDispatched, true);
+      } finally {
+        allowFirstExit.resolve();
+        await op1?.catch(() => {});
+        fsPromises.mkdir = realMkdir;
+        syncBuiltinESMExports();
+      }
+      assert.equal(fs.existsSync(lockPath), false);
+    });
+  },
+);
 
 test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state diff, symlink binding, and post-approval drift", async () => {
   await withAsyncTempDir("omp-kb-w4-recovery-", async (root) => {
@@ -2902,14 +3805,15 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({
-          targetDir: kbDir,
-          snapshot: snap,
-          approvedPlan: solePlan,
-          allowedRoot: cwd,
-          restrictToRoot: true,
-          signal: failAc.signal,
-        }),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: snap,
+            approvedPlan: solePlan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+            signal: failAc.signal,
+          }),
         /abort-after-restore/,
       );
     } finally {
@@ -2924,18 +3828,29 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     const lockPath = path.join(cwd, `.kb-lock-${hash}`);
     fs.writeFileSync(
       lockPath,
-      JSON.stringify({ pid: process.pid, host: os.hostname(), nonce: "live-crash", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: process.pid,
+        host: os.hostname(),
+        nonce: "live-crash",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
     await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: snap,
-        approvedPlan: solePlan,
-        allowedRoot: cwd,
-        restrictToRoot: true,
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && err.message.includes(lockPath),
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: solePlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "CONFLICT" &&
+        err.notDispatched === true &&
+        err.message.includes(lockPath),
     );
     assert.equal(fs.existsSync(kbDir), false);
     assert.equal(fs.existsSync(backupA), true);
@@ -2944,18 +3859,34 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     const deadPid = findProvablyDeadPid();
     fs.writeFileSync(
       lockPath,
-      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "dead-crash", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: deadPid,
+        host: os.hostname(),
+        nonce: "dead-crash",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
     const realRename = fsPromises.rename;
     let injectedNonceRace = false;
     fsPromises.rename = async (oldPath, newPath) => {
       const out = await realRename(oldPath, newPath);
-      if (!injectedNonceRace && String(oldPath).includes(".takeover-") && String(newPath) === lockPath) {
+      if (
+        !injectedNonceRace &&
+        String(oldPath).includes(".takeover-") &&
+        String(newPath) === lockPath
+      ) {
         injectedNonceRace = true;
         fs.writeFileSync(
           lockPath,
-          JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "interloper-nonce", createdAt: new Date().toISOString(), targetDir: kbDir }),
+          JSON.stringify({
+            pid: deadPid,
+            host: os.hostname(),
+            nonce: "interloper-nonce",
+            createdAt: new Date().toISOString(),
+            targetDir: kbDir,
+          }),
           "utf8",
         );
       }
@@ -2964,14 +3895,19 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({
-          targetDir: kbDir,
-          snapshot: snap,
-          approvedPlan: solePlan,
-          allowedRoot: cwd,
-          restrictToRoot: true,
-        }),
-        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && /takeover raced/i.test(err.message),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: snap,
+            approvedPlan: solePlan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          err.notDispatched === true &&
+          /takeover raced/i.test(err.message),
       );
       assert.equal(injectedNonceRace, true);
     } finally {
@@ -2983,10 +3919,15 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
 
     const prompts = [];
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
-    transportFactory: makeFakeTransport({
-      "/cloud-agents/kb/sync": () => toRawKbSnapshot(snap),
-    }).transportFactory, }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
+        transportFactory: makeFakeTransport({
+          "/cloud-agents/kb/sync": () => toRawKbSnapshot(snap),
+        }).transportFactory,
+      }),
+    );
     const syncTool = mock.state.tools.get("cosmos_sync_kb");
     const ctx = makeTuiCtx({
       cwd,
@@ -2997,7 +3938,13 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
         },
       },
     });
-    const restoreRes = await syncTool.execute("kb-restore", { targetDir: "kb" }, undefined, undefined, ctx);
+    const restoreRes = await syncTool.execute(
+      "kb-restore",
+      { targetDir: "kb" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assert.equal(restoreRes.isError, undefined, restoreRes.content[0]?.text);
     assert.match(prompts[0], /Restore From Backup:/);
     assert.ok(prompts[0].includes(backupA));
@@ -3009,14 +3956,16 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     const legacyPlan = await planKbLocalChanges(kbDir, snap);
     assert.equal(legacyPlan.modified.length, 1);
     await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: snap,
-        approvedPlan: { ...legacyPlan, approvalDigest: "0".repeat(64) },
-        allowedRoot: cwd,
-        restrictToRoot: true,
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: { ...legacyPlan, approvalDigest: "0".repeat(64) },
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
 
     // Dangling-symlink removal is bound by lstat + linkTarget + identity (dev:ino:ctimeNs).
@@ -3029,14 +3978,16 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     assert.equal(linkEntry.linkTarget, danglingTarget);
     assert.match(linkEntry.identity ?? "", /^\d+:\d+:\d+$/);
     await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: snap,
-        approvedPlan: { ...linkPlan, approvalDigest: "1".repeat(64) },
-        allowedRoot: cwd,
-        restrictToRoot: true,
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: { ...linkPlan, approvalDigest: "1".repeat(64) },
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
     assert.equal(fs.readlinkSync(path.join(kbDir, "dangling-link")), danglingTarget);
 
@@ -3044,14 +3995,16 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     const editPlan = await planKbLocalChanges(kbDir, snap);
     fs.writeFileSync(path.join(kbDir, "doc.md"), "post-approval-edit", "utf8");
     await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: snap,
-        approvedPlan: editPlan,
-        allowedRoot: cwd,
-        restrictToRoot: true,
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: editPlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
     assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "post-approval-edit");
 
@@ -3059,14 +4012,16 @@ test("wave4 S2-10/S2-22: sole backup restore, ambiguous backups, legacy state di
     const vanishPlan = await planKbLocalChanges(kbDir, snap);
     fs.unlinkSync(path.join(kbDir, "dangling-link"));
     await assert.rejects(
-      () => applyKbSnapshotToDir({
-        targetDir: kbDir,
-        snapshot: snap,
-        approvedPlan: vanishPlan,
-        allowedRoot: cwd,
-        restrictToRoot: true,
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: vanishPlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
   });
 });
@@ -3087,12 +4042,26 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     // Foreign-host dead-PID lock is refused.
     fs.writeFileSync(
       lockPath,
-      JSON.stringify({ pid: deadPid, host: "other-host.example", nonce: "foreign-1", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: deadPid,
+        host: "other-host.example",
+        nonce: "foreign-1",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
     await assert.rejects(
-      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedPlan: plan, allowedRoot: cwd, restrictToRoot: true }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: snap,
+          approvedPlan: plan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
     assert.equal(fs.existsSync(lockPath), true);
 
@@ -3102,15 +4071,33 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     const claimPath = `${lockPath}.claim-${claimHash}`;
     fs.writeFileSync(
       lockPath,
-      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: deadNonce, createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: deadPid,
+        host: os.hostname(),
+        nonce: deadNonce,
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
     fs.writeFileSync(
       claimPath,
-      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "crashed-claim-nonce", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: deadPid,
+        host: os.hostname(),
+        nonce: "crashed-claim-nonce",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
-    const recovered = await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap, approvedPlan: plan, allowedRoot: cwd, restrictToRoot: true });
+    const recovered = await applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: snap,
+      approvedPlan: plan,
+      allowedRoot: cwd,
+      restrictToRoot: true,
+    });
     assert.equal(recovered.published, true);
     assert.equal(fs.existsSync(lockPath), false);
     assert.equal(fs.existsSync(claimPath), false);
@@ -3120,14 +4107,24 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     const plan2 = await planKbLocalChanges(kbDir, snap2);
     fs.writeFileSync(
       lockPath,
-      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: "race-dead", createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: deadPid,
+        host: os.hostname(),
+        nonce: "race-dead",
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
     const realRename = fsPromises.rename;
     let releasePause;
-    const pausePromise = new Promise((resolve) => { releasePause = resolve; });
+    const pausePromise = new Promise((resolve) => {
+      releasePause = resolve;
+    });
     let markPaused;
-    const pausedPromise = new Promise((resolve) => { markPaused = resolve; });
+    const pausedPromise = new Promise((resolve) => {
+      markPaused = resolve;
+    });
     let paused = false;
     fsPromises.rename = async (oldPath, newPath) => {
       if (!paused && String(oldPath).includes(".takeover-") && String(newPath) === lockPath) {
@@ -3139,9 +4136,21 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     };
     syncBuiltinESMExports();
     try {
-      const op1 = applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap2, approvedPlan: plan2, allowedRoot: cwd, restrictToRoot: true });
+      const op1 = applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap2,
+        approvedPlan: plan2,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      });
       await pausedPromise;
-      const op2 = applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap2, approvedPlan: plan2, allowedRoot: cwd, restrictToRoot: true });
+      const op2 = applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: snap2,
+        approvedPlan: plan2,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      });
       const op2Outcome = await Promise.allSettled([op2]);
       assert.equal(op2Outcome[0].status, "rejected");
       assert.equal(op2Outcome[0].reason instanceof CosmosApiError, true);
@@ -3164,7 +4173,13 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     const raceClaimPath = `${lockPath}.claim-${createHash("sha256").update(raceDeadNonce).digest("hex").slice(0, 16)}`;
     fs.writeFileSync(
       lockPath,
-      JSON.stringify({ pid: deadPid, host: os.hostname(), nonce: raceDeadNonce, createdAt: new Date().toISOString(), targetDir: kbDir }),
+      JSON.stringify({
+        pid: deadPid,
+        host: os.hostname(),
+        nonce: raceDeadNonce,
+        createdAt: new Date().toISOString(),
+        targetDir: kbDir,
+      }),
       "utf8",
     );
     const realOpen = fsPromises.open;
@@ -3180,8 +4195,19 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap3, approvedPlan: plan3, allowedRoot: cwd, restrictToRoot: true }),
-        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true && /takeover raced/i.test(err.message),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: snap3,
+            approvedPlan: plan3,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          err.notDispatched === true &&
+          /takeover raced/i.test(err.message),
       );
       assert.equal(delayedOnce, true);
     } finally {
@@ -3204,14 +4230,25 @@ test("wave4 r2: lock claim races, crashed claim recovery, foreign host, and part
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: snap3, approvedPlan: plan3, allowedRoot: cwd, restrictToRoot: true }),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: snap3,
+            approvedPlan: plan3,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
         /simulated-lock-write-failure/,
       );
     } finally {
       fsPromises.open = realOpen;
       syncBuiltinESMExports();
     }
-    assert.equal(fs.existsSync(lockPath), false, "partial lock file must be removed on write failure");
+    assert.equal(
+      fs.existsSync(lockPath),
+      false,
+      "partial lock file must be removed on write failure",
+    );
   });
 });
 
@@ -3221,7 +4258,13 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     const kbDir = path.join(cwd, "kb");
     const baseSnap = makeKbSnap("v1", [{ path: "doc.md", text: "base" }]);
     const basePlan = await planKbLocalChanges(kbDir, baseSnap);
-    await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: baseSnap, approvedPlan: basePlan, allowedRoot: cwd, restrictToRoot: true });
+    await applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: baseSnap,
+      approvedPlan: basePlan,
+      allowedRoot: cwd,
+      restrictToRoot: true,
+    });
 
     const hash = kbTargetHash(kbDir);
     const deadStage = path.join(cwd, `.kb-stage-${hash}-${findProvablyDeadPid()}-deadnonce`);
@@ -3234,7 +4277,13 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     const v2Snap = makeKbSnap("v2", [{ path: "doc.md", text: "v2" }]);
     const v2Plan = await planKbLocalChanges(kbDir, v2Snap);
     assert.ok(v2Plan.legacyUnscopedDirs.includes(unknownStage));
-    await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: v2Snap, approvedPlan: v2Plan, allowedRoot: cwd, restrictToRoot: true });
+    await applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: v2Snap,
+      approvedPlan: v2Plan,
+      allowedRoot: cwd,
+      restrictToRoot: true,
+    });
     assert.equal(fs.existsSync(deadStage), false, "dead-PID parsed stage must be swept");
     assert.equal(fs.existsSync(liveStage), true, "live-PID parsed stage must be preserved");
     assert.equal(fs.existsSync(unknownStage), true, "unparseable stage must be preserved");
@@ -3248,7 +4297,10 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     let swappedStage = false;
     let preservedBackup = "";
     fsPromises.rename = async (oldPath, newPath) => {
-      if (path.basename(String(oldPath)) === "kb" && path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)) {
+      if (
+        path.basename(String(oldPath)) === "kb" &&
+        path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)
+      ) {
         preservedBackup = String(newPath);
         const out = await realRename(oldPath, newPath);
         const stageName = fs.readdirSync(cwd).find((n) => n.startsWith(`.kb-stage-${hash}-`));
@@ -3267,8 +4319,18 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: v3Snap, approvedPlan: v3Plan, allowedRoot: cwd, restrictToRoot: true }),
-        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && /staging directory identity/i.test(err.message),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: v3Snap,
+            approvedPlan: v3Plan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          /staging directory identity/i.test(err.message),
       );
       assert.equal(swappedStage, true);
       // Rollback restores targetDir cleanly when stage identity check fails.
@@ -3285,11 +4347,18 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     let postMismatchInjected = false;
     let postMismatchBackup = "";
     fsPromises.rename = async (oldPath, newPath) => {
-      if (path.basename(String(oldPath)) === "kb" && path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)) {
+      if (
+        path.basename(String(oldPath)) === "kb" &&
+        path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)
+      ) {
         postMismatchBackup = String(newPath);
       }
       const out = await realRename(oldPath, newPath);
-      if (!postMismatchInjected && path.basename(String(oldPath)).startsWith(`.kb-stage-${hash}-`) && String(newPath) === kbDir) {
+      if (
+        !postMismatchInjected &&
+        path.basename(String(oldPath)).startsWith(`.kb-stage-${hash}-`) &&
+        String(newPath) === kbDir
+      ) {
         postMismatchInjected = true;
         const decoy = `${kbDir}-decoy-promoted`;
         fs.renameSync(kbDir, decoy);
@@ -3301,7 +4370,14 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: postMismatchSnap, approvedPlan: postMismatchPlan, allowedRoot: cwd, restrictToRoot: true }),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: kbDir,
+            snapshot: postMismatchSnap,
+            approvedPlan: postMismatchPlan,
+            allowedRoot: cwd,
+            restrictToRoot: true,
+          }),
         (err) =>
           err instanceof CosmosApiError &&
           err.code === "CONFLICT" &&
@@ -3310,7 +4386,11 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
           err.message.includes(postMismatchBackup),
       );
       assert.equal(postMismatchInjected, true);
-      assert.equal(fs.existsSync(postMismatchBackup), true, "backup must be preserved on promotion mismatch");
+      assert.equal(
+        fs.existsSync(postMismatchBackup),
+        true,
+        "backup must be preserved on promotion mismatch",
+      );
       assert.equal(fs.readFileSync(path.join(postMismatchBackup, "doc.md"), "utf8"), "v2");
     } finally {
       fsPromises.rename = realRename;
@@ -3328,10 +4408,24 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     const newerPlan = await planKbLocalChanges(kbDir, newerSnap);
     assert.equal(olderPlan.removals.length, 0);
     assert.equal(olderPlan.modified.length, 0);
-    await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: newerPlan, allowedRoot: cwd, restrictToRoot: true });
+    await applyKbSnapshotToDir({
+      targetDir: kbDir,
+      snapshot: newerSnap,
+      approvedPlan: newerPlan,
+      allowedRoot: cwd,
+      restrictToRoot: true,
+    });
     await assert.rejects(
-      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: olderSnap, approvedPlan: olderPlan, allowedRoot: cwd, restrictToRoot: true }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: olderSnap,
+          approvedPlan: olderPlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
     assert.equal(fs.readFileSync(path.join(kbDir, "doc.md"), "utf8"), "newer");
 
@@ -3345,8 +4439,16 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     fs.symlinkSync(sameTarget, tmpLinkPath);
     fs.renameSync(tmpLinkPath, linkPath);
     await assert.rejects(
-      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: symPlan, allowedRoot: cwd, restrictToRoot: true }),
-      (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: newerSnap,
+          approvedPlan: symPlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
+      (err) =>
+        err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
     );
     fs.unlinkSync(linkPath);
 
@@ -3356,14 +4458,29 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     const savedState = fs.readFileSync(statePath, "utf8");
     fs.unlinkSync(statePath);
     await assert.rejects(
-      () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: rmStatePlan, allowedRoot: cwd, restrictToRoot: true }),
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: kbDir,
+          snapshot: newerSnap,
+          approvedPlan: rmStatePlan,
+          allowedRoot: cwd,
+          restrictToRoot: true,
+        }),
       (err) => err instanceof CosmosApiError && /kb-state/i.test(err.message),
     );
 
     // Unsupported schemaVersion and malformed hash in .kb-state are rejected.
-    fs.writeFileSync(statePath, JSON.stringify({ schemaVersion: 2, version: "v1", files: {} }), "utf8");
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({ schemaVersion: 2, version: "v1", files: {} }),
+      "utf8",
+    );
     await assert.rejects(() => planKbLocalChanges(kbDir, newerSnap), /unsupported schemaVersion/i);
-    fs.writeFileSync(statePath, JSON.stringify({ schemaVersion: 1, version: "v1", files: { "doc.md": "not-a-sha256" } }), "utf8");
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({ schemaVersion: 1, version: "v1", files: { "doc.md": "not-a-sha256" } }),
+      "utf8",
+    );
     await assert.rejects(() => planKbLocalChanges(kbDir, newerSnap), /invalid SHA-256/i);
     fs.writeFileSync(statePath, savedState, "utf8");
 
@@ -3374,7 +4491,11 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     let editedBackupPath = "";
     fsPromises.rename = async (oldPath, newPath) => {
       const out = await realRename(oldPath, newPath);
-      if (!injectedBackupEdit && path.basename(String(oldPath)) === "kb" && path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)) {
+      if (
+        !injectedBackupEdit &&
+        path.basename(String(oldPath)) === "kb" &&
+        path.basename(String(newPath)).startsWith(`.kb-backup-${hash}-`)
+      ) {
         injectedBackupEdit = true;
         editedBackupPath = String(newPath);
         fs.writeFileSync(path.join(editedBackupPath, "late-edit.md"), "keep-backup", "utf8");
@@ -3383,11 +4504,22 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     };
     syncBuiltinESMExports();
     try {
-      const warnRes = await applyKbSnapshotToDir({ targetDir: kbDir, snapshot: warnSnap, approvedPlan: warnPlan, allowedRoot: cwd, restrictToRoot: true });
+      const warnRes = await applyKbSnapshotToDir({
+        targetDir: kbDir,
+        snapshot: warnSnap,
+        approvedPlan: warnPlan,
+        allowedRoot: cwd,
+        restrictToRoot: true,
+      });
       assert.equal(warnRes.published, true);
-      assert.ok(warnRes.backupCleanupWarning && warnRes.backupCleanupWarning.includes(editedBackupPath));
+      assert.ok(
+        warnRes.backupCleanupWarning && warnRes.backupCleanupWarning.includes(editedBackupPath),
+      );
       assert.equal(fs.existsSync(editedBackupPath), true);
-      assert.equal(fs.readFileSync(path.join(editedBackupPath, "late-edit.md"), "utf8"), "keep-backup");
+      assert.equal(
+        fs.readFileSync(path.join(editedBackupPath, "late-edit.md"), "utf8"),
+        "keep-backup",
+      );
     } finally {
       fsPromises.rename = realRename;
       syncBuiltinESMExports();
@@ -3443,9 +4575,15 @@ test("wave4 r2: compact TUI KB prompt includes recovery fields and post-write hi
     ownerCtx = ctx;
     await flows.browseKb(ctx, undefined, "sync");
     assert.equal(prompts.length, 1);
-    assert.ok(prompts[0].compact.includes("Restore From Backup"), "compact prompt must include Restore From Backup");
+    assert.ok(
+      prompts[0].compact.includes("Restore From Backup"),
+      "compact prompt must include Restore From Backup",
+    );
     assert.ok(prompts[0].compact.includes(backupA));
-    assert.ok(prompts[0].compact.includes("Legacy Unscoped Dirs (Preserved)"), "compact prompt must include Legacy Unscoped Dirs");
+    assert.ok(
+      prompts[0].compact.includes("Legacy Unscoped Dirs (Preserved)"),
+      "compact prompt must include Legacy Unscoped Dirs",
+    );
     assert.ok(prompts[0].compact.includes(legacyDir));
 
     // Leftover Backups (Preserved) also appears in compact prompt when target exists alongside a backup.
@@ -3453,7 +4591,10 @@ test("wave4 r2: compact TUI KB prompt includes recovery fields and post-write hi
     fs.writeFileSync(path.join(backupA, ".kb-state"), JSON.stringify({ version: "v0" }), "utf8");
     await flows.browseKb(ctx, undefined, "sync");
     assert.equal(prompts.length, 2);
-    assert.ok(prompts[1].compact.includes("Leftover Backups (Preserved)"), "compact prompt must include Leftover Backups");
+    assert.ok(
+      prompts[1].compact.includes("Leftover Backups (Preserved)"),
+      "compact prompt must include Leftover Backups",
+    );
     assert.ok(prompts[1].compact.includes(backupA));
   });
 
@@ -3462,17 +4603,26 @@ test("wave4 r2: compact TUI KB prompt includes recovery fields and post-write hi
     postJson: async () => ({ event: { kind: 99 } }),
   });
   await assert.rejects(
-    () => appendVfsComment(badCommentTransport.transport, {
-      filesystemId: "user",
-      path: "docs/a.md",
-      event: { kind: 1, body: "hi" },
-    }),
-    (err) => err instanceof CosmosApiError && err.code === "INVALID_RESPONSE" && /may already have taken effect/i.test(err.message),
+    () =>
+      appendVfsComment(badCommentTransport.transport, {
+        filesystemId: "user",
+        path: "docs/a.md",
+        event: { kind: 1, body: "hi" },
+      }),
+    (err) =>
+      err instanceof CosmosApiError &&
+      err.code === "INVALID_RESPONSE" &&
+      /may already have taken effect/i.test(err.message),
   );
 
   const payload = Buffer.from("hello-upload", "utf8");
   for (const badShaValue of [undefined, "not-valid-base64!!!"]) {
-    const body = { file_id: "fid-u1", seq: 1, size: payload.byteLength, ...(badShaValue !== undefined ? { sha256: badShaValue } : {}) };
+    const body = {
+      file_id: "fid-u1",
+      seq: 1,
+      size: payload.byteLength,
+      ...(badShaValue !== undefined ? { sha256: badShaValue } : {}),
+    };
     const badUpload = makeMockTransport({
       postRaw: async () => ({
         contentType: "application/json",
@@ -3480,14 +4630,18 @@ test("wave4 r2: compact TUI KB prompt includes recovery fields and post-write hi
       }),
     });
     await assert.rejects(
-      () => uploadVfsFile(badUpload.transport, {
-        filesystemId: "user",
-        path: "a.bin",
-        baseSeq: -1,
-        bytes: payload,
-        modifiedBy: "user",
-      }),
-      (err) => err instanceof CosmosApiError && err.code === "INVALID_RESPONSE" && /may already have taken effect/i.test(err.message),
+      () =>
+        uploadVfsFile(badUpload.transport, {
+          filesystemId: "user",
+          path: "a.bin",
+          baseSeq: -1,
+          bytes: payload,
+          modifiedBy: "user",
+        }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "INVALID_RESPONSE" &&
+        /may already have taken effect/i.test(err.message),
     );
   }
 });
@@ -3512,7 +4666,11 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     fsPromises.lstat = async (p, opts) => {
       const res = await realLstat(p, opts);
       const pStr = String(p);
-      if (!r31SwappedPath && path.dirname(pStr) === r31Dir && path.basename(pStr).startsWith(".kb-stage-")) {
+      if (
+        !r31SwappedPath &&
+        path.dirname(pStr) === r31Dir &&
+        path.basename(pStr).startsWith(".kb-stage-")
+      ) {
         r31SwappedPath = pStr;
         r31OrigPath = `${pStr}-orig`;
         fs.renameSync(pStr, r31OrigPath);
@@ -3523,8 +4681,12 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: r31Target, snapshot: r31Snap, approvedPlan: r31Plan }),
-        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && /staging directory identity/i.test(err.message),
+        () =>
+          applyKbSnapshotToDir({ targetDir: r31Target, snapshot: r31Snap, approvedPlan: r31Plan }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          /staging directory identity/i.test(err.message),
       );
     } finally {
       fsPromises.lstat = realLstat;
@@ -3549,7 +4711,11 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     fsPromises.mkdir = async (p, opts) => {
       const res = await realMkdir(p, opts);
       const pStr = String(p);
-      if (!r31bSwappedStage && path.basename(pStr) === "sub" && path.basename(path.dirname(pStr)).startsWith(".kb-stage-")) {
+      if (
+        !r31bSwappedStage &&
+        path.basename(pStr) === "sub" &&
+        path.basename(path.dirname(pStr)).startsWith(".kb-stage-")
+      ) {
         r31bSwappedStage = path.dirname(pStr);
         fs.renameSync(r31bSwappedStage, `${r31bSwappedStage}-orig`);
         fs.mkdirSync(r31bSwappedStage, { mode: 0o700 });
@@ -3560,8 +4726,16 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: r31bTarget, snapshot: r31bSnap, approvedPlan: r31bPlan }),
-        (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && /staging directory identity/i.test(err.message),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: r31bTarget,
+            snapshot: r31bSnap,
+            approvedPlan: r31bPlan,
+          }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "CONFLICT" &&
+          /staging directory identity/i.test(err.message),
       );
     } finally {
       fsPromises.mkdir = realMkdir;
@@ -3609,12 +4783,18 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     syncBuiltinESMExports();
     let r32Result;
     try {
-      r32Result = await applyKbSnapshotToDir({ targetDir: r32Target, snapshot: r32NextSnap, approvedPlan: r32Plan });
+      r32Result = await applyKbSnapshotToDir({
+        targetDir: r32Target,
+        snapshot: r32NextSnap,
+        approvedPlan: r32Plan,
+      });
     } finally {
       fsPromises.rename = realRename;
       syncBuiltinESMExports();
     }
-    assert.ok(r32Result.backupCleanupWarning && /identity changed/i.test(r32Result.backupCleanupWarning));
+    assert.ok(
+      r32Result.backupCleanupWarning && /identity changed/i.test(r32Result.backupCleanupWarning),
+    );
     assert.ok(r32BackupPath && fs.existsSync(r32BackupPath));
     assert.equal(fs.readFileSync(path.join(r32BackupPath, "keep.md"), "utf8"), "v1");
 
@@ -3651,7 +4831,11 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     syncBuiltinESMExports();
     let r32bResult;
     try {
-      r32bResult = await applyKbSnapshotToDir({ targetDir: r32bTarget, snapshot: r32NextSnap, approvedPlan: r32bPlan });
+      r32bResult = await applyKbSnapshotToDir({
+        targetDir: r32bTarget,
+        snapshot: r32NextSnap,
+        approvedPlan: r32bPlan,
+      });
     } finally {
       fsPromises.rename = realRename;
       fsPromises.lstat = realLstat;
@@ -3659,7 +4843,10 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     }
     assert.equal(r32bResult.filesWritten, 1);
     assert.equal(fs.readFileSync(path.join(r32bTarget, "keep.md"), "utf8"), "v2");
-    assert.ok(r32bResult.backupCleanupWarning && /could not be re-verified/i.test(r32bResult.backupCleanupWarning));
+    assert.ok(
+      r32bResult.backupCleanupWarning &&
+        /could not be re-verified/i.test(r32bResult.backupCleanupWarning),
+    );
     assert.ok(r32bBackupPath && fs.existsSync(r32bBackupPath));
 
     // R3-3a: Oversized lock metadata (>4 KiB) is rejected before writing lock file.
@@ -3671,14 +4858,26 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: r33aTarget, snapshot: seedSnap, approvedPlan: r31Plan }),
-        (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true && /lock metadata/i.test(err.message),
+        () =>
+          applyKbSnapshotToDir({
+            targetDir: r33aTarget,
+            snapshot: seedSnap,
+            approvedPlan: r31Plan,
+          }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "INVALID_INPUT" &&
+          err.notDispatched === true &&
+          /lock metadata/i.test(err.message),
       );
     } finally {
       os.hostname = realHostname;
       syncBuiltinESMExports();
     }
-    assert.deepEqual(fs.readdirSync(r33aDir).filter((n) => n.startsWith(".kb-lock-")), []);
+    assert.deepEqual(
+      fs.readdirSync(r33aDir).filter((n) => n.startsWith(".kb-lock-")),
+      [],
+    );
 
     // R3-3b: Oversized .kb-state (>16 MiB) is rejected before promotion with original target preserved.
     const r33bDir = path.join(baseDir, "r33b");
@@ -3697,11 +4896,23 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     };
     const oversizedPlan = await planKbLocalChanges(r33bTarget, oversizedSnap);
     await assert.rejects(
-      () => applyKbSnapshotToDir({ targetDir: r33bTarget, snapshot: oversizedSnap, approvedPlan: oversizedPlan }),
-      (err) => err instanceof CosmosApiError && err.code === "INVALID_INPUT" && err.notDispatched === true && /\.kb-state/i.test(err.message),
+      () =>
+        applyKbSnapshotToDir({
+          targetDir: r33bTarget,
+          snapshot: oversizedSnap,
+          approvedPlan: oversizedPlan,
+        }),
+      (err) =>
+        err instanceof CosmosApiError &&
+        err.code === "INVALID_INPUT" &&
+        err.notDispatched === true &&
+        /\.kb-state/i.test(err.message),
     );
     assert.equal(fs.readFileSync(path.join(r33bTarget, "keep.md"), "utf8"), "v1");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(r33bTarget, ".kb-state"), "utf8")).version, "v1");
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(r33bTarget, ".kb-state"), "utf8")).version,
+      "v1",
+    );
 
     // R3-4: handle.close() rejection during lock creation unlinks the lock file.
     const r34Dir = path.join(baseDir, "r34");
@@ -3711,7 +4922,11 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     let closeInjected = false;
     fsPromises.open = async (p, flags, mode) => {
       const handle = await realOpen(p, flags, mode);
-      if (!closeInjected && path.dirname(String(p)) === r34Dir && path.basename(String(p)).startsWith(".kb-lock-")) {
+      if (
+        !closeInjected &&
+        path.dirname(String(p)) === r34Dir &&
+        path.basename(String(p)).startsWith(".kb-lock-")
+      ) {
         const realClose = handle.close.bind(handle);
         handle.close = async () => {
           closeInjected = true;
@@ -3724,7 +4939,8 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () => applyKbSnapshotToDir({ targetDir: r34Target, snapshot: seedSnap, approvedPlan: r31Plan }),
+        () =>
+          applyKbSnapshotToDir({ targetDir: r34Target, snapshot: seedSnap, approvedPlan: r31Plan }),
         /simulated-lock-close-failure/,
       );
     } finally {
@@ -3732,7 +4948,10 @@ test("kb sync R3 regressions: staging swap, backup swap, lock/state size limits,
       syncBuiltinESMExports();
     }
     assert.equal(closeInjected, true);
-    assert.deepEqual(fs.readdirSync(r34Dir).filter((n) => n.startsWith(".kb-lock-")), []);
+    assert.deepEqual(
+      fs.readdirSync(r34Dir).filter((n) => n.startsWith(".kb-lock-")),
+      [],
+    );
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }
@@ -3745,25 +4964,30 @@ test("wave5 S3-2: append_comment rejects combined Anchor+Body exceeding 32,000 c
   let commentCalls = 0;
   let uploadCalls = 0;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport(
-    {
-      "/cloud-agents/vfs/append-comment": (body) => {
-        commentCalls += 1;
-        return { event: { kind: body.event.kind, event_id: "ev-w5-1", comment_id: "cm-w5-1" } };
-      },
-    },
-    {
-      postRaw: async (endpoint, body) => {
-        if (endpoint !== "/cloud-agents/vfs/upload-file") {
-          throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-        }
-        uploadCalls += 1;
-        const decoded = await decodeUploadPayload(body);
-        return makeUploadRawResponse(decoded.bytes, { fileId: "fid-w5-s32", seq: 1 });
-      },
-    },
-  ).transportFactory, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport(
+        {
+          "/cloud-agents/vfs/append-comment": (body) => {
+            commentCalls += 1;
+            return { event: { kind: body.event.kind, event_id: "ev-w5-1", comment_id: "cm-w5-1" } };
+          },
+        },
+        {
+          postRaw: async (endpoint, body) => {
+            if (endpoint !== "/cloud-agents/vfs/upload-file") {
+              throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+            }
+            uploadCalls += 1;
+            const decoded = await decodeUploadPayload(body);
+            return makeUploadRawResponse(decoded.bytes, { fileId: "fid-w5-s32", seq: 1 });
+          },
+        },
+      ).transportFactory,
+    }),
+  );
   const ctx = makeTuiCtx({
     ui: {
       approve: async (prompt) => {
@@ -3781,7 +5005,15 @@ test("wave5 S3-2: append_comment rejects combined Anchor+Body exceeding 32,000 c
   assert.ok(body.length < 32_000);
   const combinedRes = await vfsWrite.execute(
     "w5-s32-combined",
-    { action: "append_comment", filesystemId: "user", path: "docs/combined.md", kind: 5, commentId: "c1", anchorJson, body },
+    {
+      action: "append_comment",
+      filesystemId: "user",
+      path: "docs/combined.md",
+      kind: 5,
+      commentId: "c1",
+      anchorJson,
+      body,
+    },
     undefined,
     undefined,
     ctx,
@@ -3803,11 +5035,17 @@ test("wave5 S3-2: append_comment rejects combined Anchor+Body exceeding 32,000 c
   assert.equal(commitRes.isError, undefined, commitRes.content[0]?.text);
   assert.equal(uploadCalls, 1);
   assert.equal(prompts.length, 1);
-  assert.equal(prompts[0].full.includes("\x1b["), false, "raw ANSI must be escaped in approval prompt");
+  assert.equal(
+    prompts[0].full.includes("\x1b["),
+    false,
+    "raw ANSI must be escaped in approval prompt",
+  );
   assert.ok(prompts[0].full.includes("\\u001b[31mRED\\u001b[0m"));
   assert.ok(prompts[0].full.includes("FULL_TAIL_MARKER"));
   assert.ok(
-    prompts[0].full.includes(`Content (${commitContent.length} chars, ${Buffer.byteLength(commitContent, "utf8")} bytes):`),
+    prompts[0].full.includes(
+      `Content (${commitContent.length} chars, ${Buffer.byteLength(commitContent, "utf8")} bytes):`,
+    ),
   );
 });
 
@@ -3819,37 +5057,53 @@ test("wave5 S3-11: vfs-kb mutation return payloads sanitize remote IDs, paths, m
     const dirtyPath = `docs/evil-${dirtyMarker}.md`;
     const oversizedUrl = `https://host.example/app/${"x".repeat(4_200)}`;
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true, enableLocalFileUploadTool: true }) }),
-    transportFactory: makeFakeTransport(
-      {
-        "/cloud-agents/vfs/ensure-file-identity": {
-          identity: { file_id: dirtyId, current_path: dirtyPath },
-          web_app_base_url: oversizedUrl,
-          app_path_prefix: `/prefix-${dirtyMarker}`,
-        },
-        "/cloud-agents/vfs/append-comment": (body) => ({
-          event: {
-            kind: body.event.kind,
-            event_id: `ev-${dirtyMarker}`,
-            comment_id: `cm-${dirtyMarker}`,
-            created_at: `2026-12-29T00:00:00Z-${dirtyMarker}`,
-          },
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({
+          settings: makeSettings({
+            enableInfraNetworkTools: true,
+            enableLocalFileUploadTool: true,
+          }),
         }),
-        "/cloud-agents/kb/sync": {
-          version: `v-kb-${dirtyMarker}`,
-          files: [{ path: "notes/a.md", content: Buffer.from("kb-body").toString("base64"), deleted: false }],
-        },
-      },
-      {
-        postRaw: async (endpoint, body) => {
-          if (endpoint !== "/cloud-agents/vfs/upload-file") {
-            throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
-          }
-          const decoded = await decodeUploadPayload(body);
-          return makeUploadRawResponse(decoded.bytes, { fileId: dirtyId, seq: 3 });
-        },
-      },
-    ).transportFactory, }));
+        transportFactory: makeFakeTransport(
+          {
+            "/cloud-agents/vfs/ensure-file-identity": {
+              identity: { file_id: dirtyId, current_path: dirtyPath },
+              web_app_base_url: oversizedUrl,
+              app_path_prefix: `/prefix-${dirtyMarker}`,
+            },
+            "/cloud-agents/vfs/append-comment": (body) => ({
+              event: {
+                kind: body.event.kind,
+                event_id: `ev-${dirtyMarker}`,
+                comment_id: `cm-${dirtyMarker}`,
+                created_at: `2026-12-29T00:00:00Z-${dirtyMarker}`,
+              },
+            }),
+            "/cloud-agents/kb/sync": {
+              version: `v-kb-${dirtyMarker}`,
+              files: [
+                {
+                  path: "notes/a.md",
+                  content: Buffer.from("kb-body").toString("base64"),
+                  deleted: false,
+                },
+              ],
+            },
+          },
+          {
+            postRaw: async (endpoint, body) => {
+              if (endpoint !== "/cloud-agents/vfs/upload-file") {
+                throw new Error(`Unmocked Cosmos endpoint: ${endpoint}`);
+              }
+              const decoded = await decodeUploadPayload(body);
+              return makeUploadRawResponse(decoded.bytes, { fileId: dirtyId, seq: 3 });
+            },
+          },
+        ).transportFactory,
+      }),
+    );
     const ctx = makeTuiCtx({ cwd: root, ui: { approve: async () => "once" } });
     const vfsWrite = mock.state.tools.get("cosmos_vfs_write");
     const syncKb = mock.state.tools.get("cosmos_sync_kb");
@@ -3860,25 +5114,63 @@ test("wave5 S3-11: vfs-kb mutation return payloads sanitize remote IDs, paths, m
       assertCleanJson(res.details, `${label}.details`);
       assertCleanJson(JSON.parse(res.content[0].text), `${label}.content`);
       const serialized = JSON.stringify(res.details);
-      assert.equal(serialized.includes("[END UNTRUSTED"), false, `${label}: leaked raw frame closer`);
-      assert.equal(res.content[0].text.includes("[END UNTRUSTED"), false, `${label}: text leaked raw frame closer`);
+      assert.equal(
+        serialized.includes("[END UNTRUSTED"),
+        false,
+        `${label}: leaked raw frame closer`,
+      );
+      assert.equal(
+        res.content[0].text.includes("[END UNTRUSTED"),
+        false,
+        `${label}: text leaked raw frame closer`,
+      );
     };
 
-    const commitRes = await vfsWrite.execute("w5-11-c", { action: "commit_text", filesystemId: "user", path: "docs/a.md", content: "ok" }, undefined, undefined, ctx);
+    const commitRes = await vfsWrite.execute(
+      "w5-11-c",
+      { action: "commit_text", filesystemId: "user", path: "docs/a.md", content: "ok" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assertClean("commit_text", commitRes);
 
-    const ensureRes = await vfsWrite.execute("w5-11-e", { action: "ensure_identity", filesystemId: "user", path: "docs/a.md" }, undefined, undefined, ctx);
+    const ensureRes = await vfsWrite.execute(
+      "w5-11-e",
+      { action: "ensure_identity", filesystemId: "user", path: "docs/a.md" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assertClean("ensure_identity", ensureRes);
     assert.equal(ensureRes.details.identity.pathAltered, true);
     assert.equal(ensureRes.details.identity.webAppBaseUrl, OVERSIZED_URL_MARKER);
 
-    const commentRes = await vfsWrite.execute("w5-11-m", { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 1, body: "hello" }, undefined, undefined, ctx);
+    const commentRes = await vfsWrite.execute(
+      "w5-11-m",
+      { action: "append_comment", filesystemId: "user", path: "docs/a.md", kind: 1, body: "hello" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assertClean("append_comment", commentRes);
 
-    const syncRes = await syncKb.execute("w5-11-s", { targetDir: "kb-out" }, undefined, undefined, ctx);
+    const syncRes = await syncKb.execute(
+      "w5-11-s",
+      { targetDir: "kb-out" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assertClean("cosmos_sync_kb", syncRes);
 
-    const uploadRes = await uploadTool.execute("w5-11-u", { target: "vfs", filesystemId: "user", filePath: "local.txt", vfsPath: "docs/local.txt" }, undefined, undefined, ctx);
+    const uploadRes = await uploadTool.execute(
+      "w5-11-u",
+      { target: "vfs", filesystemId: "user", filePath: "local.txt", vfsPath: "docs/local.txt" },
+      undefined,
+      undefined,
+      ctx,
+    );
     assertClean("cosmos_upload_local_file", uploadRes);
   });
 });
@@ -3897,14 +5189,25 @@ test("wave5 S3-12: cosmos_kb_inspect preview_sync bounds output and discloses tr
   }));
   let activeFiles = manyFiles;
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport({
-    "/cloud-agents/kb/sync": () => ({ version: "v-large", files: activeFiles }),
-  }).transportFactory, }));
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/kb/sync": () => ({ version: "v-large", files: activeFiles }),
+      }).transportFactory,
+    }),
+  );
   const ctx = makeTuiCtx();
   const kbInspect = mock.state.tools.get("cosmos_kb_inspect");
 
-  const resMany = await kbInspect.execute("w5-12-many", { action: "preview_sync" }, undefined, undefined, ctx);
+  const resMany = await kbInspect.execute(
+    "w5-12-many",
+    { action: "preview_sync" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(resMany.isError, undefined, resMany.content[0]?.text);
   assert.equal(resMany.details.untrusted, true);
   assert.equal(resMany.details.totalFiles, 225);
@@ -3913,7 +5216,13 @@ test("wave5 S3-12: cosmos_kb_inspect preview_sync bounds output and discloses tr
   assert.ok(resMany.content[0].text.length <= 32_000);
 
   activeFiles = longPathFiles;
-  const resLong = await kbInspect.execute("w5-12-long", { action: "preview_sync" }, undefined, undefined, ctx);
+  const resLong = await kbInspect.execute(
+    "w5-12-long",
+    { action: "preview_sync" },
+    undefined,
+    undefined,
+    ctx,
+  );
   assert.equal(resLong.isError, undefined, resLong.content[0]?.text);
   assert.equal(resLong.details.untrusted, true);
   assert.equal(resLong.details.totalFiles, 160);
@@ -3952,13 +5261,28 @@ test("wave5 A-5: fetchKbSyncPreview skips content decoding, omits content proper
     for (const entry of preview.files) {
       assert.equal("content" in entry, false, `entry ${entry.path} must not retain content`);
     }
-    assert.deepEqual(fullDecodeCalls, [], "fetchKbSyncPreview must not decode full base64 payloads");
+    assert.deepEqual(
+      fullDecodeCalls,
+      [],
+      "fetchKbSyncPreview must not decode full base64 payloads",
+    );
 
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: fake.transportFactory, }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings() }),
+        transportFactory: fake.transportFactory,
+      }),
+    );
     const kbInspect = mock.state.tools.get("cosmos_kb_inspect");
-    const toolRes = await kbInspect.execute("a5-preview", { action: "preview_sync" }, undefined, undefined, makeTuiCtx());
+    const toolRes = await kbInspect.execute(
+      "a5-preview",
+      { action: "preview_sync" },
+      undefined,
+      undefined,
+      makeTuiCtx(),
+    );
     assert.equal(toolRes.isError, undefined, toolRes.content[0]?.text);
     assert.equal(toolRes.details.totalFiles, 205);
     assert.equal(toolRes.details.omittedFilesCount, 5);
@@ -3969,7 +5293,9 @@ test("wave5 A-5: fetchKbSyncPreview skips content decoding, omits content proper
   }
 
   for (const badContent of ["AB==", "AAB=", "AAAA!!!!", "AA AA", "AA==AA=="]) {
-    const badFiles = files.map((f, i) => (i === 200 ? { ...f, content: badContent, deleted: false } : f));
+    const badFiles = files.map((f, i) =>
+      i === 200 ? { ...f, content: badContent, deleted: false } : f,
+    );
     const transport = await makeFakeTransport({
       "/cloud-agents/kb/sync": () => ({ version: "v-bad", files: badFiles }),
     }).transportFactory();
@@ -3983,21 +5309,32 @@ test("wave5 A-5: fetchKbSyncPreview skips content decoding, omits content proper
 
 test("wave5 A-6: formatUntrustedKbPreview and preview_sync use structured truncation across literal names and maxChars sweep", async () => {
   const mock = makeMockPi();
-  registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport({
-    "/cloud-agents/kb/sync": () => ({
-      version: "v-literal",
-      files: [
-        {
-          path: "notes/omitted to fit size cap.md",
-          content: Buffer.from("ok").toString("base64"),
-          deleted: false,
-        },
-      ],
+  registerCosmosTools(
+    mock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/kb/sync": () => ({
+          version: "v-literal",
+          files: [
+            {
+              path: "notes/omitted to fit size cap.md",
+              content: Buffer.from("ok").toString("base64"),
+              deleted: false,
+            },
+          ],
+        }),
+      }).transportFactory,
     }),
-  }).transportFactory, }));
+  );
   const kbInspect = mock.state.tools.get("cosmos_kb_inspect");
-  const literalRes = await kbInspect.execute("a6-literal", { action: "preview_sync" }, undefined, undefined, makeTuiCtx());
+  const literalRes = await kbInspect.execute(
+    "a6-literal",
+    { action: "preview_sync" },
+    undefined,
+    undefined,
+    makeTuiCtx(),
+  );
   assert.equal(literalRes.isError, undefined, literalRes.content[0]?.text);
   const literalParsed = JSON.parse(literalRes.content[0].text);
   assert.equal(literalRes.details.previewTruncated, false);
@@ -4023,38 +5360,51 @@ test("wave5 A-6: formatUntrustedKbPreview and preview_sync use structured trunca
   let sawTightOmissionWithoutNotice = false;
   for (let maxChars = 0; maxChars <= full.text.length + 10; maxChars += 1) {
     const formatted = formatUntrustedKbPreview(sweepSnapshot, { maxChars });
-    const renderedRows = formatted.text.split("\n").filter((line) => line.startsWith("- notes/item-")).length;
+    const renderedRows = formatted.text
+      .split("\n")
+      .filter((line) => line.startsWith("- notes/item-")).length;
     assert.equal(
       renderedRows + formatted.omittedCount,
       sweepSnapshot.files.length,
       `renderedRows (${renderedRows}) + omittedCount (${formatted.omittedCount}) must equal ${sweepSnapshot.files.length} at maxChars=${maxChars}`,
     );
     if (formatted.omittedCount > 0) {
-      assert.equal(formatted.truncated, true, `truncated must be true when omittedCount > 0 at maxChars=${maxChars}`);
+      assert.equal(
+        formatted.truncated,
+        true,
+        `truncated must be true when omittedCount > 0 at maxChars=${maxChars}`,
+      );
       if (renderedRows > 0 && !formatted.text.includes("omitted to fit")) {
         sawTightOmissionWithoutNotice = true;
       }
     }
   }
-  assert.equal(sawTightOmissionWithoutNotice, true, "sweep must cover a boundary where omission notice does not fit");
+  assert.equal(
+    sawTightOmissionWithoutNotice,
+    true,
+    "sweep must cover a boundary where omission notice does not fit",
+  );
 
   // R3-1: A single long path (>240 chars) clipped by field-level truncation sets previewTruncated: true with omittedFilesCount: 0.
   const longPath = `docs/${"a".repeat(250)}.md`;
   const longMock = makeMockPi();
-  registerCosmosTools(longMock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-  transportFactory: makeFakeTransport({
-    "/cloud-agents/kb/sync": () => ({
-      version: "v-long-path",
-      files: [{ path: longPath, content: Buffer.from("ok").toString("base64"), deleted: false }],
+  registerCosmosTools(
+    longMock.pi,
+    makeToolsRuntime({
+      loadSettings: () => ({ settings: makeSettings() }),
+      transportFactory: makeFakeTransport({
+        "/cloud-agents/kb/sync": () => ({
+          version: "v-long-path",
+          files: [
+            { path: longPath, content: Buffer.from("ok").toString("base64"), deleted: false },
+          ],
+        }),
+      }).transportFactory,
     }),
-  }).transportFactory, }));
-  const longRes = await longMock.state.tools.get("cosmos_kb_inspect").execute(
-    "a6-long-path",
-    { action: "preview_sync" },
-    undefined,
-    undefined,
-    makeTuiCtx(),
   );
+  const longRes = await longMock.state.tools
+    .get("cosmos_kb_inspect")
+    .execute("a6-long-path", { action: "preview_sync" }, undefined, undefined, makeTuiCtx());
   assert.equal(longRes.isError, undefined, longRes.content[0]?.text);
   const longParsed = JSON.parse(longRes.content[0].text);
   assert.equal(longRes.details.previewTruncated, true);
@@ -4072,23 +5422,32 @@ test("wave5 A-3: cosmos_get_session sets totalTruncated when has_next or has_new
   ];
   for (const tc of cases) {
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings() }),
-    transportFactory: makeFakeTransport({
-      "/cloud-agents/agents/get": () => ({
-        agent: { agent_id: SYNTHETIC_IDS.agent, name: "Synthetic session", status: "COMPLETED" },
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings() }),
+        transportFactory: makeFakeTransport({
+          "/cloud-agents/agents/get": () => ({
+            agent: {
+              agent_id: SYNTHETIC_IDS.agent,
+              name: "Synthetic session",
+              status: "COMPLETED",
+            },
+          }),
+          "/cloud-agents/agents/get-messages": () => ({
+            messages: [
+              {
+                message_id: "m-1",
+                role: "user",
+                content: [{ text: { content: "hi" } }],
+              },
+            ],
+            has_next: tc.hasNext,
+            has_newer: tc.hasNewer,
+          }),
+        }).transportFactory,
       }),
-      "/cloud-agents/agents/get-messages": () => ({
-        messages: [
-          {
-            message_id: "m-1",
-            role: "user",
-            content: [{ text: { content: "hi" } }],
-          },
-        ],
-        has_next: tc.hasNext,
-        has_newer: tc.hasNewer,
-      }),
-    }).transportFactory, }));
+    );
     const getSession = mock.state.tools.get("cosmos_get_session");
     const res = await getSession.execute(
       `a3-${tc.label}`,
@@ -4116,7 +5475,10 @@ test("wave5 S3-15: cosmos_sync_kb discloses bounded removals and hash-bound modi
     const v1Content = Buffer.from("original-v1", "utf8");
     const seedSnap = {
       version: "v1",
-      files: [{ path: "keep.md", deleted: false, content: v1Content, sizeBytes: v1Content.byteLength }, ...extraFiles],
+      files: [
+        { path: "keep.md", deleted: false, content: v1Content, sizeBytes: v1Content.byteLength },
+        ...extraFiles,
+      ],
       nonDeletedCount: 1 + extraFiles.length,
       totalBytes: v1Content.byteLength + extraFiles.reduce((sum, f) => sum + f.sizeBytes, 0),
     };
@@ -4132,7 +5494,14 @@ test("wave5 S3-15: cosmos_sync_kb discloses bounded removals and hash-bound modi
 
     const nextSnap = {
       version: "v2",
-      files: [{ path: "keep.md", deleted: false, content: Buffer.from("updated-v2", "utf8"), sizeBytes: 10 }],
+      files: [
+        {
+          path: "keep.md",
+          deleted: false,
+          content: Buffer.from("updated-v2", "utf8"),
+          sizeBytes: 10,
+        },
+      ],
       nonDeletedCount: 1,
       totalBytes: 10,
     };
@@ -4140,10 +5509,15 @@ test("wave5 S3-15: cosmos_sync_kb discloses bounded removals and hash-bound modi
     let mutateDuringApprove = false;
     let abortDuringApprove = null;
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({ loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
-    transportFactory: makeFakeTransport({
-      "/cloud-agents/kb/sync": () => toRawKbSnapshot(nextSnap),
-    }).transportFactory, }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true }) }),
+        transportFactory: makeFakeTransport({
+          "/cloud-agents/kb/sync": () => toRawKbSnapshot(nextSnap),
+        }).transportFactory,
+      }),
+    );
     const syncTool = mock.state.tools.get("cosmos_sync_kb");
     const ctx = makeTuiCtx({
       cwd: root,
@@ -4151,7 +5525,11 @@ test("wave5 S3-15: cosmos_sync_kb discloses bounded removals and hash-bound modi
         approve: async (prompt) => {
           prompts.push(prompt.full);
           if (mutateDuringApprove) {
-            fs.writeFileSync(path.join(kbDir, "keep.md"), "tampered-between-plan-and-apply", "utf8");
+            fs.writeFileSync(
+              path.join(kbDir, "keep.md"),
+              "tampered-between-plan-and-apply",
+              "utf8",
+            );
           }
           if (abortDuringApprove) {
             abortDuringApprove.abort(new DOMException("cancelled-by-caller", "AbortError"));
@@ -4163,8 +5541,18 @@ test("wave5 S3-15: cosmos_sync_kb discloses bounded removals and hash-bound modi
 
     // 1) TOCTOU check: modifying keep.md after planKbLocalChanges causes applyKbSnapshotToDir to reject via approvedPlan.
     mutateDuringApprove = true;
-    const toctouRes = await syncTool.execute("w5-15-toctou", { targetDir: "kb" }, undefined, undefined, ctx);
-    assert.equal(toctouRes.isError, true, "must fail closed when local file changed after approval plan");
+    const toctouRes = await syncTool.execute(
+      "w5-15-toctou",
+      { targetDir: "kb" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(
+      toctouRes.isError,
+      true,
+      "must fail closed when local file changed after approval plan",
+    );
     assert.match(prompts[0], /Local Files To Be Removed: 22/);
     assert.match(prompts[0], /Removals: .*\(\+2 more\)/);
     assert.match(prompts[0], /Local Files To Be Modified: 1/);
@@ -4174,7 +5562,13 @@ test("wave5 S3-15: cosmos_sync_kb discloses bounded removals and hash-bound modi
     mutateDuringApprove = false;
     const ac = new AbortController();
     abortDuringApprove = ac;
-    const abortRes = await syncTool.execute("w5-15-abort", { targetDir: "kb" }, ac.signal, undefined, ctx);
+    const abortRes = await syncTool.execute(
+      "w5-15-abort",
+      { targetDir: "kb" },
+      ac.signal,
+      undefined,
+      ctx,
+    );
     assert.equal(abortRes.isError, true);
     assert.match(abortRes.content[0].text, /abort|cancel/i);
   });
@@ -4193,7 +5587,10 @@ test("wave7 A2-5: TUI KB sync uses shared syncKbMutationSpec (S3-15 full disclos
     const v1Content = Buffer.from("original-v1", "utf8");
     const seedSnap = {
       version: "v1",
-      files: [{ path: "keep.md", deleted: false, content: v1Content, sizeBytes: v1Content.byteLength }, ...extraFiles],
+      files: [
+        { path: "keep.md", deleted: false, content: v1Content, sizeBytes: v1Content.byteLength },
+        ...extraFiles,
+      ],
       nonDeletedCount: 1 + extraFiles.length,
       totalBytes: v1Content.byteLength + extraFiles.reduce((sum, f) => sum + f.sizeBytes, 0),
     };
@@ -4209,7 +5606,14 @@ test("wave7 A2-5: TUI KB sync uses shared syncKbMutationSpec (S3-15 full disclos
 
     const nextSnap = {
       version: "v2",
-      files: [{ path: "keep.md", deleted: false, content: Buffer.from("updated-v2", "utf8"), sizeBytes: 10 }],
+      files: [
+        {
+          path: "keep.md",
+          deleted: false,
+          content: Buffer.from("updated-v2", "utf8"),
+          sizeBytes: 10,
+        },
+      ],
       nonDeletedCount: 1,
       totalBytes: 10,
     };
@@ -4252,9 +5656,17 @@ test("wave7 A2-5: TUI KB sync uses shared syncKbMutationSpec (S3-15 full disclos
     assert.match(prompts[0].full, /Local Files To Be Removed: 22/);
     assert.match(prompts[0].full, /Removals: .*\(\+2 more\)/);
     assert.match(prompts[0].full, /Local Files To Be Modified: 1/);
-    assert.ok(prompts[0].full.includes(`Modified (Hash-Bound): "keep.md (sha256:${modHashPrefix})"`));
-    assert.ok(notes.some((m) => /changed|conflict|plan|approved/i.test(m)), `expected TOCTOU refusal notice, got: ${notes.join(" | ")}`);
-    assert.equal(fs.readFileSync(path.join(kbDir, "keep.md"), "utf8"), "tampered-during-tui-approval");
+    assert.ok(
+      prompts[0].full.includes(`Modified (Hash-Bound): "keep.md (sha256:${modHashPrefix})"`),
+    );
+    assert.ok(
+      notes.some((m) => /changed|conflict|plan|approved/i.test(m)),
+      `expected TOCTOU refusal notice, got: ${notes.join(" | ")}`,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(kbDir, "keep.md"), "utf8"),
+      "tampered-during-tui-approval",
+    );
 
     // 2) TUI VFS upload uses shared uploadLocalFileMutationSpec (lookup baseSeq + modifiedBy + invalid-seq refusal).
     const uploadNotes = [];
@@ -4358,17 +5770,31 @@ test("wave7 A2-5: TUI KB sync uses shared syncKbMutationSpec (S3-15 full disclos
     const secretFile = path.join(cwd, ".env");
     fs.writeFileSync(secretFile, "SECRET=1", "utf8");
     const mock = makeMockPi();
-    registerCosmosTools(mock.pi, makeToolsRuntime({
-      loadSettings: () => ({ settings: makeSettings({ enableInfraNetworkTools: true, enableLocalFileUploadTool: true }) }),
-      transportFactory: makeFakeTransport({
-        "/cloud-agents/kb/sync": () => toRawKbSnapshot(nextSnap),
-      }).transportFactory,
-    }));
+    registerCosmosTools(
+      mock.pi,
+      makeToolsRuntime({
+        loadSettings: () => ({
+          settings: makeSettings({
+            enableInfraNetworkTools: true,
+            enableLocalFileUploadTool: true,
+          }),
+        }),
+        transportFactory: makeFakeTransport({
+          "/cloud-agents/kb/sync": () => toRawKbSnapshot(nextSnap),
+        }).transportFactory,
+      }),
+    );
     const syncTool = mock.state.tools.get("cosmos_sync_kb");
     const uploadTool = mock.state.tools.get("cosmos_upload_local_file");
     const toolCtx = makeTuiCtx({ cwd });
 
-    const outsideSync = await syncTool.execute("a25-outside-kb", { targetDir: outsideDir }, undefined, undefined, toolCtx);
+    const outsideSync = await syncTool.execute(
+      "a25-outside-kb",
+      { targetDir: outsideDir },
+      undefined,
+      undefined,
+      toolCtx,
+    );
     assert.equal(outsideSync.isError, true);
     assert.match(outsideSync.content[0].text, /allowedRoot/i);
 

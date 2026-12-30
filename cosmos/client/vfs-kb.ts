@@ -80,21 +80,37 @@ function isReactionOp(value: unknown): value is CosmosVfsReactionOp {
 
 function measureBase64Strict(raw: string, label: string, endpoint: string): number {
   if (typeof raw !== "string") {
-    throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Invalid base64 encoding for ${label} (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   if (raw.length === 0) return 0;
   if (raw.length % 4 !== 0) {
-    throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Invalid base64 encoding for ${label} (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const pad = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
   const body = pad > 0 ? raw.slice(0, -pad) : raw;
   if (/[^A-Za-z0-9+/]/.test(body)) {
-    throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Invalid base64 encoding for ${label} (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   if (pad > 0) {
     const tail = raw.slice(-4);
     if (Buffer.from(tail, "base64").toString("base64") !== tail) {
-      throw makeInvalidResponseError(`Invalid base64 encoding for ${label} (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Invalid base64 encoding for ${label} (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
   }
   return (raw.length / 4) * 3 - pad;
@@ -115,12 +131,20 @@ function decodeVfsContentBytes(
 ): Uint8Array {
   if (rawContent === undefined) {
     if (parsedSize !== undefined && parsedSize > 0) {
-      throw makeInvalidResponseError(`Missing content for non-empty ${label} (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Missing content for non-empty ${label} (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     return new Uint8Array(0);
   }
   if (typeof rawContent !== "string") {
-    throw makeInvalidResponseError(`Invalid content type for ${label} (${endpoint}): expected base64 string.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Invalid content type for ${label} (${endpoint}): expected base64 string.`,
+      502,
+      endpoint,
+    );
   }
   return decodeBase64Strict(rawContent, label, endpoint);
 }
@@ -134,19 +158,31 @@ function decodeSha256Value(raw: unknown, endpoint: string): Uint8Array {
   if (typeof raw === "string") {
     const bytes = decodeBase64Strict(raw, "sha256", endpoint);
     if (bytes.byteLength !== 32) {
-      throw makeInvalidResponseError(`Invalid sha256 length (${bytes.byteLength}) in ${endpoint}.`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Invalid sha256 length (${bytes.byteLength}) in ${endpoint}.`,
+        502,
+        endpoint,
+      );
     }
     return bytes;
   }
   if (Array.isArray(raw)) {
     if (raw.length !== 32) {
-      throw makeInvalidResponseError(`Invalid sha256 byte array length (${raw.length}) in ${endpoint}.`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Invalid sha256 byte array length (${raw.length}) in ${endpoint}.`,
+        502,
+        endpoint,
+      );
     }
     const out = new Uint8Array(32);
     for (let i = 0; i < 32; i += 1) {
       const value: unknown = raw[i];
       if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 255) {
-        throw makeInvalidResponseError(`Invalid sha256 byte at index ${i} in ${endpoint}.`, 502, endpoint);
+        throw makeInvalidResponseError(
+          `Invalid sha256 byte at index ${i} in ${endpoint}.`,
+          502,
+          endpoint,
+        );
       }
       out[i] = value;
     }
@@ -168,16 +204,24 @@ export function validateVfsScope(
   input: { filesystemId: string; spaceId?: string },
   endpoint = VFS_BASE,
 ): CosmosVfsScope {
-  const rawFs = typeof input.filesystemId === "string" ? input.filesystemId.trim().toLowerCase() : "";
+  const rawFs =
+    typeof input.filesystemId === "string" ? input.filesystemId.trim().toLowerCase() : "";
   const normalized: CosmosVfsFilesystemId | undefined =
-    rawFs === "tenant" ? "org" : rawFs === "user" || rawFs === "org" || rawFs === "space" ? rawFs : undefined;
+    rawFs === "tenant"
+      ? "org"
+      : rawFs === "user" || rawFs === "org" || rawFs === "space"
+        ? rawFs
+        : undefined;
   if (!normalized) {
     throw makeInputError(`Invalid VFS filesystemId: expected "user", "org", or "space".`, endpoint);
   }
   if (normalized === "space") {
     const trimmedSpaceId = typeof input.spaceId === "string" ? input.spaceId.trim() : "";
     if (trimmedSpaceId.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(input.spaceId ?? "")) {
-      throw makeInputError(`VFS filesystemId "space" requires a non-empty single-line spaceId.`, endpoint);
+      throw makeInputError(
+        `VFS filesystemId "space" requires a non-empty single-line spaceId.`,
+        endpoint,
+      );
     }
     return { filesystemId: normalized, spaceId: trimmedSpaceId };
   }
@@ -199,7 +243,10 @@ export function validateVfsPath(rawPath: string, endpoint = VFS_BASE): string {
 /** Validates a non-empty VFS path prefix, allowing an optional trailing `/`. */
 export function validateVfsPathPrefix(raw: unknown, endpoint = VFS_BASE): string {
   if (typeof raw !== "string" || raw.length === 0) {
-    throw makeInputError("Invalid VFS path prefix: must be a non-empty POSIX relative path.", endpoint);
+    throw makeInputError(
+      "Invalid VFS path prefix: must be a non-empty POSIX relative path.",
+      endpoint,
+    );
   }
   const body = raw.endsWith("/") ? raw.slice(0, -1) : raw;
   validateVfsPath(body, endpoint);
@@ -207,10 +254,7 @@ export function validateVfsPathPrefix(raw: unknown, endpoint = VFS_BASE): string
 }
 
 /** Formats a human-readable VFS scope label (`space:<id>`, `filesystemId`, or `"unknown"`). */
-export function formatVfsScopeLabel(scope: {
-  filesystemId?: string;
-  spaceId?: string;
-}): string {
+export function formatVfsScopeLabel(scope: { filesystemId?: string; spaceId?: string }): string {
   if (scope.filesystemId === "space") {
     return `space:${scope.spaceId ?? ""}`;
   }
@@ -229,10 +273,7 @@ export function resolveVfsTarget(
   const hasPath = input.path !== undefined && input.path !== "";
   if (hasFileId) {
     if (hasFilesystemId || hasSpaceId || hasPath) {
-      throw makeInputError(
-        "Cannot combine fileId with filesystemId, spaceId, or path.",
-        endpoint,
-      );
+      throw makeInputError("Cannot combine fileId with filesystemId, spaceId, or path.", endpoint);
     }
     const validFileId = requireNonEmptyString(input.fileId, "fileId", endpoint);
     if (SINGLE_LINE_DISALLOWED_RE.test(validFileId)) {
@@ -250,10 +291,7 @@ export function resolveVfsTarget(
     };
   }
   if (typeof input.filesystemId !== "string" || input.filesystemId.trim().length === 0) {
-    throw makeInputError(
-      'Invalid VFS filesystemId: expected "user", "org", or "space".',
-      endpoint,
-    );
+    throw makeInputError('Invalid VFS filesystemId: expected "user", "org", or "space".', endpoint);
   }
   const scope = validateVfsScope(
     {
@@ -337,13 +375,21 @@ function serializeCommentEvent(
     throw makeInputError(`Comment event kind ${event.kind} requires commentId.`, endpoint);
   }
   if (event.kind === VFS_COMMENT_KIND.REACTION) {
-    if (!commentId) throw makeInputError("REACTION comment event (kind 7) requires commentId.", endpoint);
-    if (!reactionEmoji) throw makeInputError("REACTION comment event (kind 7) requires reactionEmoji.", endpoint);
+    if (!commentId)
+      throw makeInputError("REACTION comment event (kind 7) requires commentId.", endpoint);
+    if (!reactionEmoji)
+      throw makeInputError("REACTION comment event (kind 7) requires reactionEmoji.", endpoint);
     if (!isReactionOp(event.reactionOp)) {
-      throw makeInputError("REACTION comment event (kind 7) requires reactionOp (1=add, 2=remove).", endpoint);
+      throw makeInputError(
+        "REACTION comment event (kind 7) requires reactionOp (1=add, 2=remove).",
+        endpoint,
+      );
     }
   } else if (event.reactionEmoji !== undefined || event.reactionOp !== undefined) {
-    throw makeInputError("reactionEmoji and reactionOp are only valid on REACTION events (kind 7).", endpoint);
+    throw makeInputError(
+      "reactionEmoji and reactionOp are only valid on REACTION events (kind 7).",
+      endpoint,
+    );
   }
 
   if (event.parentId !== undefined && !parentId) {
@@ -384,14 +430,19 @@ export async function fetchVfsChanges(
   if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
     throw makeInputError("afterSeq must be a non-negative safe integer.", endpoint);
   }
-  const pathPrefix = params.pathPrefix ? validateVfsPathPrefix(params.pathPrefix, endpoint) : undefined;
+  const pathPrefix = params.pathPrefix
+    ? validateVfsPathPrefix(params.pathPrefix, endpoint)
+    : undefined;
   const body: JsonRecord = {
     filesystem_id: scope.filesystemId,
     space_id: scope.spaceId,
     after_seq: afterSeq,
     ...(pathPrefix ? { path_prefix: pathPrefix } : {}),
   };
-  const raw = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const raw = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   const latestSeq = parseProtoInt64(raw.latest_seq) ?? 0;
   const changes: CosmosVfsChange[] = [];
   if (Array.isArray(raw.changes)) {
@@ -431,7 +482,10 @@ export async function fetchVfsContent(
       paths: validPaths,
     };
   }
-  const raw = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const raw = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   const files: CosmosVfsFileContent[] = [];
   if (Array.isArray(raw.files)) {
     for (const [index, item] of raw.files.entries()) {
@@ -469,7 +523,9 @@ export async function listVfsVersionedFiles(
 ): Promise<{ files: CosmosVfsVersionedFile[]; nextPageToken?: string }> {
   const endpoint = `${VFS_BASE}/list-versioned-files`;
   const scope = validateVfsScope(params, endpoint);
-  const pathPrefix = params.pathPrefix ? validateVfsPathPrefix(params.pathPrefix, endpoint) : undefined;
+  const pathPrefix = params.pathPrefix
+    ? validateVfsPathPrefix(params.pathPrefix, endpoint)
+    : undefined;
   const pageToken = nonEmptyString(params.pageToken);
   const body: JsonRecord = {
     filesystem_id: scope.filesystemId,
@@ -478,7 +534,10 @@ export async function listVfsVersionedFiles(
     ...(pageToken ? { page_token: pageToken } : {}),
     ...(pathPrefix ? { path_prefix: pathPrefix } : {}),
   };
-  const raw = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const raw = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   const files: CosmosVfsVersionedFile[] = [];
   if (Array.isArray(raw.files)) {
     for (const item of raw.files) {
@@ -515,7 +574,10 @@ export async function listVfsFileVersions(
     path: validPath,
     ...(pageToken ? { page_token: pageToken } : {}),
   };
-  const raw = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const raw = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   const versions: CosmosVfsFileVersion[] = [];
   if (Array.isArray(raw.versions)) {
     for (const item of raw.versions) {
@@ -560,7 +622,10 @@ export async function readVfsFileVersion(
       ? { seq: params.seq }
       : {}),
   };
-  const raw = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const raw = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   const parsedSize = parseProtoInt64(raw.size);
   const content = decodeVfsContentBytes(raw.content, parsedSize, validPath, endpoint);
   const modifiedBy = asString(raw.modified_by);
@@ -712,7 +777,10 @@ export async function listVfsComments(
     ...(target.fileId !== undefined ? { file_id: target.fileId } : {}),
     ...(pageToken ? { page_token: pageToken } : {}),
   };
-  const raw = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const raw = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   const events: CosmosVfsCommentEvent[] = [];
   if (Array.isArray(raw.events)) {
     for (const item of raw.events) {
@@ -732,8 +800,7 @@ export async function appendVfsComment(
 ): Promise<{ event: CosmosVfsCommentEvent }> {
   const endpoint = `${VFS_BASE}/append-comment`;
   const requireTarget =
-    params.event.kind === VFS_COMMENT_KIND.CREATED ||
-    params.event.kind === VFS_COMMENT_KIND.EDITED;
+    params.event.kind === VFS_COMMENT_KIND.CREATED || params.event.kind === VFS_COMMENT_KIND.EDITED;
   const target = resolveVfsTarget(params, { requirePathOrFileId: requireTarget, endpoint });
   const serialized = serializeCommentEvent(params.event, target, endpoint);
   const raw = await transport.postJson(
@@ -748,7 +815,10 @@ export async function appendVfsComment(
   return parsePostWriteResponse(() => ({ event: parseCommentEvent(raw.event, endpoint) }));
 }
 
-function buildVfsUploadStream(header: JsonRecord, payloadBytes: Uint8Array): ReadableStream<Uint8Array> {
+function buildVfsUploadStream(
+  header: JsonRecord,
+  payloadBytes: Uint8Array,
+): ReadableStream<Uint8Array> {
   const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
   const prefix = new Uint8Array(4);
   new DataView(prefix.buffer).setUint32(0, headerBytes.byteLength, false);
@@ -756,10 +826,15 @@ function buildVfsUploadStream(header: JsonRecord, payloadBytes: Uint8Array): Rea
   return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(prefix);
-      controller.enqueue(new Uint8Array(headerBytes.buffer, headerBytes.byteOffset, headerBytes.byteLength));
+      controller.enqueue(
+        new Uint8Array(headerBytes.buffer, headerBytes.byteOffset, headerBytes.byteLength),
+      );
       for (let offset = 0; offset < payloadBytes.byteLength; offset += VFS_UPLOAD_CHUNK_BYTES) {
         controller.enqueue(
-          payloadBytes.subarray(offset, Math.min(offset + VFS_UPLOAD_CHUNK_BYTES, payloadBytes.byteLength)),
+          payloadBytes.subarray(
+            offset,
+            Math.min(offset + VFS_UPLOAD_CHUNK_BYTES, payloadBytes.byteLength),
+          ),
         );
       }
       controller.close();
@@ -781,7 +856,11 @@ function parseUploadVfsResponse(
       throw makeInvalidResponseError(`Invalid JSON response from ${endpoint}.`, 502, endpoint);
     }
     if (!isRecord(parsed)) {
-      throw makeInvalidResponseError(`Expected JSON object response from ${endpoint}.`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Expected JSON object response from ${endpoint}.`,
+        502,
+        endpoint,
+      );
     }
     const fileId = asString(parsed.file_id);
     if (!fileId) {
@@ -802,7 +881,11 @@ function parseUploadVfsResponse(
     const remoteDigest = decodeSha256Value(parsed.sha256, endpoint);
     const localDigest = createHash("sha256").update(payloadBytes).digest();
     if (!timingSafeEqual(localDigest, remoteDigest)) {
-      throw makeInvalidResponseError(`SHA-256 verification failed for uploaded file ${validPath}.`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `SHA-256 verification failed for uploaded file ${validPath}.`,
+        502,
+        endpoint,
+      );
     }
     return { fileId, seq, size, sha256Hex: localDigest.toString("hex") };
   });
@@ -832,7 +915,10 @@ export async function uploadVfsFile(
   const scope = validateVfsScope(params, endpoint);
   const validPath = validateVfsPath(params.path, endpoint);
   if (!Number.isSafeInteger(params.baseSeq) || (params.baseSeq !== -1 && params.baseSeq <= 0)) {
-    throw makeInputError("baseSeq must be -1 (new file) or a positive safe integer (0 is rejected).", endpoint);
+    throw makeInputError(
+      "baseSeq must be -1 (new file) or a positive safe integer (0 is rejected).",
+      endpoint,
+    );
   }
   const modifiedBy = requireNonEmptyString(params.modifiedBy, "modifiedBy", endpoint);
   const maxBytes = params.maxBytes ?? MAX_VFS_BINARY_READ_BYTES;
@@ -840,7 +926,10 @@ export async function uploadVfsFile(
     throw makeInputError("maxBytes must be a non-negative safe integer.", endpoint);
   }
   if (params.bytes.byteLength > maxBytes) {
-    throw makeInputError(`Upload payload (${params.bytes.byteLength} bytes) exceeds limit (${maxBytes} bytes).`, endpoint);
+    throw makeInputError(
+      `Upload payload (${params.bytes.byteLength} bytes) exceeds limit (${maxBytes} bytes).`,
+      endpoint,
+    );
   }
   const header: JsonRecord = {
     filesystem_id: scope.filesystemId,
@@ -864,7 +953,8 @@ export async function uploadVfsFile(
   } catch (err) {
     if (err instanceof CosmosApiError && err.status === 400) {
       throw new CosmosApiError({
-        message: "VFS upload rejected (HTTP 400). If baseSeq was supplied, re-read the file before retrying.",
+        message:
+          "VFS upload rejected (HTTP 400). If baseSeq was supplied, re-read the file before retrying.",
         status: 400,
         code: err.code,
         retryable: false,
@@ -921,7 +1011,11 @@ function parseKbSyncEntry(
 ): ParsedKbSyncEntry {
   const entryLabel = `files[${index}]`;
   if (!isRecord(entry) || typeof entry.path !== "string") {
-    throw makeInvalidResponseError(`Malformed KB sync entry ${entryLabel} in ${endpoint}.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Malformed KB sync entry ${entryLabel} in ${endpoint}.`,
+      502,
+      endpoint,
+    );
   }
   let validPath: string;
   try {
@@ -929,22 +1023,36 @@ function parseKbSyncEntry(
     validPath = entry.path;
   } catch (err) {
     throw makeInvalidResponseError(
-      err instanceof Error ? `${entryLabel}: ${err.message}` : `Invalid KB sync path for ${entryLabel} (${endpoint}).`,
+      err instanceof Error
+        ? `${entryLabel}: ${err.message}`
+        : `Invalid KB sync path for ${entryLabel} (${endpoint}).`,
       502,
       endpoint,
     );
   }
   if (acc.seen.has(validPath)) {
-    throw makeInvalidResponseError(`Duplicate KB sync path for ${entryLabel} in ${endpoint}.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Duplicate KB sync path for ${entryLabel} in ${endpoint}.`,
+      502,
+      endpoint,
+    );
   }
   acc.seen.add(validPath);
   if (entry.deleted !== undefined && typeof entry.deleted !== "boolean") {
-    throw makeInvalidResponseError(`Malformed KB sync deleted flag for ${entryLabel} in ${endpoint}.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Malformed KB sync deleted flag for ${entryLabel} in ${endpoint}.`,
+      502,
+      endpoint,
+    );
   }
   if (entry.deleted === true) {
     if (entry.content !== undefined) {
       if (typeof entry.content !== "string") {
-        throw makeInvalidResponseError(`Malformed KB sync content for ${entryLabel} in ${endpoint}.`, 502, endpoint);
+        throw makeInvalidResponseError(
+          `Malformed KB sync content for ${entryLabel} in ${endpoint}.`,
+          502,
+          endpoint,
+        );
       }
       measureBase64Strict(entry.content, entryLabel, endpoint);
     }
@@ -982,15 +1090,27 @@ function parseKbSyncEntry(
   }
   acc.liveFilesLower.add(lowerPath);
   if (typeof entry.content !== "string") {
-    throw makeInvalidResponseError(`Malformed KB sync content for ${entryLabel} in ${endpoint}.`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Malformed KB sync content for ${entryLabel} in ${endpoint}.`,
+      502,
+      endpoint,
+    );
   }
   const sizeBytes = measureBase64Strict(entry.content, entryLabel, endpoint);
   acc.nonDeletedCount += 1;
   if (acc.nonDeletedCount > MAX_KB_SYNC_FILES) {
-    throw makeInvalidResponseError(`KB sync exceeded MAX_KB_SYNC_FILES (${MAX_KB_SYNC_FILES}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `KB sync exceeded MAX_KB_SYNC_FILES (${MAX_KB_SYNC_FILES}).`,
+      502,
+      endpoint,
+    );
   }
   if (sizeBytes > MAX_KB_SYNC_TOTAL_BYTES - acc.totalBytes) {
-    throw makeInvalidResponseError(`KB sync exceeded MAX_KB_SYNC_TOTAL_BYTES (${MAX_KB_SYNC_TOTAL_BYTES}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `KB sync exceeded MAX_KB_SYNC_TOTAL_BYTES (${MAX_KB_SYNC_TOTAL_BYTES}).`,
+      502,
+      endpoint,
+    );
   }
   acc.totalBytes += sizeBytes;
   return { entry: { path: validPath, deleted: false, sizeBytes }, rawContent: entry.content };
@@ -1013,10 +1133,18 @@ async function fetchKbSyncEntries<TEntry extends CosmosKbPreviewEntry>(
     },
   );
   if (!Array.isArray(raw.files)) {
-    throw makeInvalidResponseError(`Malformed KB sync response: "files" must be an array (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Malformed KB sync response: "files" must be an array (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   if (typeof raw.version !== "string") {
-    throw makeInvalidResponseError(`Malformed KB sync response: "version" must be a string (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Malformed KB sync response: "version" must be a string (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const acc: KbSyncAccumulator = {
     seen: new Set<string>(),

@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  isExplicitRejectionError,
-  parseResidentOverrides,
-} from "../../cosmos/client-core.ts";
+import { isExplicitRejectionError, parseResidentOverrides } from "../../cosmos/client-core.ts";
 import { createWebhook } from "../../cosmos/client/automation.ts";
 import { createBaseImage } from "../../cosmos/client/env.ts";
 import {
@@ -51,7 +48,11 @@ async function assertPreDispatchValidationError(fn) {
   assert.ok(caught, "expected validation error to be thrown");
   assert.equal(transport.calls, 0, "expected 0 transport calls");
   assert.equal(caught.notDispatched, true, "expected err.notDispatched === true");
-  assert.equal(isExplicitRejectionError(caught), true, "expected isExplicitRejectionError(err) === true");
+  assert.equal(
+    isExplicitRejectionError(caught),
+    true,
+    "expected isExplicitRejectionError(err) === true",
+  );
 }
 
 describe("C-1 pre-dispatch local validation errors", () => {
@@ -94,7 +95,9 @@ describe("D-1 client display name validation", () => {
           return { space: { space_id: "space-1", name: body.display_name } };
         }
         if (endpoint === "/cloud-environments/base-images/create") {
-          return { environment: { id: "env-1", config: { display_name: body.config.display_name } } };
+          return {
+            environment: { id: "env-1", config: { display_name: body.config.display_name } },
+          };
         }
         if (endpoint === "/cloud-networks/networks/create") {
           return { tunnel: { tunnel_id: "tun-1", name: body.name } };
@@ -137,7 +140,9 @@ describe("D-1 client display name validation", () => {
     const longName = "N".repeat(150);
     const transport = makeRecordingTransport((endpoint, body) => {
       if (endpoint === "/cloud-environments/base-images/create") {
-        return { environment: { id: "env-long", config: { display_name: body.config.display_name } } };
+        return {
+          environment: { id: "env-long", config: { display_name: body.config.display_name } },
+        };
       }
       if (endpoint === "/cloud-networks/networks/create") {
         return { tunnel: { tunnel_id: "tun-long", name: body.name } };

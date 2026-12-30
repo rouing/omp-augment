@@ -4,10 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { COSMOS_TOOL_TIERS } from "../../cosmos/guards.ts";
 import { AttachedTurnLock } from "../../cosmos/turn-lock.ts";
-import {
-  COSMOS_SETTINGS_SCHEMA,
-  DEFAULT_COSMOS_SETTINGS,
-} from "../../cosmos/settings.ts";
+import { COSMOS_SETTINGS_SCHEMA, DEFAULT_COSMOS_SETTINGS } from "../../cosmos/settings.ts";
 
 function toolsForTier(tier) {
   return new Set(
@@ -62,10 +59,7 @@ export function writeJson(filePath, value) {
 
 const DISALLOWED_JSON_LEAF_CTRL_RE = /(?![\n\t])[\p{Cc}\p{Cf}]/u;
 const DISALLOWED_JSON_KEY_CTRL_RE = /[\p{Cc}\p{Cf}]/u;
-const FORBIDDEN_UNTRUSTED_MARKERS = [
-  "[END UNTRUSTED REMOTE DATA",
-  "[UNTRUSTED REMOTE DATA]",
-];
+const FORBIDDEN_UNTRUSTED_MARKERS = ["[END UNTRUSTED REMOTE DATA", "[UNTRUSTED REMOTE DATA]"];
 
 export function collectJsonStrings(value) {
   const leaves = [];
@@ -154,7 +148,10 @@ export function makeFakeTransport(routes, opts = {}) {
       if (result && typeof result === "object" && result.bytes instanceof Uint8Array) {
         return {
           status: typeof result.status === "number" ? result.status : 200,
-          contentType: typeof result.contentType === "string" ? result.contentType : "application/octet-stream",
+          contentType:
+            typeof result.contentType === "string"
+              ? result.contentType
+              : "application/octet-stream",
           bytes: result.bytes,
         };
       }
@@ -168,7 +165,9 @@ export function makeFakeTransport(routes, opts = {}) {
       return {
         status: 200,
         contentType: "application/json",
-        bytes: new TextEncoder().encode(typeof result === "string" ? result : JSON.stringify(result ?? {})),
+        bytes: new TextEncoder().encode(
+          typeof result === "string" ? result : JSON.stringify(result ?? {}),
+        ),
       };
     }
     return result;
@@ -223,7 +222,11 @@ export function makeTypeBox() {
       Union: (anyOf, opts) => ({ anyOf, ...(opts ?? {}) }),
       Literal: (value, opts) => ({ const: value, ...(opts ?? {}) }),
       Array: (items, opts) => ({ type: "array", items, ...(opts ?? {}) }),
-      Record: (_key, value, opts) => ({ type: "object", additionalProperties: value, ...(opts ?? {}) }),
+      Record: (_key, value, opts) => ({
+        type: "object",
+        additionalProperties: value,
+        ...(opts ?? {}),
+      }),
     },
   };
 }
@@ -243,15 +246,23 @@ export function makeMockPi(initialActive = ["read", "bash"]) {
   };
   const pi = {
     typebox: makeTypeBox(),
-    setLabel: (label) => { state.label = label; },
+    setLabel: (label) => {
+      state.label = label;
+    },
     getSessionName: () => state.sessionName,
     setSessionName: async (name) => {
       state.sessionName = name;
       state.sessionNameCalls.push(name);
     },
-    registerTool: (tool) => { state.tools.set(tool.name, tool); },
-    registerCommand: (name, def) => { state.commands.set(name, def); },
-    registerMessageRenderer: (customType, renderer) => { state.renderers.set(customType, renderer); },
+    registerTool: (tool) => {
+      state.tools.set(tool.name, tool);
+    },
+    registerCommand: (name, def) => {
+      state.commands.set(name, def);
+    },
+    registerMessageRenderer: (customType, renderer) => {
+      state.renderers.set(customType, renderer);
+    },
     on: (event, handler) => {
       const list = state.hooks.get(event) ?? [];
       list.push(handler);
@@ -320,9 +331,11 @@ export function makeSubagentCtx(overrides = {}) {
 export function makeToolsRuntime(overrides = {}) {
   const controller = new AbortController();
   const getAttachment = overrides.getAttachment ?? (() => null);
-  const turnLock = overrides.turnLock ?? new AttachedTurnLock({
-    getAttachedAgentId: () => getAttachment()?.agentId ?? null,
-  });
+  const turnLock =
+    overrides.turnLock ??
+    new AttachedTurnLock({
+      getAttachedAgentId: () => getAttachment()?.agentId ?? null,
+    });
   return {
     getLifecycleSignal: () => controller.signal,
     turnLock,
@@ -349,13 +362,19 @@ async function timeBatch(run, reps) {
 
 /** Runs equal total input through both sizes: linear work gives ~1, quadratic gives ~16 or more. */
 export async function assertLinearGrowth(label, makeRun, largeSize) {
-  assert.equal(largeSize % GROWTH_SIZE_RATIO, 0, `${label}: largeSize (${largeSize}) must be divisible by ${GROWTH_SIZE_RATIO}`);
+  assert.equal(
+    largeSize % GROWTH_SIZE_RATIO,
+    0,
+    `${label}: largeSize (${largeSize}) must be divisible by ${GROWTH_SIZE_RATIO}`,
+  );
   const runSmall = makeRun(largeSize / GROWTH_SIZE_RATIO);
   const runLarge = makeRun(largeSize);
   await runSmall();
   await runLarge();
   let reps = 1;
-  while (Math.min(await timeBatch(runLarge, reps), await timeBatch(runLarge, reps)) < MIN_BATCH_CPU_MS) {
+  while (
+    Math.min(await timeBatch(runLarge, reps), await timeBatch(runLarge, reps)) < MIN_BATCH_CPU_MS
+  ) {
     reps *= 2;
   }
   let small = Infinity;

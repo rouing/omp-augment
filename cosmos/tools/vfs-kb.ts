@@ -81,7 +81,11 @@ import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const MAX_KB_PREVIEW_ITEMS = 200;
 
-function resolveTargetDirAgainstCwd(rawTargetDir: string, rawCwd: string, allowedRoot: string): string {
+function resolveTargetDirAgainstCwd(
+  rawTargetDir: string,
+  rawCwd: string,
+  allowedRoot: string,
+): string {
   if (rawTargetDir.trim().length === 0) {
     throw new Error("Invalid targetDir: must be a non-empty path.");
   }
@@ -89,7 +93,9 @@ function resolveTargetDirAgainstCwd(rawTargetDir: string, rawCwd: string, allowe
     return path.resolve(allowedRoot, rawTargetDir);
   }
   const normalizedCwd = path.resolve(rawCwd);
-  const cwdPrefix = normalizedCwd.endsWith(path.sep) ? normalizedCwd : `${normalizedCwd}${path.sep}`;
+  const cwdPrefix = normalizedCwd.endsWith(path.sep)
+    ? normalizedCwd
+    : `${normalizedCwd}${path.sep}`;
   if (rawTargetDir.startsWith(cwdPrefix)) {
     return `${allowedRoot}${path.sep}${rawTargetDir.slice(cwdPrefix.length)}`;
   }
@@ -115,7 +121,11 @@ async function parseSyncKbInput(
   };
 }
 
-async function handleVfsResolveIdentity({ params, signal, transport }: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
+async function handleVfsResolveIdentity({
+  params,
+  signal,
+  transport,
+}: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
   const fileId = validateRequiredId(params.fileId, "fileId");
   const res = await resolveVfsFileIdentity(transport, { fileId, signal });
   const currentPath = cleanVfsPathField(res.currentPath);
@@ -131,7 +141,11 @@ async function handleVfsResolveIdentity({ params, signal, transport }: CosmosRea
   }));
 }
 
-async function handleVfsReadContent({ params, signal, transport }: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
+async function handleVfsReadContent({
+  params,
+  signal,
+  transport,
+}: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
   const target = resolveVfsTarget(
     {
       fileId: params.fileId,
@@ -141,15 +155,18 @@ async function handleVfsReadContent({ params, signal, transport }: CosmosReadToo
     },
     { requirePathOrFileId: true },
   );
-  const res = target.mode === "file_id"
-    ? await fetchVfsContent(transport, { fileId: target.fileId ?? "", signal })
-    : await fetchVfsContent(transport, {
-        filesystemId: target.filesystemId,
-        spaceId: target.spaceId,
-        paths: [target.path ?? ""],
-        signal,
-      });
-  const anyPathAltered = res.files.some((file) => cleanVfsPathField(file.path).pathAltered === true);
+  const res =
+    target.mode === "file_id"
+      ? await fetchVfsContent(transport, { fileId: target.fileId ?? "", signal })
+      : await fetchVfsContent(transport, {
+          filesystemId: target.filesystemId,
+          spaceId: target.spaceId,
+          paths: [target.path ?? ""],
+          signal,
+        });
+  const anyPathAltered = res.files.some(
+    (file) => cleanVfsPathField(file.path).pathAltered === true,
+  );
   return budgetedListPayload(
     {
       untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
@@ -161,7 +178,11 @@ async function handleVfsReadContent({ params, signal, transport }: CosmosReadToo
       renderWithinBudget(MAX_VFS_LLM_READ_CHARS, remaining, (budget) => {
         const pathInfo = cleanVfsPathField(file.path);
         const fileId = cleanId(file.fileId);
-        const formatted = formatUntrustedVfsText(file.content, { path: pathInfo.path, fileId, maxChars: budget });
+        const formatted = formatUntrustedVfsText(file.content, {
+          path: pathInfo.path,
+          fileId,
+          maxChars: budget,
+        });
         return {
           path: pathInfo.path,
           ...(pathInfo.pathAltered ? { pathAltered: true as const } : {}),
@@ -175,7 +196,11 @@ async function handleVfsReadContent({ params, signal, transport }: CosmosReadToo
   );
 }
 
-async function handleVfsComments({ params, signal, transport }: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
+async function handleVfsComments({
+  params,
+  signal,
+  transport,
+}: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
   const target = resolveVfsTarget({
     fileId: params.fileId,
     filesystemId: params.filesystemId,
@@ -218,7 +243,9 @@ async function handleVfsList(
       pathPrefix,
       signal,
     });
-    const anyPathAltered = res.files.some((file) => cleanVfsPathField(file.path).pathAltered === true);
+    const anyPathAltered = res.files.some(
+      (file) => cleanVfsPathField(file.path).pathAltered === true,
+    );
     return budgetedListPayload(
       {
         untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
@@ -247,7 +274,9 @@ async function handleVfsList(
     pathPrefix,
     signal,
   });
-  const anyPathAltered = res.changes.some((change) => cleanVfsPathField(change.path).pathAltered === true);
+  const anyPathAltered = res.changes.some(
+    (change) => cleanVfsPathField(change.path).pathAltered === true,
+  );
   return budgetedListPayload(
     {
       untrustedContentLabel: UNTRUSTED_VFS_TEXT_HEADER,
@@ -296,9 +325,15 @@ async function handleVfsListVersions(
       seq: version.seq,
       size: version.size,
       ...(version.deleted !== undefined ? { deleted: version.deleted } : {}),
-      ...(version.modifiedBy !== undefined ? { modifiedBy: cleanMetadata(version.modifiedBy) } : {}),
-      ...(version.modifiedByUserId !== undefined ? { modifiedByUserId: cleanId(version.modifiedByUserId) } : {}),
-      ...(version.modifiedByUserName !== undefined ? { modifiedByUserName: cleanMetadata(version.modifiedByUserName) } : {}),
+      ...(version.modifiedBy !== undefined
+        ? { modifiedBy: cleanMetadata(version.modifiedBy) }
+        : {}),
+      ...(version.modifiedByUserId !== undefined
+        ? { modifiedByUserId: cleanId(version.modifiedByUserId) }
+        : {}),
+      ...(version.modifiedByUserName !== undefined
+        ? { modifiedByUserName: cleanMetadata(version.modifiedByUserName) }
+        : {}),
       ...(version.agentId !== undefined ? { agentId: cleanId(version.agentId) } : {}),
     }),
   );
@@ -366,7 +401,11 @@ async function handleVfsRead(args: CosmosReadToolHandlerArgs): Promise<BudgetedR
   );
 }
 
-async function handleKbInspect({ params, signal, transport }: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
+async function handleKbInspect({
+  params,
+  signal,
+  transport,
+}: CosmosReadToolHandlerArgs): Promise<BudgetedReadPayload> {
   if (params.action === "manifest") {
     const manifest = await getKbManifest(transport, { signal });
     return budgetedFramedPayload(() => ({
@@ -423,7 +462,9 @@ function presentVfsWriteResult(result: VfsWriteMutationResult): CosmosToolResult
         action: result.action,
         scope: cleanMetadata(result.scopeLabel) ?? "",
         ...pathInfo,
-        ...(pathInfo.pathAltered || currentPathInfo.pathAltered ? { note: VFS_PATH_ALTERED_NOTE } : {}),
+        ...(pathInfo.pathAltered || currentPathInfo.pathAltered
+          ? { note: VFS_PATH_ALTERED_NOTE }
+          : {}),
         identity: {
           ...cleanAckField("fileId", result.identity.fileId ?? ""),
           ...cleanAckField("currentPath", result.identity.currentPath),
@@ -493,8 +534,12 @@ function presentUploadResult(result: UploadLocalFileMutationResult): CosmosToolR
           ...(artifact.label !== undefined ? { label: cleanMetadata(artifact.label) } : {}),
           ...cleanAckField("ownerUserId", artifact.ownerUserId),
           canonicalUrl: boundedUrl(artifact.canonicalUrl),
-          ...(artifact.createdAt !== undefined ? { createdAt: cleanMetadata(artifact.createdAt) } : {}),
-          ...(artifact.expiresAt !== undefined ? { expiresAt: cleanMetadata(artifact.expiresAt) } : {}),
+          ...(artifact.createdAt !== undefined
+            ? { createdAt: cleanMetadata(artifact.createdAt) }
+            : {}),
+          ...(artifact.expiresAt !== undefined
+            ? { expiresAt: cleanMetadata(artifact.expiresAt) }
+            : {}),
         },
         ...(result.agentId ? cleanAckField("agentId", result.agentId) : {}),
       })),
@@ -544,14 +589,30 @@ function buildVfsReadParameters<TSchema, TObject extends TSchema>(
       filesystemId: Type.Optional(s.filesystemIdSchema),
       spaceId: Type.Optional(s.idSchema('Space ID (required when filesystemId is "space").')),
       path: Type.Optional(s.vfsPathSchema("POSIX relative VFS file path.")),
-      pathPrefix: Type.Optional(s.vfsPathSchema("Optional POSIX relative path prefix filter for list.")),
+      pathPrefix: Type.Optional(
+        s.vfsPathSchema("Optional POSIX relative path prefix filter for list."),
+      ),
       fileId: Type.Optional(s.idSchema("Opaque VFS file ID.")),
-      afterSeq: Type.Optional(Type.Number({ minimum: 0, description: "Fetch changes after this sequence number (list)." })),
-      includeDeleted: Type.Optional(Type.Boolean({ description: "List versioned files including deleted entries (list)." })),
-      versioned: Type.Optional(Type.Boolean({ description: "Use list-versioned-files endpoint (list)." })),
+      afterSeq: Type.Optional(
+        Type.Number({
+          minimum: 0,
+          description: "Fetch changes after this sequence number (list).",
+        }),
+      ),
+      includeDeleted: Type.Optional(
+        Type.Boolean({ description: "List versioned files including deleted entries (list)." }),
+      ),
+      versioned: Type.Optional(
+        Type.Boolean({ description: "Use list-versioned-files endpoint (list)." }),
+      ),
       pageToken: Type.Optional(s.idSchema("Optional pagination token.")),
       timestamp: Type.Optional(s.idSchema("Version timestamp (read_version).")),
-      seq: Type.Optional(Type.Number({ minimum: 1, description: "Optional version sequence number (read_version)." })),
+      seq: Type.Optional(
+        Type.Number({
+          minimum: 1,
+          description: "Optional version sequence number (read_version).",
+        }),
+      ),
     },
     { additionalProperties: false },
   );
@@ -564,7 +625,11 @@ function buildVfsWriteParameters<TSchema, TObject extends TSchema>(
   return Type.Object(
     {
       action: Type.Union(
-        [Type.Literal("commit_text"), Type.Literal("ensure_identity"), Type.Literal("append_comment")],
+        [
+          Type.Literal("commit_text"),
+          Type.Literal("ensure_identity"),
+          Type.Literal("append_comment"),
+        ],
         { description: "VFS write action to perform." },
       ),
       filesystemId: Type.Optional(s.filesystemIdSchema),
@@ -572,23 +637,31 @@ function buildVfsWriteParameters<TSchema, TObject extends TSchema>(
       path: Type.Optional(s.vfsPathSchema("POSIX relative VFS file path.")),
       content: Type.Optional(Type.String({ description: "UTF-8 text content for commit_text." })),
       baseSeq: Type.Optional(
-        Type.Number({ description: "Base sequence number (-1 for new file, or positive integer > 0; 0 is rejected)." }),
+        Type.Number({
+          description:
+            "Base sequence number (-1 for new file, or positive integer > 0; 0 is rejected).",
+        }),
       ),
       fileId: Type.Optional(s.idSchema("Opaque VFS file ID (append_comment).")),
       kind: Type.Optional(
         Type.Number({
           minimum: 1,
           maximum: 7,
-          description: "Comment event kind: 1=CREATED, 2=EDITED, 3=RESOLVED, 5=REANCHORED, 6=REOPENED, 7=REACTION (4=DELETED is rejected).",
+          description:
+            "Comment event kind: 1=CREATED, 2=EDITED, 3=RESOLVED, 5=REANCHORED, 6=REOPENED, 7=REACTION (4=DELETED is rejected).",
         }),
       ),
       commentId: Type.Optional(s.idSchema("Target comment ID (required for kinds 2, 3, 5, 6, 7).")),
       parentId: Type.Optional(s.idSchema("Parent comment ID for threaded replies (kind 1).")),
       body: Type.Optional(Type.String({ description: "Comment body text." })),
-      anchorJson: Type.Optional(Type.String({ description: "Optional JSON object string for comment anchor metadata." })),
+      anchorJson: Type.Optional(
+        Type.String({ description: "Optional JSON object string for comment anchor metadata." }),
+      ),
       reactionEmoji: Type.Optional(s.idSchema("Emoji string for reaction (kind 7).")),
       reactionOp: Type.Optional(
-        Type.Union([Type.Literal(1), Type.Literal(2)], { description: "Reaction op for kind 7: 1=ADD, 2=REMOVE." }),
+        Type.Union([Type.Literal(1), Type.Literal(2)], {
+          description: "Reaction op for kind 7: 1=ADD, 2=REMOVE.",
+        }),
       ),
     },
     { additionalProperties: false },
@@ -605,12 +678,21 @@ function buildUploadParameters<TSchema, TObject extends TSchema>(
       target: Type.Union([Type.Literal("hosted_artifact"), Type.Literal("vfs")], {
         description: "Upload destination.",
       }),
-      agentId: Type.Optional(s.idSchema("Optional cloud session agent ID label (hosted_artifact only).")),
+      agentId: Type.Optional(
+        s.idSchema("Optional cloud session agent ID label (hosted_artifact only)."),
+      ),
       filesystemId: Type.Optional(s.filesystemIdSchema),
-      spaceId: Type.Optional(s.idSchema('Space ID (required when target is "vfs" and filesystemId is "space").')),
-      vfsPath: Type.Optional(s.vfsPathSchema('POSIX relative destination path (required when target is "vfs").')),
+      spaceId: Type.Optional(
+        s.idSchema('Space ID (required when target is "vfs" and filesystemId is "space").'),
+      ),
+      vfsPath: Type.Optional(
+        s.vfsPathSchema('POSIX relative destination path (required when target is "vfs").'),
+      ),
       baseSeq: Type.Optional(
-        Type.Number({ description: 'Base sequence number for target "vfs" (-1 for new file or > 0; 0 is rejected).' }),
+        Type.Number({
+          description:
+            'Base sequence number for target "vfs" (-1 for new file or > 0; 0 is rejected).',
+        }),
       ),
     },
     { additionalProperties: false },

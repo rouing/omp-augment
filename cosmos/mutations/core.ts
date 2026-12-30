@@ -36,12 +36,7 @@ import {
   formatErrorMessage,
   validateSingleLineInput,
 } from "../tools-shared.ts";
-import type {
-  CosmosAgent,
-  CosmosExpert,
-  CosmosResident,
-  CosmosRoutingTarget,
-} from "../types.ts";
+import type { CosmosAgent, CosmosExpert, CosmosResident, CosmosRoutingTarget } from "../types.ts";
 import {
   buildExpertIdentityDisclosureFields,
   buildExpertLaunchDisclosureFields,
@@ -144,7 +139,12 @@ export type SessionOpsMutationInput =
   | { readonly action: "pin"; readonly agentId: string }
   | { readonly action: "unpin"; readonly agentId: string }
   | { readonly action: "set_model"; readonly agentId: string; readonly model: string }
-  | { readonly action: "set_tag"; readonly agentId: string; readonly key: string; readonly value: string }
+  | {
+      readonly action: "set_tag";
+      readonly agentId: string;
+      readonly key: string;
+      readonly value: string;
+    }
   | { readonly action: "delete_tag"; readonly agentId: string; readonly key: string }
   | {
       readonly action: "request_mcp_server";
@@ -166,7 +166,12 @@ export type SessionOpsMutationResult =
   | { readonly action: "pin"; readonly agentId: string; readonly pinned: true }
   | { readonly action: "unpin"; readonly agentId: string; readonly pinned: false }
   | { readonly action: "set_model"; readonly agentId: string; readonly model: string }
-  | { readonly action: "set_tag"; readonly updated: CosmosAgent; readonly key: string; readonly value: string }
+  | {
+      readonly action: "set_tag";
+      readonly updated: CosmosAgent;
+      readonly key: string;
+      readonly value: string;
+    }
   | { readonly action: "delete_tag"; readonly updated: CosmosAgent; readonly key: string }
   | {
       readonly action: "request_mcp_server";
@@ -196,7 +201,10 @@ function buildSendMessagePromptFields(
   }
   fields.push({ label: "Target Session ID", value: agent.agentId, kind: "exact" });
   if (agent.agentName) {
-    fields.push({ label: "Session Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+    fields.push({
+      label: "Session Name",
+      value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+    });
   }
   fields.push({
     label: "Effective Space",
@@ -218,7 +226,12 @@ function buildSendMessagePromptFields(
 function buildResidentLifecycleFields(
   resident: CosmosResident,
   expert: CosmosExpert | undefined,
-  opts: { readonly expertId?: string; readonly expertLookupNote?: string; readonly message?: string; readonly includeMessage: boolean },
+  opts: {
+    readonly expertId?: string;
+    readonly expertLookupNote?: string;
+    readonly message?: string;
+    readonly includeMessage: boolean;
+  },
 ): ApprovalPromptField[] {
   const fields: ApprovalPromptField[] = [];
   const resName = cleanOneLine(resident.config?.name, "(unnamed)", MAX_AGENT_NAME_CHARS);
@@ -228,16 +241,27 @@ function buildResidentLifecycleFields(
     kind: "json",
   });
   if (resident.config?.runAsUserId) {
-    fields.push({ label: "Run-As User", value: cleanOneLine(resident.config.runAsUserId), kind: "json" });
+    fields.push({
+      label: "Run-As User",
+      value: cleanOneLine(resident.config.runAsUserId),
+      kind: "json",
+    });
   }
   if (resident.config?.overrides?.model) {
     fields.push({ label: "Model Override", value: cleanOneLine(resident.config.overrides.model) });
   }
   if (resident.config?.overrides?.reasoningEffort) {
-    fields.push({ label: "Reasoning Override", value: cleanOneLine(resident.config.overrides.reasoningEffort) });
+    fields.push({
+      label: "Reasoning Override",
+      value: cleanOneLine(resident.config.overrides.reasoningEffort),
+    });
   }
   if (resident.currentAgentId) {
-    fields.push({ label: "Current Session ID", value: cleanOneLine(resident.currentAgentId), kind: "json" });
+    fields.push({
+      label: "Current Session ID",
+      value: cleanOneLine(resident.currentAgentId),
+      kind: "json",
+    });
   }
   const envOverride = resident.config?.overrides?.environment;
   if (expert) {
@@ -255,7 +279,9 @@ function buildResidentLifecycleFields(
     fields.push({ label: "Bound Expert", value: label, kind: "json" });
     fields.push({
       label: "Effective Space",
-      value: resident.spaceSummary?.spaceId ? cleanOneLine(resident.spaceSummary.spaceId) : "default (unpinned)",
+      value: resident.spaceSummary?.spaceId
+        ? cleanOneLine(resident.spaceSummary.spaceId)
+        : "default (unpinned)",
       kind: "json",
     });
     if (envOverride) {
@@ -282,12 +308,17 @@ function buildResidentLifecycleFields(
  * Preflights the Expert to disclose credentials, capabilities, env var names, and pinned space;
  * rejects combining `asSubagent` with `attach` or explicit `wait: true`.
  */
-export const runExpertMutationSpec: CosmosMutationSpec<RunExpertMutationInput, RunExpertMutationResult> = {
+export const runExpertMutationSpec: CosmosMutationSpec<
+  RunExpertMutationInput,
+  RunExpertMutationResult
+> = {
   channel: "shared",
   actionLabel: "Launch Cosmos Expert Session",
   prepare: async ({ input, transport, signal }) => {
     if (input.asSubagent && (input.attach || input.wait === true)) {
-      throw new Error("Invalid arguments: asSubagent cannot be combined with attach: true or explicit wait: true.");
+      throw new Error(
+        "Invalid arguments: asSubagent cannot be combined with attach: true or explicit wait: true.",
+      );
     }
     const expert = await getExpert(transport, input.expertId, signal);
     const effectiveSpaceId = expert.spaceSummary?.spaceId || input.spaceId;
@@ -321,15 +352,24 @@ export const runExpertMutationSpec: CosmosMutationSpec<RunExpertMutationInput, R
 };
 
 /** Shared mutation spec for creating a standalone Cosmos cloud session on the default environment. */
-export const createSessionMutationSpec: CosmosMutationSpec<CreateSessionMutationInput, CosmosAgent> = {
+export const createSessionMutationSpec: CosmosMutationSpec<
+  CreateSessionMutationInput,
+  CosmosAgent
+> = {
   channel: "shared",
   actionLabel: "Create Standalone Cosmos Cloud Session",
   prepare: ({ input, transport }) => {
     const fields: ApprovalPromptField[] = [
-      { label: "Session Name", value: cleanOneLine(input.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) },
+      {
+        label: "Session Name",
+        value: cleanOneLine(input.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+      },
     ];
     if (input.model) {
-      fields.push({ label: "Model", value: cleanOneLine(input.model, "default", MAX_AGENT_NAME_CHARS) });
+      fields.push({
+        label: "Model",
+        value: cleanOneLine(input.model, "default", MAX_AGENT_NAME_CHARS),
+      });
     }
     if (input.tags && input.tags.length > 0) {
       const cleanedTags = input.tags
@@ -346,7 +386,8 @@ export const createSessionMutationSpec: CosmosMutationSpec<CreateSessionMutation
     return Promise.resolve(
       preparedMutation({
         prompt: { actionLabel: "Create Standalone Cosmos Cloud Session", fields },
-        ambiguousNote: "remote creation may have succeeded; check cosmos_list_sessions before retrying",
+        ambiguousNote:
+          "remote creation may have succeeded; check cosmos_list_sessions before retrying",
         dispatch: (_freshSettings, opSignal) =>
           createStandaloneAgent(transport, {
             agentName: input.agentName,
@@ -365,18 +406,23 @@ export const createSessionMutationSpec: CosmosMutationSpec<CreateSessionMutation
  * Snapshots baseline message IDs before dispatch when waiting; marks pre-send failures
  * (`beforeSend` rejection or baseline snapshot error) with `notDispatched: true`.
  */
-export const sendMessageMutationSpec: CosmosMutationSpec<SendMessageMutationInput, SendMessageMutationResult> = {
+export const sendMessageMutationSpec: CosmosMutationSpec<
+  SendMessageMutationInput,
+  SendMessageMutationResult
+> = {
   channel: "shared",
   actionLabel: "Send Cosmos Follow-Up Message",
   prepare: async ({ input, transport, signal }) => {
     const agent = await getAgent(transport, input.agentId, signal);
-    const expert = agent.expertId && agent.expertId.trim().length > 0
-      ? await getExpert(transport, agent.expertId, signal)
-      : undefined;
+    const expert =
+      agent.expertId && agent.expertId.trim().length > 0
+        ? await getExpert(transport, agent.expertId, signal)
+        : undefined;
     const fields = buildSendMessagePromptFields(agent, expert, input.message);
     return preparedMutation({
       prompt: { actionLabel: "Send Cosmos Follow-Up Message", fields },
-      ambiguousNote: "the message may already have been delivered; check cosmos_get_session before retrying",
+      ambiguousNote:
+        "the message may already have been delivered; check cosmos_get_session before retrying",
       dispatch: async (freshSettings, opSignal) => {
         const shouldWait = input.wait ?? freshSettings.defaultWaitForCompletion;
         let previousMessageIds = new Set<string>();
@@ -414,7 +460,11 @@ export const sendMessageMutationSpec: CosmosMutationSpec<SendMessageMutationInpu
           }
           sendSignal = gate.signal;
         }
-        await sendMessage(transport, { agentId: input.agentId, message: input.message, signal: sendSignal });
+        await sendMessage(transport, {
+          agentId: input.agentId,
+          message: input.message,
+          signal: sendSignal,
+        });
         const expertName = expert?.config?.name || expert?.slug || undefined;
         return { agent, shouldWait, previousMessageIds, ...(expertName ? { expertName } : {}) };
       },
@@ -436,7 +486,9 @@ export const startResidentMutationSpec: CosmosMutationSpec<
     const resident = await getResident(transport, input.residentId, signal);
     const expertId = resident.config?.expertId?.trim();
     if (!expertId) {
-      throw new Error(`Blocked cosmos_start_resident: Resident ${input.residentId} has no bound expertId for preflight inspection.`);
+      throw new Error(
+        `Blocked cosmos_start_resident: Resident ${input.residentId} has no bound expertId for preflight inspection.`,
+      );
     }
     const expert = await getExpert(transport, expertId, signal);
     const fields = buildResidentLifecycleFields(resident, expert, {
@@ -448,7 +500,11 @@ export const startResidentMutationSpec: CosmosMutationSpec<
       prompt: { actionLabel: "Start Cosmos Resident", fields },
       ambiguousNote: "the remote action may already have taken effect",
       dispatch: (_freshSettings, opSignal) =>
-        startResident(transport, { residentId: input.residentId, initialMessage: input.initialMessage, signal: opSignal }),
+        startResident(transport, {
+          residentId: input.residentId,
+          initialMessage: input.initialMessage,
+          signal: opSignal,
+        }),
     });
   },
 };
@@ -490,7 +546,10 @@ export const stopResidentMutationSpec: CosmosMutationSpec<
 };
 
 /** Shared mutation spec for renaming a Cosmos cloud session after disclosing its current name. */
-export const renameSessionMutationSpec: CosmosMutationSpec<RenameSessionMutationInput, CosmosAgent> = {
+export const renameSessionMutationSpec: CosmosMutationSpec<
+  RenameSessionMutationInput,
+  CosmosAgent
+> = {
   channel: "shared",
   actionLabel: "Rename Cosmos Cloud Session",
   prepare: async ({ input, transport, signal }) => {
@@ -499,13 +558,20 @@ export const renameSessionMutationSpec: CosmosMutationSpec<RenameSessionMutation
       { label: "Target Session ID", value: agent.agentId || input.agentId, kind: "exact" },
     ];
     if (agent.agentName) {
-      fields.push({ label: "Current Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+      fields.push({
+        label: "Current Name",
+        value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+      });
     }
-    fields.push({ label: "New Name", value: cleanOneLine(input.newName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+    fields.push({
+      label: "New Name",
+      value: cleanOneLine(input.newName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+    });
     return preparedMutation({
       prompt: { actionLabel: "Rename Cosmos Cloud Session", fields },
       ambiguousNote: "the remote rename may already have taken effect",
-      dispatch: (_freshSettings, opSignal) => renameAgent(transport, input.agentId, input.newName, opSignal),
+      dispatch: (_freshSettings, opSignal) =>
+        renameAgent(transport, input.agentId, input.newName, opSignal),
     });
   },
 };
@@ -524,7 +590,10 @@ export const archiveSessionMutationSpec: CosmosMutationSpec<
       { label: "Target Session ID", value: agent.agentId || input.agentId, kind: "exact" },
     ];
     if (agent.agentName) {
-      fields.push({ label: "Session Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+      fields.push({
+        label: "Session Name",
+        value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+      });
     }
     const mutate = input.archive ? archiveAgent : unarchiveAgent;
     return preparedMutation({
@@ -551,7 +620,10 @@ export const deleteSessionMutationSpec: CosmosMutationSpec<
       { label: "Target Session ID", value: agent.agentId || input.agentId, kind: "exact" },
     ];
     if (agent.agentName) {
-      fields.push({ label: "Session Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+      fields.push({
+        label: "Session Name",
+        value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS),
+      });
     }
     fields.push({ label: "Warning", value: DESTRUCTIVE_DELETE_SESSION_WARNING });
     return preparedMutation({
@@ -577,7 +649,9 @@ async function preparePinOrUnpin(
   } catch (err) {
     if (signal.aborted) throw err;
   }
-  const fields: ApprovalPromptField[] = [{ label: "Target Session ID", value: input.agentId, kind: "exact" }];
+  const fields: ApprovalPromptField[] = [
+    { label: "Target Session ID", value: input.agentId, kind: "exact" },
+  ];
   if (targetName) fields.push({ label: "Session Name", value: targetName });
   const isPin = input.action === "pin";
   return {
@@ -598,18 +672,27 @@ function prepareTagOp(
   input: Extract<SessionOpsMutationInput, { readonly action: "set_tag" | "delete_tag" }>,
   transport: CosmosTransport,
 ): PreparedCosmosMutation<SessionOpsMutationResult> {
-  const key = validateSingleLineInput(input.key, "key", { required: true, maxLength: MAX_METADATA_FIELD_CHARS });
+  const key = validateSingleLineInput(input.key, "key", {
+    required: true,
+    maxLength: MAX_METADATA_FIELD_CHARS,
+  });
   const isDelete = input.action === "delete_tag";
   const value = isDelete
     ? ""
-    : validateSingleLineInput(input.value, "value", { required: true, maxLength: MAX_METADATA_FIELD_CHARS });
+    : validateSingleLineInput(input.value, "value", {
+        required: true,
+        maxLength: MAX_METADATA_FIELD_CHARS,
+      });
   const fields: ApprovalPromptField[] = [
     { label: "Target Session ID", value: input.agentId, kind: "exact" },
     { label: "Tag Key", value: key, kind: "exact" },
   ];
   if (!isDelete) fields.push({ label: "Tag Value", value, kind: "exact" });
   return {
-    prompt: { actionLabel: isDelete ? "Delete Cosmos Session Tag" : "Set Cosmos Session Tag", fields },
+    prompt: {
+      actionLabel: isDelete ? "Delete Cosmos Session Tag" : "Set Cosmos Session Tag",
+      fields,
+    },
     ambiguousNote: "the remote tag update may already have taken effect",
     dispatch: async (_freshSettings, opSignal) => {
       const updated = await updateSessionTag(transport, {
@@ -642,14 +725,17 @@ function prepareRefreshGitCredentials(
     { label: "Host", value: "github.com", kind: "exact" },
   ];
   if (input.owner) fields.push({ label: "Owner", value: input.owner, kind: "exact" });
-  if (input.skipCache !== undefined) fields.push({ label: "Skip Cache", value: String(input.skipCache) });
+  if (input.skipCache !== undefined)
+    fields.push({ label: "Skip Cache", value: String(input.skipCache) });
   if (input.requestId) fields.push({ label: "Request ID", value: input.requestId, kind: "exact" });
   return {
     prompt: { actionLabel: "Refresh Cosmos Git Credentials", fields },
     ambiguousNote: "the remote credential refresh may already have been requested",
     dispatch: async (_freshSettings, opSignal) => {
       const response = await refreshGitCredentials(transport, {
-        ...(input.agentId !== undefined ? { agentId: input.agentId } : { daemonVmId: input.daemonVmId }),
+        ...(input.agentId !== undefined
+          ? { agentId: input.agentId }
+          : { daemonVmId: input.daemonVmId }),
         owner: input.owner,
         skipCache: input.skipCache,
         requestId: input.requestId,
@@ -657,7 +743,9 @@ function prepareRefreshGitCredentials(
       });
       return {
         action: "refresh_git_credentials",
-        ...(input.agentId !== undefined ? { agentId: input.agentId } : { daemonVmId: input.daemonVmId }),
+        ...(input.agentId !== undefined
+          ? { agentId: input.agentId }
+          : { daemonVmId: input.daemonVmId }),
         owner: input.owner,
         skipCache: input.skipCache,
         response,
@@ -667,7 +755,10 @@ function prepareRefreshGitCredentials(
 }
 
 /** Shared mutation spec for session operations (`pin`, `unpin`, `set_model`, tags, MCP server requests, git credential refresh). */
-export const sessionOpsMutationSpec: CosmosMutationSpec<SessionOpsMutationInput, SessionOpsMutationResult> = {
+export const sessionOpsMutationSpec: CosmosMutationSpec<
+  SessionOpsMutationInput,
+  SessionOpsMutationResult
+> = {
   channel: "shared",
   actionLabel: "Cosmos Session Operation",
   prepare: async ({ input, transport, signal }) => {
@@ -685,7 +776,11 @@ export const sessionOpsMutationSpec: CosmosMutationSpec<SessionOpsMutationInput,
         },
         ambiguousNote: "the remote model change may already have taken effect",
         dispatch: async (_freshSettings, opSignal) => {
-          await updateSessionConfig(transport, { agentId: input.agentId, model: input.model, signal: opSignal });
+          await updateSessionConfig(transport, {
+            agentId: input.agentId,
+            model: input.model,
+            signal: opSignal,
+          });
           return { action: "set_model", agentId: input.agentId, model: input.model };
         },
       });
@@ -698,7 +793,8 @@ export const sessionOpsMutationSpec: CosmosMutationSpec<SessionOpsMutationInput,
         { label: "Target Session ID", value: input.agentId, kind: "exact" },
         { label: "MCP Config ID", value: input.mcpConfigId, kind: "exact" },
       ];
-      if (input.requestId) fields.push({ label: "Request ID", value: input.requestId, kind: "exact" });
+      if (input.requestId)
+        fields.push({ label: "Request ID", value: input.requestId, kind: "exact" });
       return preparedMutation({
         prompt: { actionLabel: "Request Cosmos Session MCP Server", fields },
         ambiguousNote: "the remote request may already have been queued",
@@ -709,7 +805,12 @@ export const sessionOpsMutationSpec: CosmosMutationSpec<SessionOpsMutationInput,
             requestId: input.requestId,
             signal: opSignal,
           });
-          return { action: "request_mcp_server", agentId: input.agentId, mcpConfigId: input.mcpConfigId, response };
+          return {
+            action: "request_mcp_server",
+            agentId: input.agentId,
+            mcpConfigId: input.mcpConfigId,
+            response,
+          };
         },
       });
     }

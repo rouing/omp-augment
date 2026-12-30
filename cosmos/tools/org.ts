@@ -7,12 +7,7 @@
  * or `ui.ts`).
  */
 
-import {
-  getProject,
-  listGroupMembers,
-  listGroups,
-  listProjects,
-} from "../client/org.ts";
+import { getProject, listGroupMembers, listGroups, listProjects } from "../client/org.ts";
 import {
   APPROVAL_PAYLOAD_CAP_NOTE,
   UNTRUSTED_GROUP_LABEL,
@@ -182,7 +177,11 @@ async function handleListProjects({
   }
   const res = await listProjects(transport, signal);
   return budgetedListPayload(
-    { untrustedContentLabel: UNTRUSTED_PROJECT_LABEL, totalCount: res.projects.length, truncated: false },
+    {
+      untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
+      totalCount: res.projects.length,
+      truncated: false,
+    },
     "projects",
     res.projects,
     summarizeProject,
@@ -295,7 +294,9 @@ function buildManageOrgParameters<TSchema, TObject extends TSchema>(
       displayName: Type.Optional(nameSchema("Space display name (create_space, update_space).")),
       projectId: Type.Optional(id("Project ID (add_project_agent, remove_project_agent).")),
       agentId: Type.Optional(id("Agent ID (add_project_agent, remove_project_agent).")),
-      groupId: Type.Optional(id("Group ID (update_group, add_group_members, remove_group_members).")),
+      groupId: Type.Optional(
+        id("Group ID (update_group, add_group_members, remove_group_members)."),
+      ),
       name: Type.Optional(nameSchema("Project or group name.")),
       description: Type.Optional(
         Type.String({
@@ -331,7 +332,8 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
   deps.registerReadTool({
     name: "cosmos_list_projects",
     label: "Cosmos: List Projects",
-    description: "List Augment Cosmos projects or get a single project (including its agents) when projectId is supplied.",
+    description:
+      "List Augment Cosmos projects or get a single project (including its agents) when projectId is supplied.",
     parameters: Type.Object(
       { projectId: Type.Optional(id("Optional project ID to fetch details and agents for.")) },
       { additionalProperties: false },
@@ -342,7 +344,8 @@ export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchem
   deps.registerReadTool({
     name: "cosmos_list_groups",
     label: "Cosmos: List Groups",
-    description: "List Augment Cosmos groups or list members of a single group when groupId is supplied.",
+    description:
+      "List Augment Cosmos groups or list members of a single group when groupId is supplied.",
     parameters: Type.Object(
       { groupId: Type.Optional(id("Optional group ID to list members for.")) },
       { additionalProperties: false },

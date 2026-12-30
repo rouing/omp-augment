@@ -96,29 +96,22 @@ export interface CosmosBaseImageBuild {
   hasUpdateScript: boolean;
 }
 
-export interface CosmosBaseImageVersion
-  extends Omit<CosmosResourceVersion<CosmosBaseImageConfig, string | number>, "modifiedBy" | "changeType"> {
+export interface CosmosBaseImageVersion extends Omit<
+  CosmosResourceVersion<CosmosBaseImageConfig, string | number>,
+  "modifiedBy" | "changeType"
+> {
   modifiedBy: string;
   changeType: string;
 }
 
-export type CosmosEnvironmentOperationType = "build" | "refresh" | "reconcile" | "update" | "unknown";
+export type CosmosEnvironmentOperationType =
+  "build" | "refresh" | "reconcile" | "update" | "unknown";
 
 export type CosmosEnvironmentOperationState =
-  | "pending"
-  | "running"
-  | "cancel_requested"
-  | "succeeded"
-  | "failed"
-  | "canceled"
-  | "unknown";
+  "pending" | "running" | "cancel_requested" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export type CosmosEnvironmentOperationPhase =
-  | "queued"
-  | "preparing"
-  | "building"
-  | "promoting"
-  | "unknown";
+  "queued" | "preparing" | "building" | "promoting" | "unknown";
 
 export interface CosmosEnvironmentOperationResult {
   modalImageId: string;
@@ -179,7 +172,10 @@ export interface BaseImageMutationFields {
   signal?: AbortSignal;
 }
 
-export interface CreateBaseImageParams extends Omit<BaseImageMutationFields, "displayName" | "envVarDeletes"> {
+export interface CreateBaseImageParams extends Omit<
+  BaseImageMutationFields,
+  "displayName" | "envVarDeletes"
+> {
   displayName: string;
   timeoutMs?: number;
 }
@@ -253,7 +249,10 @@ export interface UpdateEnvironmentSnapshotResult {
   idempotencyKey: string;
 }
 
-export type StartUpdateEnvironmentSnapshotParams = Omit<UpdateEnvironmentSnapshotParams, "timeoutMs">;
+export type StartUpdateEnvironmentSnapshotParams = Omit<
+  UpdateEnvironmentSnapshotParams,
+  "timeoutMs"
+>;
 
 export interface StartReconcileBaseImageRepositoriesParams extends BaseImageMutationFields {
   environmentId: string;
@@ -326,9 +325,8 @@ export const COSMOS_TUNNEL_STATUSES = [
 export type CosmosTunnelStatus = (typeof COSMOS_TUNNEL_STATUSES)[number];
 
 /** Maps wire tunnel status codes (`0..7`) to normalized `CosmosTunnelStatus` labels. */
-export const COSMOS_TUNNEL_STATUS_BY_CODE: Readonly<Record<number, CosmosTunnelStatus>> = Object.freeze(
-  Object.fromEntries(COSMOS_TUNNEL_STATUSES.map((status, code) => [code, status])),
-);
+export const COSMOS_TUNNEL_STATUS_BY_CODE: Readonly<Record<number, CosmosTunnelStatus>> =
+  Object.freeze(Object.fromEntries(COSMOS_TUNNEL_STATUSES.map((status, code) => [code, status])));
 
 export interface CosmosTunnel {
   tunnelId: string;

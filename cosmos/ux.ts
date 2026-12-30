@@ -41,8 +41,7 @@ const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
 const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
 const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
 const COSMOS_LINK_RE = /^cosmos:([a-z]+)\/([A-Za-z0-9._:@-]{1,128})$/;
-const COSMOS_VFS_LINK_RE =
-  /^cosmos:vfs\/(user|org|space)\/([A-Za-z0-9._:@-]{1,128})\/([^\s]+)$/;
+const COSMOS_VFS_LINK_RE = /^cosmos:vfs\/(user|org|space)\/([A-Za-z0-9._:@-]{1,128})\/([^\s]+)$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 const HUB_SHORTCUT_MODIFIERS: Readonly<Record<string, true>> = {
   ctrl: true,
@@ -103,7 +102,11 @@ export interface CosmosLinkInspectors {
   inspectNetwork: (networkId: string, ctx: CosmosExtensionContextLike) => Promise<void>;
   inspectEnvironment: (envId: string, ctx: CosmosExtensionContextLike) => Promise<void>;
   inspectVfsFile: (
-    target: { readonly scope: "user" | "org" | "space"; readonly spaceId?: string; readonly path: string },
+    target: {
+      readonly scope: "user" | "org" | "space";
+      readonly spaceId?: string;
+      readonly path: string;
+    },
     ctx: CosmosExtensionContextLike,
   ) => Promise<void>;
 }
@@ -120,28 +123,27 @@ export interface CosmosShortcutConflictCheck {
   warning: string | undefined;
 }
 
-
 function isWideCodePoint(cp: number): boolean {
   return (
-    (cp >= 0x1100 && cp <= 0x115f)
-    || cp === 0x2329
-    || cp === 0x232a
-    || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f)
-    || (cp >= 0xa960 && cp <= 0xa97f)
-    || (cp >= 0xac00 && cp <= 0xd7a3)
-    || (cp >= 0xf900 && cp <= 0xfaff)
-    || (cp >= 0xfe10 && cp <= 0xfe19)
-    || (cp >= 0xfe30 && cp <= 0xfe6f)
-    || (cp >= 0xff00 && cp <= 0xff60)
-    || (cp >= 0xffe0 && cp <= 0xffe6)
-    || (cp >= 0x1f000 && cp <= 0x1f02f)
-    || (cp >= 0x1f1e6 && cp <= 0x1f1ff)
-    || (cp >= 0x1f300 && cp <= 0x1f64f)
-    || (cp >= 0x1f680 && cp <= 0x1f6ff)
-    || (cp >= 0x1f900 && cp <= 0x1f9ff)
-    || (cp >= 0x1fa00 && cp <= 0x1faff)
-    || (cp >= 0x20000 && cp <= 0x2fffd)
-    || (cp >= 0x30000 && cp <= 0x3fffd)
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xa960 && cp <= 0xa97f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f000 && cp <= 0x1f02f) ||
+    (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f680 && cp <= 0x1f6ff) ||
+    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x1fa00 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x2fffd) ||
+    (cp >= 0x30000 && cp <= 0x3fffd)
   );
 }
 
@@ -151,14 +153,14 @@ function charDisplayWidth(codePoint: number): number {
   if (codePoint >= 0x20 && codePoint <= 0x7e) return 1;
   if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) return 0;
   if (
-    codePoint === 0x200b
-    || codePoint === 0x200c
-    || codePoint === 0x200d
-    || codePoint === 0x2060
-    || codePoint === 0xfeff
-    || (codePoint >= 0xfe00 && codePoint <= 0xfe0f)
-    || (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
-    || (codePoint >= 0x1f3fb && codePoint <= 0x1f3ff)
+    codePoint === 0x200b ||
+    codePoint === 0x200c ||
+    codePoint === 0x200d ||
+    codePoint === 0x2060 ||
+    codePoint === 0xfeff ||
+    (codePoint >= 0xfe00 && codePoint <= 0xfe0f) ||
+    (codePoint >= 0xe0100 && codePoint <= 0xe01ef) ||
+    (codePoint >= 0x1f3fb && codePoint <= 0x1f3ff)
   ) {
     return 0;
   }
@@ -172,8 +174,14 @@ function startsWithRegionalIndicatorPair(segment: string): boolean {
   if (segment.length < 4) return false;
   const first = segment.codePointAt(0);
   const second = segment.codePointAt(2);
-  return first !== undefined && first >= 0x1f1e6 && first <= 0x1f1ff
-    && second !== undefined && second >= 0x1f1e6 && second <= 0x1f1ff;
+  return (
+    first !== undefined &&
+    first >= 0x1f1e6 &&
+    first <= 0x1f1ff &&
+    second !== undefined &&
+    second >= 0x1f1e6 &&
+    second <= 0x1f1ff
+  );
 }
 
 /** Returns terminal cell width (0, 1, or 2) for a single grapheme cluster. */
@@ -224,7 +232,9 @@ function formatAttachedTopLabel(attachment: CosmosAttachmentState | null): strin
   if (!attachment) return "Cosmos: Attached";
   const advisor = resolveCosmosAdvisorLabel(attachment);
   const status = attachment.lastStatus
-    ? (COSMOS_AGENT_STATUSES.some((s) => s === attachment.lastStatus) ? attachment.lastStatus : "UNKNOWN")
+    ? COSMOS_AGENT_STATUSES.some((s) => s === attachment.lastStatus)
+      ? attachment.lastStatus
+      : "UNKNOWN"
     : "ATTACHED";
   return `Cosmos: ${advisor} · ${status}`;
 }
@@ -264,14 +274,15 @@ export function createCosmosAttachedComposerShape(
       const leadCount = innerWidth >= 6 ? 1 : 0;
       const maxLabelCells = innerWidth - leadCount;
       const paddedLabel = ` ${baseLabel} `;
-      const label = measureDisplayWidth(paddedLabel) <= maxLabelCells
-        ? paddedLabel
-        : truncateToDisplayWidth(baseLabel, maxLabelCells);
+      const label =
+        measureDisplayWidth(paddedLabel) <= maxLabelCells
+          ? paddedLabel
+          : truncateToDisplayWidth(baseLabel, maxLabelCells);
       const trailCount = Math.max(0, innerWidth - leadCount - measureDisplayWidth(label));
       return (
-        cx.border(g.topLeft + g.horizontal.repeat(leadCount))
-        + cx.accent(label)
-        + cx.border(g.horizontal.repeat(trailCount) + g.topRight)
+        cx.border(g.topLeft + g.horizontal.repeat(leadCount)) +
+        cx.accent(label) +
+        cx.border(g.horizontal.repeat(trailCount) + g.topRight)
       );
     },
     row(cx: HostComposerRowContext): string[] {
@@ -293,7 +304,10 @@ export function createCosmosAttachedComposerShape(
         const right = cx.border(" ".repeat(Math.max(0, rightCells - 1)) + g.vertical);
         return [left + cx.text + cx.pad + right];
       }
-      const maxChrome = Math.max(0, width - measureDisplayWidth(cx.text) - measureDisplayWidth(cx.pad));
+      const maxChrome = Math.max(
+        0,
+        width - measureDisplayWidth(cx.text) - measureDisplayWidth(cx.pad),
+      );
       const borderBudget = Math.min(2, maxChrome);
       const leftBorder = borderBudget >= 1 ? g.vertical : "";
       const rightBorder = borderBudget >= 2 ? g.vertical : "";
@@ -348,23 +362,22 @@ export function syncAttachedComposerCue(
   ui.setWidget?.(COSMOS_ATTACHED_SHAPE_ID, undefined);
 }
 
-export function setCosmosWorkingMessage(
-  ctx: CosmosUxContextLike | undefined,
-  text: string,
-): void {
+export function setCosmosWorkingMessage(ctx: CosmosUxContextLike | undefined, text: string): void {
   ctx?.ui?.setWorkingMessage?.(text);
 }
 
-export function clearCosmosWorkingMessage(
-  ctx: CosmosUxContextLike | undefined,
-): void {
+export function clearCosmosWorkingMessage(ctx: CosmosUxContextLike | undefined): void {
   ctx?.ui?.setWorkingMessage?.();
 }
 
 function isValidVfsLinkPath(decodedPath: string): boolean {
   if (decodedPath.length === 0 || decodedPath.length > MAX_VFS_PATH_CHARS) return false;
   if (SINGLE_LINE_DISALLOWED_RE.test(decodedPath)) return false;
-  if (decodedPath.startsWith("/") || decodedPath.includes("\\") || WINDOWS_DRIVE_RE.test(decodedPath)) {
+  if (
+    decodedPath.startsWith("/") ||
+    decodedPath.includes("\\") ||
+    WINDOWS_DRIVE_RE.test(decodedPath)
+  ) {
     return false;
   }
   const segments = decodedPath.split("/");
@@ -396,11 +409,20 @@ export function parseCosmosLinkUrl(rawUrl: string): CosmosParsedLink | null {
   const rawScope = vfsMatch[1];
   const rawSpaceId = vfsMatch[2];
   const rawPath = vfsMatch[3];
-  if ((rawScope !== "user" && rawScope !== "org" && rawScope !== "space") || !rawSpaceId || !rawPath) {
+  if (
+    (rawScope !== "user" && rawScope !== "org" && rawScope !== "space") ||
+    !rawSpaceId ||
+    !rawPath
+  ) {
     return null;
   }
   if (rawScope === "space") {
-    if (rawSpaceId === "-" || rawSpaceId === "." || rawSpaceId === ".." || rawSpaceId.includes("..")) {
+    if (
+      rawSpaceId === "-" ||
+      rawSpaceId === "." ||
+      rawSpaceId === ".." ||
+      rawSpaceId.includes("..")
+    ) {
       return null;
     }
   } else if (rawSpaceId !== "-") {
@@ -493,7 +515,8 @@ export function parseHubShortcut(raw: string): KeyId | undefined {
     }
   }
   if (!HUB_SHORTCUT_KEY_RE.test(keyPart)) return undefined;
-  const canonicalKey = keyPart === "pageup" ? "pageUp" : keyPart === "pagedown" ? "pageDown" : keyPart;
+  const canonicalKey =
+    keyPart === "pageup" ? "pageUp" : keyPart === "pagedown" ? "pageDown" : keyPart;
   return (mods.length > 0 ? `${mods.join("+")}+${canonicalKey}` : canonicalKey) as KeyId;
 }
 
@@ -521,15 +544,13 @@ export function registerCosmosHubShortcut(
   return keyId;
 }
 
-function formatShortcutConflictMessage(
-  shortcut: string,
-  conflict: CosmosShortcutConflict,
-): string {
-  const holder = conflict.kind === "reserved"
-    ? "OMP reserved keybinding"
-    : conflict.kind === "keybinding"
-      ? (conflict.keybindings.join(", ") || "OMP keybinding")
-      : (conflict.extensionPath || "another extension");
+function formatShortcutConflictMessage(shortcut: string, conflict: CosmosShortcutConflict): string {
+  const holder =
+    conflict.kind === "reserved"
+      ? "OMP reserved keybinding"
+      : conflict.kind === "keybinding"
+        ? conflict.keybindings.join(", ") || "OMP keybinding"
+        : conflict.extensionPath || "another extension";
   return `Cosmos hub shortcut "${shortcut}" conflicts with ${holder}. Update hubShortcut in /settings -> Plugins -> omp-augment and restart OMP for the change to take effect.`;
 }
 

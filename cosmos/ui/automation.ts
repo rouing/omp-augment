@@ -66,10 +66,7 @@ import {
   preparedMutation,
   type TuiOnlyMutationSpec,
 } from "../mutations/types.ts";
-import {
-  validateRequiredId,
-  validateSingleLineInput,
-} from "../tools-shared.ts";
+import { validateRequiredId, validateSingleLineInput } from "../tools-shared.ts";
 import {
   COSMOS_EVENT_SOURCE_TYPE_CODE,
   CREATABLE_COSMOS_WEBHOOK_TYPES,
@@ -118,7 +115,9 @@ const EVENT_SOURCE_TYPES = Object.keys(COSMOS_EVENT_SOURCE_TYPE_CODE) as Array<
   Exclude<CosmosEventSourceType, "unknown">
 >;
 
-function latestVersionFrom(detail: CosmosSkillDetail): CosmosSkillDetail["versions"][number] | undefined {
+function latestVersionFrom(
+  detail: CosmosSkillDetail,
+): CosmosSkillDetail["versions"][number] | undefined {
   let latest: CosmosSkillDetail["versions"][number] | undefined;
   for (const v of detail.versions) {
     if (!latest || v.number > latest.number) latest = v;
@@ -129,9 +128,8 @@ function latestVersionFrom(detail: CosmosSkillDetail): CosmosSkillDetail["versio
 function formatSkillMetadataLines(detail: CosmosSkillDetail): string[] {
   const { skill, current, versions } = detail;
   const activeVersion = current ?? latestVersionFrom(detail);
-  const spaces = skill.spaceIds.length > 0
-    ? skill.spaceIds.map((id) => cleanOneLine(id)).join(", ")
-    : "none";
+  const spaces =
+    skill.spaceIds.length > 0 ? skill.spaceIds.map((id) => cleanOneLine(id)).join(", ") : "none";
   const lines = [
     `Link: cosmos:skill/${cleanOneLine(skill.skillId)}`,
     `ID: ${cleanOneLine(skill.skillId)}`,
@@ -147,7 +145,8 @@ function formatSkillMetadataLines(detail: CosmosSkillDetail): string[] {
   ];
   if (skill.upstream) lines.push(`Upstream: ${cleanOneLine(skill.upstream, "", 160)}`);
   if (skill.effectiveRole) lines.push(`Role: ${cleanOneLine(skill.effectiveRole, "", 40)}`);
-  if (skill.resourceVersion !== undefined) lines.push(`Resource Version: ${String(skill.resourceVersion)}`);
+  if (skill.resourceVersion !== undefined)
+    lines.push(`Resource Version: ${String(skill.resourceVersion)}`);
   if (skill.updatedAt) lines.push(`Updated: ${cleanOneLine(skill.updatedAt, "", 40)}`);
   if (skill.description.trim().length > 0) {
     lines.push(`Description: ${cleanOneLine(skill.description, "", MAX_DESCRIPTION_CHARS)}`);
@@ -156,14 +155,18 @@ function formatSkillMetadataLines(detail: CosmosSkillDetail): string[] {
     lines.push("", "Checks:");
     for (const check of activeVersion.checks) {
       const msg = check.message ? ` — ${cleanOneLine(check.message, "", 160)}` : "";
-      lines.push(`  [${cleanOneLine(check.status, "unknown", 24)}] ${cleanOneLine(check.name, "check", 60)}${msg}`);
+      lines.push(
+        `  [${cleanOneLine(check.status, "unknown", 24)}] ${cleanOneLine(check.name, "check", 60)}${msg}`,
+      );
     }
   }
   if (versions.length > 0) {
     lines.push("", `Versions (${versions.length}):`);
     for (const v of versions.slice(0, 10)) {
       const note = v.changeNote ? ` — ${cleanOneLine(v.changeNote, "", 100)}` : "";
-      lines.push(`  v${v.number} [${cleanOneLine(v.state, "unknown", 24)}] (${v.fileCount} files)${note}`);
+      lines.push(
+        `  v${v.number} [${cleanOneLine(v.state, "unknown", 24)}] (${v.fileCount} files)${note}`,
+      );
     }
   }
   return lines;
@@ -193,13 +196,21 @@ function formatEventSourceDetailLines(source: CosmosEventSource): string[] {
     `Active: ${activeText}`,
   ];
   if (source.slug) lines.push(`Slug: ${cleanOneLine(source.slug, "-", 80)}`);
-  if (source.resourceVersion !== undefined) lines.push(`Resource Version: ${String(source.resourceVersion)}`);
-  const redactedJson = JSON.stringify(redactCosmosSecretObject(source.config, MAX_REDACT_DEPTH, isRedactedOutputKey), null, 2);
+  if (source.resourceVersion !== undefined)
+    lines.push(`Resource Version: ${String(source.resourceVersion)}`);
+  const redactedJson = JSON.stringify(
+    redactCosmosSecretObject(source.config, MAX_REDACT_DEPTH, isRedactedOutputKey),
+    null,
+    2,
+  );
   lines.push("", "Config (redacted):", neutralizeUntrustedMarkers(redactedJson));
   return lines;
 }
 
-function parseJsonObjectInput(raw: string, fieldLabel: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+function parseJsonObjectInput(
+  raw: string,
+  fieldLabel: string,
+): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { ok: true, value: {} };
   try {
@@ -213,7 +224,6 @@ function parseJsonObjectInput(raw: string, fieldLabel: string): { ok: true; valu
   }
 }
 
-
 async function promptSkillScope(
   ctx: CosmosCommandContextLike,
   opSignal: AbortSignal,
@@ -222,8 +232,16 @@ async function promptSkillScope(
     ctx,
     "Skill Target Scope",
     [
-      { label: "Specific Space(s)", description: "Share only with the Space IDs you enter", value: "spaces" as const },
-      { label: "ALL SPACES", description: "ALL SPACES (all spaces in tenant)", value: "all" as const },
+      {
+        label: "Specific Space(s)",
+        description: "Share only with the Space IDs you enter",
+        value: "spaces" as const,
+      },
+      {
+        label: "ALL SPACES",
+        description: "ALL SPACES (all spaces in tenant)",
+        value: "all" as const,
+      },
     ],
     { noun: "scope options", signal: opSignal },
   );
@@ -234,7 +252,10 @@ async function promptSkillScope(
     signal: opSignal,
   });
   if (raw === undefined || opSignal.aborted) return undefined;
-  const ids = raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
+  const ids = raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
   if (ids.length === 0) {
     ctx.ui?.notify?.("At least one Space ID is required when not targeting ALL SPACES.", "warning");
     return undefined;
@@ -294,9 +315,19 @@ async function pickImportCandidatePaths(
   for (;;) {
     const items: Array<CosmosListItem<string>> = [
       ...(selected.size > 0
-        ? [{ label: `Done (${selected.size} selected)`, description: "Proceed to scope selection", value: "__done__" }]
+        ? [
+            {
+              label: `Done (${selected.size} selected)`,
+              description: "Proceed to scope selection",
+              value: "__done__",
+            },
+          ]
         : []),
-      { label: `Select all (${candidates.length})`, description: "Import every discovered skill", value: "__all__" },
+      {
+        label: `Select all (${candidates.length})`,
+        description: "Import every discovered skill",
+        value: "__all__",
+      },
       ...candidates.map((cand) => ({
         label: `${selected.has(cand.path) ? "[x]" : "[ ]"} ${cleanOneLine(cand.name || cand.path, cand.path, 50)}`,
         description: `${cleanOneLine(cand.path, "", 80)} · ${cand.fileCount} files${cand.description ? ` · ${cleanOneLine(cand.description, "", 50)}` : ""}${formatCandidateAuditBadge(cand)}`,
@@ -334,9 +365,10 @@ export async function inspectCosmosSkill(
     const detail = await getSkill(transport, validSkillId, opSignal);
     if (opSignal.aborted) return undefined;
     const activeVersion = detail.current ?? latestVersionFrom(detail);
-    const fileLines = activeVersion && activeVersion.files.length > 0
-      ? ["", formatUntrustedSkillFiles(activeVersion.files)]
-      : [];
+    const fileLines =
+      activeVersion && activeVersion.files.length > 0
+        ? ["", formatUntrustedSkillFiles(activeVersion.files)]
+        : [];
     return {
       title: `Skill: ${cleanOneLine(detail.skill.slug || detail.skill.skillId, detail.skill.skillId, 50)}`,
       lines: [
@@ -363,7 +395,10 @@ export async function inspectCosmosEventSource(
     if (opSignal.aborted) return undefined;
     return {
       title: `Trigger: ${cleanOneLine(source.name || source.eventSourceId, source.eventSourceId, 50)}`,
-      lines: formatUntrustedCardLines(UNTRUSTED_TRIGGER_HEADER, formatEventSourceDetailLines(source)),
+      lines: formatUntrustedCardLines(
+        UNTRUSTED_TRIGGER_HEADER,
+        formatEventSourceDetailLines(source),
+      ),
     };
   });
 }
@@ -376,7 +411,11 @@ function formatInspectHeaderNames(headers: readonly string[]): string {
   const valid: string[] = [];
   let omitted = 0;
   for (const raw of headers) {
-    if (raw.length > 0 && raw.length <= MAX_WEBHOOK_HEADER_NAME_CHARS && RFC_HEADER_NAME_TOKEN_RE.test(raw)) {
+    if (
+      raw.length > 0 &&
+      raw.length <= MAX_WEBHOOK_HEADER_NAME_CHARS &&
+      RFC_HEADER_NAME_TOKEN_RE.test(raw)
+    ) {
       valid.push(raw);
     } else {
       omitted += 1;
@@ -433,7 +472,9 @@ function formatWorkflowInspectLines(workflow: JsonRecord): string[] {
     actorUserId: asRawString(workflow.actorUserId) ?? "",
     perMinuteCreateAgentLimit: asNumber(workflow.perMinuteCreateAgentLimit),
     overrideAutoCleanupOnIdle:
-      typeof workflow.overrideAutoCleanupOnIdle === "boolean" ? workflow.overrideAutoCleanupOnIdle : undefined,
+      typeof workflow.overrideAutoCleanupOnIdle === "boolean"
+        ? workflow.overrideAutoCleanupOnIdle
+        : undefined,
   });
   const createdAt = asRawString(workflow.createdAt);
   const updatedAt = asRawString(workflow.updatedAt);
@@ -441,9 +482,16 @@ function formatWorkflowInspectLines(workflow: JsonRecord): string[] {
   if (updatedAt) lines.push(`Updated At: ${cleanOneLine(updatedAt, "", 48)}`);
   const filterKeys = isPlainObject(workflow.eventFilter) ? Object.keys(workflow.eventFilter) : [];
   if (filterKeys.length > 0) {
-    const shownKeys = filterKeys.slice(0, MAX_INSPECT_FILTER_KEYS).map((k) => cleanOneLine(k, "(key)", 64));
-    const suffix = filterKeys.length > MAX_INSPECT_FILTER_KEYS ? ` … (+${filterKeys.length - MAX_INSPECT_FILTER_KEYS} more)` : "";
-    lines.push(`Event Filter Keys (${filterKeys.length}): ${shownKeys.join(", ")}${suffix} (values omitted)`);
+    const shownKeys = filterKeys
+      .slice(0, MAX_INSPECT_FILTER_KEYS)
+      .map((k) => cleanOneLine(k, "(key)", 64));
+    const suffix =
+      filterKeys.length > MAX_INSPECT_FILTER_KEYS
+        ? ` … (+${filterKeys.length - MAX_INSPECT_FILTER_KEYS} more)`
+        : "";
+    lines.push(
+      `Event Filter Keys (${filterKeys.length}): ${shownKeys.join(", ")}${suffix} (values omitted)`,
+    );
   } else {
     lines.push("Event Filter Keys: none");
   }
@@ -475,7 +523,9 @@ function formatWebhookInspectLines(webhook: JsonRecord): string[] {
   if (userId) lines.push(`User ID: ${cleanOneLine(userId, "")}`);
   if (tenantId) lines.push(`Tenant ID: ${cleanOneLine(tenantId, "")}`);
   if (createdAt) lines.push(`Created At: ${cleanOneLine(createdAt, "", 48)}`);
-  lines.push(`Captured Headers: ${formatInspectHeaderNames(asStringArray(webhook.capturedHeaders))}`);
+  lines.push(
+    `Captured Headers: ${formatInspectHeaderNames(asStringArray(webhook.capturedHeaders))}`,
+  );
   const description = asRawString(webhook.description);
   lines.push(
     description && description.length > 0
@@ -505,7 +555,10 @@ export function inspectCosmosWorkflow(
     const workflowName = asRawString(workflow.name) ?? "";
     return {
       title: `Workflow: ${cleanOneLine(workflowName || workflowIdValue, workflowIdValue, 50)}`,
-      lines: formatUntrustedCardLines(UNTRUSTED_WORKFLOW_LABEL, formatWorkflowInspectLines(workflow)),
+      lines: formatUntrustedCardLines(
+        UNTRUSTED_WORKFLOW_LABEL,
+        formatWorkflowInspectLines(workflow),
+      ),
     };
   });
 }
@@ -544,26 +597,28 @@ async function runCreateSkillFlow(
     ctx.ui?.notify?.("Creating a Cloud Skill requires an interactive TUI main session.", "warning");
     return;
   }
-  const filenameRes = typeof ctx.ui?.input === "function"
-    ? await promptOptionalLineInput(ctx, `Skill filename (default: ${DEFAULT_SKILL_FILENAME})`, {
-      placeholder: DEFAULT_SKILL_FILENAME,
-      signal: opSignal,
-      fieldName: "filename",
-    })
-    : { cancelled: false as const, value: undefined };
+  const filenameRes =
+    typeof ctx.ui?.input === "function"
+      ? await promptOptionalLineInput(ctx, `Skill filename (default: ${DEFAULT_SKILL_FILENAME})`, {
+          placeholder: DEFAULT_SKILL_FILENAME,
+          signal: opSignal,
+          fieldName: "filename",
+        })
+      : { cancelled: false as const, value: undefined };
   if (filenameRes.cancelled) return;
   const filename = filenameRes.value ?? DEFAULT_SKILL_FILENAME;
 
   const content = await promptTextContent(ctx, `Content for ${filename}`, "", opSignal);
   if (content === undefined || opSignal.aborted) return;
 
-  const noteRes = typeof ctx.ui?.input === "function"
-    ? await promptOptionalLineInput(ctx, "Change note (optional)", {
-      placeholder: "Initial version",
-      signal: opSignal,
-      validate: false,
-    })
-    : { cancelled: false as const, value: undefined };
+  const noteRes =
+    typeof ctx.ui?.input === "function"
+      ? await promptOptionalLineInput(ctx, "Change note (optional)", {
+          placeholder: "Initial version",
+          signal: opSignal,
+          validate: false,
+        })
+      : { cancelled: false as const, value: undefined };
   if (noteRes.cancelled) return;
   const changeNote = noteRes.value;
 
@@ -615,7 +670,12 @@ async function runImportSkillsFlow(
     return;
   }
 
-  const paths = await pickImportCandidatePaths(ctx, preview.candidates, opSignal, preview.commitSha);
+  const paths = await pickImportCandidatePaths(
+    ctx,
+    preview.candidates,
+    opSignal,
+    preview.commitSha,
+  );
   if (!paths || paths.length === 0 || opSignal.aborted) return;
 
   const scope = await promptSkillScope(ctx, opSignal);
@@ -638,9 +698,10 @@ async function runImportSkillsFlow(
     presentResult: ({ result }) => {
       if (result.action !== "import" || opSignal.aborted) return;
       const importRes = result.result;
-      const errorNote = importRes.errors.length > 0
-        ? ` (${importRes.errors.length} error(s): ${cleanOneLine(importRes.errors.join("; "), "", 160)})`
-        : "";
+      const errorNote =
+        importRes.errors.length > 0
+          ? ` (${importRes.errors.length} error(s): ${cleanOneLine(importRes.errors.join("; "), "", 160)})`
+          : "";
       ctx.ui?.notify?.(
         `Imported ${importRes.skills.length} skill(s) from ${cleanOneLine(source, "", 60)}${errorNote}.`,
         importRes.errors.length > 0 ? "warning" : "info",
@@ -657,12 +718,18 @@ async function runProposeSkillVersionFlow(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Proposing a skill version requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Proposing a skill version requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const baseVersion = detail.current ?? latestVersionFrom(detail);
   if (!baseVersion) {
-    ctx.ui?.notify?.("Cannot propose a new skill version: no base version snapshot is available.", "error");
+    ctx.ui?.notify?.(
+      "Cannot propose a new skill version: no base version snapshot is available.",
+      "error",
+    );
     return;
   }
   if (baseVersion.files.length !== baseVersion.fileCount) {
@@ -672,33 +739,45 @@ async function runProposeSkillVersionFlow(
     );
     return;
   }
-  const filenameRes = typeof ctx.ui?.input === "function"
-    ? await promptOptionalLineInput(ctx, `Skill filename (default: ${DEFAULT_SKILL_FILENAME})`, {
-      placeholder: DEFAULT_SKILL_FILENAME,
-      signal: opSignal,
-      fieldName: "filename",
-    })
-    : { cancelled: false as const, value: undefined };
+  const filenameRes =
+    typeof ctx.ui?.input === "function"
+      ? await promptOptionalLineInput(ctx, `Skill filename (default: ${DEFAULT_SKILL_FILENAME})`, {
+          placeholder: DEFAULT_SKILL_FILENAME,
+          signal: opSignal,
+          fieldName: "filename",
+        })
+      : { cancelled: false as const, value: undefined };
   if (filenameRes.cancelled) return;
   const filename = filenameRes.value ?? DEFAULT_SKILL_FILENAME;
 
   const existingFile = baseVersion.files.find((f) => f.path === filename);
-  const content = await promptTextContent(ctx, `New content for ${filename}`, existingFile?.content ?? "", opSignal);
+  const content = await promptTextContent(
+    ctx,
+    `New content for ${filename}`,
+    existingFile?.content ?? "",
+    opSignal,
+  );
   if (content === undefined || opSignal.aborted) return;
 
-  const noteRes = typeof ctx.ui?.input === "function"
-    ? await promptOptionalLineInput(ctx, "Change note (optional)", {
-      placeholder: "Describe your update",
-      signal: opSignal,
-      validate: false,
-    })
-    : { cancelled: false as const, value: undefined };
+  const noteRes =
+    typeof ctx.ui?.input === "function"
+      ? await promptOptionalLineInput(ctx, "Change note (optional)", {
+          placeholder: "Describe your update",
+          signal: opSignal,
+          validate: false,
+        })
+      : { cancelled: false as const, value: undefined };
   if (noteRes.cancelled) return;
   const changeNote = noteRes.value;
 
   const mergedFiles = baseVersion.files.some((f) => f.path === filename)
-    ? baseVersion.files.map((f) => (f.path === filename ? { path: filename, content } : { path: f.path, content: f.content }))
-    : [...baseVersion.files.map((f) => ({ path: f.path, content: f.content })), { path: filename, content }];
+    ? baseVersion.files.map((f) =>
+        f.path === filename ? { path: filename, content } : { path: f.path, content: f.content },
+      )
+    : [
+        ...baseVersion.files.map((f) => ({ path: f.path, content: f.content })),
+        { path: filename, content },
+      ];
 
   await runUiMutation({
     spec: manageSkillsMutationSpec,
@@ -708,7 +787,9 @@ async function runProposeSkillVersionFlow(
         skillId: detail.skill.skillId,
         files: mergedFiles,
         ...(changeNote ? { changeNote } : {}),
-        ...(detail.skill.resourceVersion !== undefined ? { expectedResourceVersion: detail.skill.resourceVersion } : {}),
+        ...(detail.skill.resourceVersion !== undefined
+          ? { expectedResourceVersion: detail.skill.resourceVersion }
+          : {}),
       },
     },
     deps,
@@ -747,11 +828,23 @@ export async function browseSkills(
   }
 
   const canMutate = isInteractiveTuiMainSession(ctx);
-  const items: Array<CosmosListItem<{ kind: "create" } | { kind: "import" } | { kind: "skill"; skill: CosmosSkill }>> = [
-    ...(canMutate ? [
-      { label: "Create skill", description: "Author a new Cloud Skill (one-shot approval)", value: { kind: "create" as const } },
-      { label: "Import from repo", description: "Preview and import skills from a repository", value: { kind: "import" as const } },
-    ] : []),
+  const items: Array<
+    CosmosListItem<{ kind: "create" } | { kind: "import" } | { kind: "skill"; skill: CosmosSkill }>
+  > = [
+    ...(canMutate
+      ? [
+          {
+            label: "Create skill",
+            description: "Author a new Cloud Skill (one-shot approval)",
+            value: { kind: "create" as const },
+          },
+          {
+            label: "Import from repo",
+            description: "Preview and import skills from a repository",
+            value: { kind: "import" as const },
+          },
+        ]
+      : []),
     ...res.skills.map((skill) => ({
       label: `${cleanOneLine(skill.slug || skill.skillId, skill.skillId, 50)} [${skill.visibility}]`,
       description: `${skill.source} · v${skill.publishedVersion ?? skill.latestVersion ?? "?"}${skill.description ? ` · ${cleanOneLine(skill.description, "", 80)}` : ""}`,
@@ -793,7 +886,10 @@ async function runCreateEventSourceFlow(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Creating a Cloud Trigger requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Creating a Cloud Trigger requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const name = await promptRequiredLineInput(ctx, "Event source name", {
@@ -819,7 +915,12 @@ async function runCreateEventSourceFlow(
   if (slugRes.cancelled) return;
   const desiredSlug = slugRes.value;
 
-  const rawConfig = await promptTextContent(ctx, "Event source config JSON (optional — blank for {})", "{}", opSignal);
+  const rawConfig = await promptTextContent(
+    ctx,
+    "Event source config JSON (optional — blank for {})",
+    "{}",
+    opSignal,
+  );
   if (rawConfig === undefined || opSignal.aborted) return;
   const parsedConfig = parseJsonObjectInput(rawConfig, "config");
   if (!parsedConfig.ok) {
@@ -863,10 +964,17 @@ async function submitEventSourcePatch(
   },
 ): Promise<void> {
   if (detail.resourceVersion === undefined) {
-    ctx.ui?.notify?.("Cannot update this event source because resourceVersion is missing.", "warning");
+    ctx.ui?.notify?.(
+      "Cannot update this event source because resourceVersion is missing.",
+      "warning",
+    );
     return;
   }
-  if (changes.name === undefined && changes.active === undefined && changes.configPatch === undefined) {
+  if (
+    changes.name === undefined &&
+    changes.active === undefined &&
+    changes.configPatch === undefined
+  ) {
     ctx.ui?.notify?.("No trigger changes to apply.", "info");
     return;
   }
@@ -902,11 +1010,17 @@ async function runToggleEventSourceActiveFlow(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Updating a Cloud Trigger requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Updating a Cloud Trigger requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   if (detail.resourceVersion === undefined) {
-    ctx.ui?.notify?.("Cannot update this event source because resourceVersion is missing.", "warning");
+    ctx.ui?.notify?.(
+      "Cannot update this event source because resourceVersion is missing.",
+      "warning",
+    );
     return;
   }
   let nextActive: boolean;
@@ -936,11 +1050,17 @@ async function runEditEventSourceFlow(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Updating a Cloud Trigger requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Updating a Cloud Trigger requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   if (detail.resourceVersion === undefined) {
-    ctx.ui?.notify?.("Cannot update this event source because resourceVersion is missing.", "warning");
+    ctx.ui?.notify?.(
+      "Cannot update this event source because resourceVersion is missing.",
+      "warning",
+    );
     return;
   }
   let nextName: string | undefined;
@@ -959,14 +1079,21 @@ async function runEditEventSourceFlow(
 
   const activeOptions: Array<CosmosListItem<"keep" | "on" | "off">> = [
     ...(detail.active !== undefined
-      ? [{ label: `Keep current (${formatEventSourceActiveLabel(detail.active)})`, value: "keep" as const }]
+      ? [
+          {
+            label: `Keep current (${formatEventSourceActiveLabel(detail.active)})`,
+            value: "keep" as const,
+          },
+        ]
       : []),
     { label: "Enable (active)", value: "on" as const },
     { label: "Disable (inactive)", value: "off" as const },
   ];
   const activeChoice = await pickFromList(
     ctx,
-    detail.active === undefined ? "Current active state is unknown — choose target state" : "Active state",
+    detail.active === undefined
+      ? "Current active state is unknown — choose target state"
+      : "Active state",
     activeOptions,
     { noun: "states", signal: opSignal },
   );
@@ -1006,7 +1133,10 @@ async function runDeleteEventSourceFlow(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Deleting a Cloud Trigger requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Deleting a Cloud Trigger requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   await runUiMutation({
@@ -1025,7 +1155,10 @@ async function runDeleteEventSourceFlow(
       } else if (status === "failed") {
         ctx.ui?.notify?.(`Failed to delete event source ${label}.`, "error");
       } else {
-        ctx.ui?.notify?.(`Deletion of event source ${label} was not confirmed by Cosmos.`, "warning");
+        ctx.ui?.notify?.(
+          `Deletion of event source ${label} was not confirmed by Cosmos.`,
+          "warning",
+        );
       }
     },
   });
@@ -1050,9 +1183,17 @@ export async function browseTriggers(
   }
 
   const canMutate = isInteractiveTuiMainSession(ctx);
-  const items: Array<CosmosListItem<{ kind: "create" } | { kind: "source"; source: CosmosEventSource }>> = [
+  const items: Array<
+    CosmosListItem<{ kind: "create" } | { kind: "source"; source: CosmosEventSource }>
+  > = [
     ...(canMutate
-      ? [{ label: "Create event source", description: "Create a new Cloud Trigger (one-shot approval)", value: { kind: "create" as const } }]
+      ? [
+          {
+            label: "Create event source",
+            description: "Create a new Cloud Trigger (one-shot approval)",
+            value: { kind: "create" as const },
+          },
+        ]
       : []),
     ...res.eventSources.map((source) => ({
       label: `${cleanOneLine(source.name || source.eventSourceId, source.eventSourceId, 50)} [${formatEventSourceActiveLabel(source.active)}]`,
@@ -1076,13 +1217,20 @@ export async function browseTriggers(
   const action = await showDetailCard(ctx, {
     title: `Trigger: ${cleanOneLine(detail.name || detail.eventSourceId, detail.eventSourceId, 50)}`,
     lines: formatEventSourceDetailLines(detail),
-    ...(canMutate ? {
-      acceptLabel: detail.active === undefined ? "Set active state" : detail.active ? "Disable trigger" : "Enable trigger",
-      extraActions: [
-        { label: "Edit trigger", value: "edit" },
-        { label: "Delete event source", value: "delete" },
-      ],
-    } : {}),
+    ...(canMutate
+      ? {
+          acceptLabel:
+            detail.active === undefined
+              ? "Set active state"
+              : detail.active
+                ? "Disable trigger"
+                : "Enable trigger",
+          extraActions: [
+            { label: "Edit trigger", value: "edit" },
+            { label: "Delete event source", value: "delete" },
+          ],
+        }
+      : {}),
     backLabel: "Back",
     signal: opSignal,
   });
@@ -1156,7 +1304,9 @@ const MAX_WEBHOOK_SECRET_BYTES = 16 * 1024;
 const MAX_SLACK_CHANNEL_PAGES = 20;
 const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/;
 
-function parseCapturedHeadersText(raw: string): { ok: true; headers: string[] } | { ok: false; error: string } {
+function parseCapturedHeadersText(
+  raw: string,
+): { ok: true; headers: string[] } | { ok: false; error: string } {
   const headers: string[] = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -1188,7 +1338,12 @@ function parseNonNegativeIntInput(raw: string): number | undefined {
 }
 
 type SecretFileReadResult =
-  | { readonly ok: true; readonly secret: string; readonly byteCount: number; readonly resolvedPath: string }
+  | {
+      readonly ok: true;
+      readonly secret: string;
+      readonly byteCount: number;
+      readonly resolvedPath: string;
+    }
   | { readonly ok: false; readonly reason: string };
 
 // Reads a bounded UTF-8 secret file relative to ctx.cwd, strips one trailing newline, and rejects redaction markers.
@@ -1204,7 +1359,10 @@ async function readSecretFromFile(
     text = fileRes.text;
     resolvedPath = fileRes.resolvedPath;
   } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : "Failed to read secret file." };
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : "Failed to read secret file.",
+    };
   }
   const secret = text.replace(/\r?\n$/, "");
   const trimmed = secret.trim();
@@ -1212,7 +1370,10 @@ async function readSecretFromFile(
     return { ok: false, reason: "Secret file is empty after stripping trailing newline." };
   }
   if (trimmed === REDACTED_VALUE || REDACTION_MARKER_RE.test(trimmed)) {
-    return { ok: false, reason: "Rejected placeholder secret value (cannot store redaction marker)." };
+    return {
+      ok: false,
+      reason: "Rejected placeholder secret value (cannot store redaction marker).",
+    };
   }
   return { ok: true, secret, byteCount: Buffer.byteLength(text, "utf8"), resolvedPath };
 }
@@ -1222,7 +1383,11 @@ async function readSecretFromFile(
 function formatWorkflowDetailLines(workflow: CosmosWorkflow): string[] {
   const lines = formatWorkflowBaseLines(workflow);
   if (workflow.eventFilter && Object.keys(workflow.eventFilter).length > 0) {
-    const filterJson = JSON.stringify(redactCosmosSecretObject(workflow.eventFilter, MAX_REDACT_DEPTH, isRedactedOutputKey), null, 2);
+    const filterJson = JSON.stringify(
+      redactCosmosSecretObject(workflow.eventFilter, MAX_REDACT_DEPTH, isRedactedOutputKey),
+      null,
+      2,
+    );
     lines.push("", "Event Filter (non-reserved fields):", neutralizeUntrustedMarkers(filterJson));
   } else {
     lines.push("Event Filter (non-reserved fields): none");
@@ -1233,7 +1398,11 @@ function formatWorkflowDetailLines(workflow: CosmosWorkflow): string[] {
     lines.push("Description: none");
   }
   if (workflow.initialInstructions && workflow.initialInstructions.length > 0) {
-    lines.push("", "Initial Instructions:", neutralizeUntrustedMarkers(workflow.initialInstructions));
+    lines.push(
+      "",
+      "Initial Instructions:",
+      neutralizeUntrustedMarkers(workflow.initialInstructions),
+    );
   } else {
     lines.push("Initial Instructions: none");
   }
@@ -1252,7 +1421,9 @@ async function collectOptionalWorkflowInputs(
   opSignal: AbortSignal,
 ): Promise<OptionalWorkflowInputs | undefined> {
   if (typeof ctx.ui?.input !== "function") return undefined;
-  const rawDescription = await promptSingleLineInput(ctx, "Description (optional)", { signal: opSignal });
+  const rawDescription = await promptSingleLineInput(ctx, "Description (optional)", {
+    signal: opSignal,
+  });
   if (rawDescription === undefined || opSignal.aborted) return undefined;
   const description = rawDescription.length > 0 ? rawDescription : undefined;
 
@@ -1285,7 +1456,10 @@ async function collectOptionalWorkflowInputs(
       if (Object.keys(parsed.value).length > 0) eventFilter = parsed.value;
     }
   } else {
-    ctx.ui?.notify?.("ctx.ui.editor is unavailable; skipping optional initial instructions.", "info");
+    ctx.ui?.notify?.(
+      "ctx.ui.editor is unavailable; skipping optional initial instructions.",
+      "info",
+    );
     ctx.ui?.notify?.("ctx.ui.editor is unavailable; skipping optional event filter JSON.", "info");
   }
 
@@ -1299,7 +1473,10 @@ async function collectOptionalWorkflowInputs(
   if (rawRateLimit.trim().length > 0) {
     const parsedLimit = parseNonNegativeIntInput(rawRateLimit);
     if (parsedLimit === undefined) {
-      ctx.ui?.notify?.("Rate limit must be a non-negative safe integer (0 clears limit).", "warning");
+      ctx.ui?.notify?.(
+        "Rate limit must be a non-negative safe integer (0 clears limit).",
+        "warning",
+      );
       return undefined;
     }
     perMinuteCreateAgentLimit = parsedLimit;
@@ -1317,7 +1494,10 @@ export async function runCreateWorkflowFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<CosmosWorkflow | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Creating a Cloud Workflow requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Creating a Cloud Workflow requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   if (typeof ctx.ui?.input !== "function") {
@@ -1373,9 +1553,13 @@ export async function runCreateWorkflowFlow(
         expertId,
         enabled,
         ...(optional.description !== undefined ? { description: optional.description } : {}),
-        ...(optional.initialInstructions !== undefined ? { initialInstructions: optional.initialInstructions } : {}),
+        ...(optional.initialInstructions !== undefined
+          ? { initialInstructions: optional.initialInstructions }
+          : {}),
         ...(optional.eventFilter !== undefined ? { eventFilter: optional.eventFilter } : {}),
-        ...(optional.perMinuteCreateAgentLimit !== undefined ? { perMinuteCreateAgentLimit: optional.perMinuteCreateAgentLimit } : {}),
+        ...(optional.perMinuteCreateAgentLimit !== undefined
+          ? { perMinuteCreateAgentLimit: optional.perMinuteCreateAgentLimit }
+          : {}),
       },
     },
     deps,
@@ -1418,9 +1602,12 @@ function buildWorkflowEditItems(
   draft: WorkflowEditDraft,
 ): Array<CosmosListItem<WorkflowEditChoice>> {
   const stagedCount = Object.values(draft).filter((v) => v !== undefined).length;
-  const cleanupLabel = draft.overrideAutoCleanup !== undefined
-    ? String(draft.overrideAutoCleanup)
-    : (workflow.overrideAutoCleanupOnIdle !== undefined ? String(workflow.overrideAutoCleanupOnIdle) : "default");
+  const cleanupLabel =
+    draft.overrideAutoCleanup !== undefined
+      ? String(draft.overrideAutoCleanup)
+      : workflow.overrideAutoCleanupOnIdle !== undefined
+        ? String(workflow.overrideAutoCleanupOnIdle)
+        : "default";
   return [
     { label: `Name (${cleanOneLine(draft.name ?? workflow.name, "-", 40)})`, value: "name" },
     { label: `Enabled (${(draft.enabled ?? workflow.enabled) ? "yes" : "no"})`, value: "enabled" },
@@ -1430,9 +1617,17 @@ function buildWorkflowEditItems(
       value: "instructions",
     },
     { label: `Override Auto-Cleanup (${cleanupLabel})`, value: "override_cleanup" },
-    { label: `Actor User ID (${cleanOneLine(draft.actorUserId ?? workflow.actorUserId, "-", 40)})`, value: "actor_user_id" },
-    { label: `Rate Limit (${draft.rateLimit ?? workflow.perMinuteCreateAgentLimit ?? "default"})`, value: "rate_limit" },
-    ...(stagedCount > 0 ? [{ label: `Apply ${stagedCount} staged change(s)`, value: "apply" as const }] : []),
+    {
+      label: `Actor User ID (${cleanOneLine(draft.actorUserId ?? workflow.actorUserId, "-", 40)})`,
+      value: "actor_user_id",
+    },
+    {
+      label: `Rate Limit (${draft.rateLimit ?? workflow.perMinuteCreateAgentLimit ?? "default"})`,
+      value: "rate_limit",
+    },
+    ...(stagedCount > 0
+      ? [{ label: `Apply ${stagedCount} staged change(s)`, value: "apply" as const }]
+      : []),
     { label: "Cancel", value: "cancel" },
   ];
 }
@@ -1457,7 +1652,12 @@ async function applyWorkflowEditChoice(
       { noun: "states", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
     );
     if (!picked || opSignal.aborted) return false;
-    draft.enabled = picked === "keep" ? undefined : (picked === "on") !== workflow.enabled ? picked === "on" : undefined;
+    draft.enabled =
+      picked === "keep"
+        ? undefined
+        : (picked === "on") !== workflow.enabled
+          ? picked === "on"
+          : undefined;
     return true;
   }
   if (choice === "instructions") {
@@ -1469,7 +1669,8 @@ async function applyWorkflowEditChoice(
     );
     if (edited.kind === "cancelled" || opSignal.aborted) return false;
     if (edited.kind === "value") {
-      draft.initialInstructions = edited.value !== (workflow.initialInstructions ?? "") ? edited.value : undefined;
+      draft.initialInstructions =
+        edited.value !== (workflow.initialInstructions ?? "") ? edited.value : undefined;
     }
     return true;
   }
@@ -1489,7 +1690,8 @@ async function applyWorkflowEditChoice(
       draft.overrideAutoCleanup = undefined;
     } else {
       const nextVal = picked === "true";
-      draft.overrideAutoCleanup = nextVal !== workflow.overrideAutoCleanupOnIdle ? nextVal : undefined;
+      draft.overrideAutoCleanup =
+        nextVal !== workflow.overrideAutoCleanupOnIdle ? nextVal : undefined;
     }
     return true;
   }
@@ -1505,22 +1707,27 @@ async function applyWorkflowTextEditChoice(
   opSignal: AbortSignal,
 ): Promise<boolean> {
   if (typeof ctx.ui?.input !== "function") {
-    const noun = choice === "name" ? "name" : choice === "actor_user_id" ? "Actor User ID" : "rate limit";
+    const noun =
+      choice === "name" ? "name" : choice === "actor_user_id" ? "Actor User ID" : "rate limit";
     ctx.ui?.notify?.(`Editing ${noun} requires interactive input support.`, "warning");
     return true;
   }
-  const prompt = choice === "name"
-    ? `New name (blank keeps "${cleanOneLine(workflow.name, validId, 40)}")`
-    : choice === "actor_user_id"
-      ? "Actor User ID (blank keeps current)"
-      : "Per-minute create agent limit (non-negative integer; 0 clears limit; blank keeps current)";
+  const prompt =
+    choice === "name"
+      ? `New name (blank keeps "${cleanOneLine(workflow.name, validId, 40)}")`
+      : choice === "actor_user_id"
+        ? "Actor User ID (blank keeps current)"
+        : "Per-minute create agent limit (non-negative integer; 0 clears limit; blank keeps current)";
   const raw = await promptSingleLineInput(ctx, prompt, { signal: opSignal });
   if (raw === undefined || opSignal.aborted) return false;
   if (raw.length === 0) return true;
   if (choice === "rate_limit") {
     const parsed = parseNonNegativeIntInput(raw);
     if (parsed === undefined) {
-      ctx.ui?.notify?.("Rate limit must be a non-negative safe integer (0 clears limit).", "warning");
+      ctx.ui?.notify?.(
+        "Rate limit must be a non-negative safe integer (0 clears limit).",
+        "warning",
+      );
       return true;
     }
     draft.rateLimit = parsed !== workflow.perMinuteCreateAgentLimit ? parsed : undefined;
@@ -1551,7 +1758,10 @@ export async function runEditWorkflowFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<CosmosWorkflow | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Editing a Cloud Workflow requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Editing a Cloud Workflow requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   let validId: string;
@@ -1581,7 +1791,14 @@ export async function runEditWorkflowFlow(
     );
     if (!choice || choice === "cancel" || opSignal.aborted) return undefined;
     if (choice === "apply") break;
-    const keepGoing = await applyWorkflowEditChoice(ctx, workflow, validId, draft, choice, opSignal);
+    const keepGoing = await applyWorkflowEditChoice(
+      ctx,
+      workflow,
+      validId,
+      draft,
+      choice,
+      opSignal,
+    );
     if (!keepGoing) return undefined;
   }
   if (Object.values(draft).every((v) => v === undefined)) {
@@ -1597,8 +1814,12 @@ export async function runEditWorkflowFlow(
         expectedResourceVersion: expectedVersion,
         ...(draft.name !== undefined ? { name: draft.name } : {}),
         ...(draft.enabled !== undefined ? { enabled: draft.enabled } : {}),
-        ...(draft.overrideAutoCleanup !== undefined ? { overrideAutoCleanupOnIdle: draft.overrideAutoCleanup } : {}),
-        ...(draft.initialInstructions !== undefined ? { initialInstructions: draft.initialInstructions } : {}),
+        ...(draft.overrideAutoCleanup !== undefined
+          ? { overrideAutoCleanupOnIdle: draft.overrideAutoCleanup }
+          : {}),
+        ...(draft.initialInstructions !== undefined
+          ? { initialInstructions: draft.initialInstructions }
+          : {}),
         ...(draft.actorUserId !== undefined ? { actorUserId: draft.actorUserId } : {}),
         ...(draft.rateLimit !== undefined ? { perMinuteCreateAgentLimit: draft.rateLimit } : {}),
       },
@@ -1630,7 +1851,10 @@ export async function runDeleteWorkflowFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<Record<string, unknown> | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Deleting a Cloud Workflow requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Deleting a Cloud Workflow requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   let validId: string;
@@ -1658,11 +1882,8 @@ export async function runDeleteWorkflowFlow(
       const notFoundList = fmtList(payload.notFoundWorkflowIds);
       const summary = `Workflow delete result — deleted: [${deletedList}], failed: [${failedList}], not found: [${notFoundList}].`;
       const outcomeStatus = payload.outcome;
-      const level = outcomeStatus === "deleted"
-        ? "info"
-        : outcomeStatus === "failed"
-          ? "error"
-          : "warning";
+      const level =
+        outcomeStatus === "deleted" ? "info" : outcomeStatus === "failed" ? "error" : "warning";
       ctx.ui?.notify?.(summary, level);
     },
   });
@@ -1689,7 +1910,9 @@ export async function browseWorkflows(
   }
 
   const canMutate = isInteractiveTuiMainSession(ctx);
-  const items: Array<CosmosListItem<{ kind: "workflow"; workflow: CosmosWorkflow } | { kind: "create" }>> = [
+  const items: Array<
+    CosmosListItem<{ kind: "workflow"; workflow: CosmosWorkflow } | { kind: "create" }>
+  > = [
     ...res.workflows.map((workflow) => ({
       label: `${cleanOneLine(workflow.name || workflow.workflowId, workflow.workflowId, 50)} [${workflow.enabled ? "enabled" : "disabled"}]`,
       description: `src:${cleanOneLine(workflow.eventSourceId, "-")} · exp:${cleanOneLine(workflow.expertId, "-")} · id:${cleanOneLine(workflow.workflowId)}`,
@@ -1697,7 +1920,13 @@ export async function browseWorkflows(
       value: { kind: "workflow" as const, workflow },
     })),
     ...(canMutate
-      ? [{ label: "Create new workflow", description: "Create a new Cloud Workflow (one-shot approval)", value: { kind: "create" as const } }]
+      ? [
+          {
+            label: "Create new workflow",
+            description: "Create a new Cloud Workflow (one-shot approval)",
+            value: { kind: "create" as const },
+          },
+        ]
       : []),
   ];
   const picked = await pickFromList(ctx, "Cosmos Cloud Workflows", items, {
@@ -1748,7 +1977,9 @@ function formatWebhookDetailLines(webhook: CosmosWebhook): string[] {
   if (webhook.tenantId) lines.push(`Tenant ID: ${cleanOneLine(webhook.tenantId, "")}`);
   if (webhook.createdAt) lines.push(`Created At: ${cleanOneLine(webhook.createdAt, "", 48)}`);
   if (webhook.capturedHeaders.length > 0) {
-    lines.push(`Captured Headers: ${webhook.capturedHeaders.map((h) => cleanOneLine(h, "")).join(", ")}`);
+    lines.push(
+      `Captured Headers: ${webhook.capturedHeaders.map((h) => cleanOneLine(h, "")).join(", ")}`,
+    );
   } else {
     lines.push("Captured Headers: none");
   }
@@ -1760,7 +1991,10 @@ function formatWebhookDetailLines(webhook: CosmosWebhook): string[] {
   return lines;
 }
 
-function formatWebhookSetupLines(webhookId: string, setup: CosmosWebhookSetupInstructions): string[] {
+function formatWebhookSetupLines(
+  webhookId: string,
+  setup: CosmosWebhookSetupInstructions,
+): string[] {
   const lines = [
     `Webhook ID: ${cleanOneLine(webhookId, "")}`,
     `Webhook URL: ${cleanOneLine(setup.webhookUrl, "(none)", 240)}`,
@@ -1806,7 +2040,10 @@ export async function runViewWebhookSetupInstructionsFlow(
   const settings = deps.loadSettings(ctx);
   const transport = await deps.getTransport(ctx, settings);
   if (opSignal.aborted) return;
-  const setup = await getWebhookSetupInstructions(transport, { webhookId: validId, signal: opSignal });
+  const setup = await getWebhookSetupInstructions(transport, {
+    webhookId: validId,
+    signal: opSignal,
+  });
   if (opSignal.aborted) return;
   await showDetailCard(ctx, {
     title: `Webhook Setup: ${cleanOneLine(validId, validId, 50)}`,
@@ -1879,7 +2116,10 @@ async function presentCreatedWebhookResult(
   }
   if (opSignal.aborted) return;
   if (!setup) {
-    ctx.ui?.notify?.("Setup instructions are unavailable. View the webhook via /cosmos webhooks.", "warning");
+    ctx.ui?.notify?.(
+      "Setup instructions are unavailable. View the webhook via /cosmos webhooks.",
+      "warning",
+    );
     return;
   }
   if (setup.secretSource === "service_provided") {
@@ -1906,11 +2146,17 @@ export async function runCreateWebhookFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<CosmosWebhook | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Creating a Cloud Webhook requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Creating a Cloud Webhook requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   if (!hasEphemeralSecretDisplay(ctx)) {
-    ctx.ui?.notify?.("Cannot create webhook: ephemeral secret display (ctx.ui.custom) is unavailable in this UI.", "warning");
+    ctx.ui?.notify?.(
+      "Cannot create webhook: ephemeral secret display (ctx.ui.custom) is unavailable in this UI.",
+      "warning",
+    );
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
@@ -1923,9 +2169,13 @@ export async function runCreateWebhookFlow(
     { noun: "webhook types", signal: opSignal },
   );
   if (!webhookType || opSignal.aborted) return undefined;
-  const descRes = typeof ctx.ui?.input === "function"
-    ? await promptOptionalLineInput(ctx, "Webhook description (optional)", { signal: opSignal, validate: false })
-    : { cancelled: false as const, value: undefined };
+  const descRes =
+    typeof ctx.ui?.input === "function"
+      ? await promptOptionalLineInput(ctx, "Webhook description (optional)", {
+          signal: opSignal,
+          validate: false,
+        })
+      : { cancelled: false as const, value: undefined };
   if (descRes.cancelled) return undefined;
   const description = descRes.value;
   let capturedHeaders: string[] = [];
@@ -2034,7 +2284,10 @@ export async function runUpdateWebhookFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<CosmosWebhook | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Updating a Cloud Webhook requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Updating a Cloud Webhook requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   let validId: string;
@@ -2051,18 +2304,36 @@ export async function runUpdateWebhookFlow(
   if (opSignal.aborted) return undefined;
   const draft: WebhookEditDraft = {};
   for (;;) {
-    const stagedCount = (draft.description !== undefined ? 1 : 0) + (draft.capturedHeaders !== undefined ? 1 : 0);
-    const headerSummary = draft.capturedHeaders !== undefined
-      ? (draft.capturedHeaders.length === 0 ? "cleared" : `${draft.capturedHeaders.length} header(s)`)
-      : `${webhook.capturedHeaders.length} header(s)`;
+    const stagedCount =
+      (draft.description !== undefined ? 1 : 0) + (draft.capturedHeaders !== undefined ? 1 : 0);
+    const headerSummary =
+      draft.capturedHeaders !== undefined
+        ? draft.capturedHeaders.length === 0
+          ? "cleared"
+          : `${draft.capturedHeaders.length} header(s)`
+        : `${webhook.capturedHeaders.length} header(s)`;
     const choice = await pickFromList(
       ctx,
       `Update Webhook: ${cleanOneLine(validId, validId, 40)}`,
       [
-        { label: `Edit description${draft.description !== undefined ? " (edited)" : ""}`, description: "Opens ctx.ui.editor with current description prefilled", value: "description" as const },
-        { label: `Edit captured headers (${headerSummary})`, description: "Opens ctx.ui.editor with one header per line", value: "headers" as const },
-        { label: "Clear captured headers", description: "Explicitly remove all captured headers", value: "clear_headers" as const },
-        ...(stagedCount > 0 ? [{ label: `Apply ${stagedCount} staged change(s)`, value: "apply" as const }] : []),
+        {
+          label: `Edit description${draft.description !== undefined ? " (edited)" : ""}`,
+          description: "Opens ctx.ui.editor with current description prefilled",
+          value: "description" as const,
+        },
+        {
+          label: `Edit captured headers (${headerSummary})`,
+          description: "Opens ctx.ui.editor with one header per line",
+          value: "headers" as const,
+        },
+        {
+          label: "Clear captured headers",
+          description: "Explicitly remove all captured headers",
+          value: "clear_headers" as const,
+        },
+        ...(stagedCount > 0
+          ? [{ label: `Apply ${stagedCount} staged change(s)`, value: "apply" as const }]
+          : []),
         { label: "Cancel", value: "cancel" as const },
       ],
       { noun: "fields", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
@@ -2108,7 +2379,10 @@ export async function runDeleteWebhookFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<Record<string, unknown> | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Deleting a Cloud Webhook requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Deleting a Cloud Webhook requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   let validId: string;
@@ -2169,7 +2443,9 @@ function buildSetWebhookSecretSpec(
         if (!secretRes.ok) return cancelledMutation(secretRes.reason);
         const trimmed = secretRes.value.trim();
         if (trimmed === REDACTED_VALUE || REDACTION_MARKER_RE.test(trimmed)) {
-          return cancelledMutation("Rejected placeholder secret value (cannot store redaction marker).");
+          return cancelledMutation(
+            "Rejected placeholder secret value (cannot store redaction marker).",
+          );
         }
         secretBox.value = secretRes.value;
         sourceLabel = "masked TUI input";
@@ -2190,7 +2466,11 @@ function buildSetWebhookSecretSpec(
           if (secretToSend === undefined) {
             throw new Error("Secret value was cleared before execution.");
           }
-          return setWebhookSecret(transport, { webhookId: validId, secret: secretToSend, signal: signalForDispatch });
+          return setWebhookSecret(transport, {
+            webhookId: validId,
+            secret: secretToSend,
+            signal: signalForDispatch,
+          });
         },
       });
     },
@@ -2210,7 +2490,10 @@ export async function runSetWebhookSecretFlow(
 ): Promise<CosmosWebhook | undefined> {
   const opSignal = opts.opSignal ?? deps.runtime.getLifecycleSignal();
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Setting a webhook secret requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Setting a webhook secret requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   let validId: string;
@@ -2262,7 +2545,9 @@ export async function browseWebhooks(
   }
 
   const canMutate = isInteractiveTuiMainSession(ctx);
-  const items: Array<CosmosListItem<{ kind: "webhook"; webhook: CosmosWebhook } | { kind: "create" }>> = [
+  const items: Array<
+    CosmosListItem<{ kind: "webhook"; webhook: CosmosWebhook } | { kind: "create" }>
+  > = [
     ...res.webhooks.map((webhook) => ({
       label: `${cleanOneLine(webhook.type, "unknown", 32)} [${webhook.active ? "active" : "inactive"}]`,
       description: `${webhook.description ? `${cleanOneLine(webhook.description, "", 60)} · ` : ""}id:${cleanOneLine(webhook.webhookId)}`,
@@ -2270,7 +2555,13 @@ export async function browseWebhooks(
       value: { kind: "webhook" as const, webhook },
     })),
     ...(canMutate
-      ? [{ label: "Create new webhook", description: "Create a new Cloud Webhook (one-shot approval)", value: { kind: "create" as const } }]
+      ? [
+          {
+            label: "Create new webhook",
+            description: "Create a new Cloud Webhook (one-shot approval)",
+            value: { kind: "create" as const },
+          },
+        ]
       : []),
   ];
   const picked = await pickFromList(ctx, "Cosmos Cloud Webhooks", items, {
@@ -2339,14 +2630,18 @@ function formatIntegrationDetailLines(integration: CosmosIntegration): string[] 
   if (integration.details.length > 0) {
     lines.push("", "Details (redacted):");
     for (const detail of integration.details) {
-      lines.push(`  ${cleanOneLine(detail.label || detail.key, "detail", 80)}: ${neutralizeUntrustedMarkers(detail.value)}`);
+      lines.push(
+        `  ${cleanOneLine(detail.label || detail.key, "detail", 80)}: ${neutralizeUntrustedMarkers(detail.value)}`,
+      );
     }
   }
   if (integration.actions.length > 0) {
     lines.push("", "Actions:");
     for (const act of integration.actions) {
       const urlNote = act.url ? ` (${cleanOneLine(act.url, "", 200)})` : "";
-      lines.push(`  ${cleanOneLine(act.label || act.kind, act.kind, 80)} [${cleanOneLine(act.kind, "", 40)}]${urlNote}`);
+      lines.push(
+        `  ${cleanOneLine(act.label || act.kind, act.kind, 80)} [${cleanOneLine(act.kind, "", 40)}]${urlNote}`,
+      );
     }
   }
   return lines;
@@ -2360,9 +2655,14 @@ async function presentIntegrationActionResult(
   rawMessage: string,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const safeUrl = rawUrlToOpen.length > 0
-    ? validateIntegrationHttpsUrl(rawUrlToOpen, "url_to_open", "/cloud-integrations/invoke-action")
-    : "";
+  const safeUrl =
+    rawUrlToOpen.length > 0
+      ? validateIntegrationHttpsUrl(
+          rawUrlToOpen,
+          "url_to_open",
+          "/cloud-integrations/invoke-action",
+        )
+      : "";
   const safeMessage = rawMessage.length > 0 ? neutralizeUntrustedMarkers(rawMessage) : "";
   if (safeUrl || safeMessage) {
     const lines = [
@@ -2398,7 +2698,10 @@ export async function runInvokeIntegrationActionFlow(
 ): Promise<Record<string, unknown> | undefined> {
   const opSignal = opts.opSignal ?? deps.runtime.getLifecycleSignal();
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Invoking an integration action requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Invoking an integration action requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   let validIntegrationId: string;
@@ -2422,7 +2725,14 @@ export async function runInvokeIntegrationActionFlow(
       presentResult: async ({ result }) => {
         const url = typeof result.payload.urlToOpen === "string" ? result.payload.urlToOpen : "";
         const msg = typeof result.payload.message === "string" ? result.payload.message : "";
-        await presentIntegrationActionResult(ctx, validIntegrationId, validKind, url, msg, opSignal);
+        await presentIntegrationActionResult(
+          ctx,
+          validIntegrationId,
+          validKind,
+          url,
+          msg,
+          opSignal,
+        );
       },
     });
     return outcome.executed ? outcome.result.payload : undefined;
@@ -2477,13 +2787,19 @@ export async function browseSlackChannels(
       pagesLoaded += 1;
       channels.push(...res.channels);
       if (res.error.length > 0) {
-        ctx.ui?.notify?.(`Slack channel listing error: ${cleanOneLine(res.error, "unknown", 160)}`, "warning");
+        ctx.ui?.notify?.(
+          `Slack channel listing error: ${cleanOneLine(res.error, "unknown", 160)}`,
+          "warning",
+        );
         nextCursor = "";
       } else if (res.nextCursor.length > 0 && seenCursors.has(res.nextCursor)) {
         ctx.ui?.notify?.("Stopped Slack channel pagination: repeated cursor detected.", "warning");
         nextCursor = "";
       } else if (res.nextCursor.length > 0 && pagesLoaded >= MAX_SLACK_CHANNEL_PAGES) {
-        ctx.ui?.notify?.(`Reached maximum of ${MAX_SLACK_CHANNEL_PAGES} Slack channel pages.`, "info");
+        ctx.ui?.notify?.(
+          `Reached maximum of ${MAX_SLACK_CHANNEL_PAGES} Slack channel pages.`,
+          "info",
+        );
         nextCursor = "";
       } else {
         nextCursor = res.nextCursor;
@@ -2491,7 +2807,9 @@ export async function browseSlackChannels(
       }
     }
 
-    const items: Array<CosmosListItem<{ kind: "channel"; channel: CosmosSlackChannel } | { kind: "more" }>> = [
+    const items: Array<
+      CosmosListItem<{ kind: "channel"; channel: CosmosSlackChannel } | { kind: "more" }>
+    > = [
       ...channels.map((ch) => ({
         label: `#${cleanOneLine(ch.name || ch.id, ch.id, 60)}`,
         description: `${ch.isPrivate ? "private" : "public"} · ${ch.isMember ? "member" : "not member"} · id:${cleanOneLine(ch.id)}`,
@@ -2499,7 +2817,13 @@ export async function browseSlackChannels(
         value: { kind: "channel" as const, channel: ch },
       })),
       ...(nextCursor.length > 0
-        ? [{ label: "Load next page", description: `Page ${pagesLoaded + 1} of max ${MAX_SLACK_CHANNEL_PAGES}`, value: { kind: "more" as const } }]
+        ? [
+            {
+              label: "Load next page",
+              description: `Page ${pagesLoaded + 1} of max ${MAX_SLACK_CHANNEL_PAGES}`,
+              value: { kind: "more" as const },
+            },
+          ]
         : []),
     ];
     const picked = await pickFromList(ctx, `Slack Channels (${channels.length})`, items, {
@@ -2541,19 +2865,28 @@ export async function browseIntegrations(
   const res = await listIntegrations(transport, opSignal);
   if (opSignal.aborted) return;
   if (res.unavailable) {
-    ctx.ui?.notify?.("Cosmos Cloud Integrations are disabled or unavailable on this tenant.", "info");
+    ctx.ui?.notify?.(
+      "Cosmos Cloud Integrations are disabled or unavailable on this tenant.",
+      "info",
+    );
     return;
   }
 
   const canMutate = isInteractiveTuiMainSession(ctx);
-  const items: Array<CosmosListItem<{ kind: "integration"; integration: CosmosIntegration } | { kind: "slack" }>> = [
+  const items: Array<
+    CosmosListItem<{ kind: "integration"; integration: CosmosIntegration } | { kind: "slack" }>
+  > = [
     ...res.integrations.map((integration) => ({
       label: `${cleanOneLine(integration.label || integration.id, integration.id, 50)} [${cleanOneLine(integration.statusLabel || (integration.connected ? "connected" : "disconnected"), "unknown", 24)}]`,
       description: `id:${cleanOneLine(integration.id)}${integration.description ? ` · ${cleanOneLine(integration.description, "", 80)}` : ""}`,
       searchText: `${integration.id} ${integration.label} ${integration.description} ${integration.statusKind} ${integration.statusLabel}`,
       value: { kind: "integration" as const, integration },
     })),
-    { label: "Browse Slack channels", description: "Paginated read-only Slack channel list", value: { kind: "slack" as const } },
+    {
+      label: "Browse Slack channels",
+      description: "Paginated read-only Slack channel list",
+      value: { kind: "slack" as const },
+    },
   ];
   const picked = await pickFromList(ctx, "Cosmos Cloud Integrations", items, {
     noun: "integrations",
@@ -2568,7 +2901,10 @@ export async function browseIntegrations(
   const integration = picked.integration;
   const actionMap = new Map<string, CosmosIntegrationAction>();
   const extraActions: Array<{ label: string; value: string }> = [];
-  if (integration.id.toLowerCase() === "slack" || integration.label.toLowerCase().includes("slack")) {
+  if (
+    integration.id.toLowerCase() === "slack" ||
+    integration.label.toLowerCase().includes("slack")
+  ) {
     extraActions.push({ label: "Browse Slack channels", value: "__slack_channels__" });
   }
   if (canMutate) {
@@ -2597,5 +2933,7 @@ export async function browseIntegrations(
   }
   const selectedAction = actionMap.get(chosen);
   if (!selectedAction || !canMutate) return;
-  await runInvokeIntegrationActionFlow(integration.id, selectedAction.kind, ctx, deps, { opSignal });
+  await runInvokeIntegrationActionFlow(integration.id, selectedAction.kind, ctx, deps, {
+    opSignal,
+  });
 }

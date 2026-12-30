@@ -95,12 +95,7 @@ const SKILL_VISIBILITIES: readonly CosmosSkillVisibility[] = [
   "shared",
 ];
 
-const SKILL_SOURCES: readonly CosmosSkillSource[] = [
-  "unknown",
-  "authored",
-  "github",
-  "skills_sh",
-];
+const SKILL_SOURCES: readonly CosmosSkillSource[] = ["unknown", "authored", "github", "skills_sh"];
 
 const SKILL_VERSION_STATES: readonly CosmosSkillVersionState[] = [
   "unknown",
@@ -113,16 +108,19 @@ const SKILL_VERSION_STATES: readonly CosmosSkillVersionState[] = [
 
 const SKILL_CHECK_STATUSES: readonly string[] = ["unknown", "pass", "warn", "fail"];
 
-const EVENT_SOURCE_TYPE_BY_CODE: Readonly<Record<number, Exclude<CosmosEventSourceType, "unknown">>> =
-  Object.fromEntries(
-    Object.entries(COSMOS_EVENT_SOURCE_TYPE_CODE).map(([name, code]) => [
-      code,
-      name as Exclude<CosmosEventSourceType, "unknown">,
-    ]),
-  );
+const EVENT_SOURCE_TYPE_BY_CODE: Readonly<
+  Record<number, Exclude<CosmosEventSourceType, "unknown">>
+> = Object.fromEntries(
+  Object.entries(COSMOS_EVENT_SOURCE_TYPE_CODE).map(([name, code]) => [
+    code,
+    name as Exclude<CosmosEventSourceType, "unknown">,
+  ]),
+);
 
 // Matches vendor kAs string enum plus camel-less azuredevops alias.
-const EVENT_SOURCE_TYPE_BY_NAME: Readonly<Record<string, Exclude<CosmosEventSourceType, "unknown">>> = {
+const EVENT_SOURCE_TYPE_BY_NAME: Readonly<
+  Record<string, Exclude<CosmosEventSourceType, "unknown">>
+> = {
   slack: "slack",
   github: "github",
   linear: "linear",
@@ -269,13 +267,27 @@ function parseSkillMutationResult(
   };
 }
 
-function validateSkillFiles(files: readonly CosmosSkillFile[], endpoint: string): Array<{ path: string; content: string }> {
+function validateSkillFiles(
+  files: readonly CosmosSkillFile[],
+  endpoint: string,
+): Array<{ path: string; content: string }> {
   if (!Array.isArray(files) || files.length === 0) {
-    throw makeValidationError("Invalid files: must be a non-empty array of { path, content }.", endpoint);
+    throw makeValidationError(
+      "Invalid files: must be a non-empty array of { path, content }.",
+      endpoint,
+    );
   }
   return files.map((file, idx) => {
-    if (!isRecord(file) || typeof file.path !== "string" || file.path.trim().length === 0 || typeof file.content !== "string") {
-      throw makeValidationError(`Invalid files[${idx}]: requires non-empty path and string content.`, endpoint);
+    if (
+      !isRecord(file) ||
+      typeof file.path !== "string" ||
+      file.path.trim().length === 0 ||
+      typeof file.content !== "string"
+    ) {
+      throw makeValidationError(
+        `Invalid files[${idx}]: requires non-empty path and string content.`,
+        endpoint,
+      );
     }
     return { path: file.path, content: file.content };
   });
@@ -293,7 +305,10 @@ function validateSkillSpaceScope(
     : [];
   const hasSpaces = trimmedIds.length > 0;
   if (wantsAll === hasSpaces) {
-    throw makeValidationError("Specify exactly one of allSpaces: true or a non-empty spaceIds list.", endpoint);
+    throw makeValidationError(
+      "Specify exactly one of allSpaces: true or a non-empty spaceIds list.",
+      endpoint,
+    );
   }
   return { space_ids: wantsAll ? [] : trimmedIds, all_spaces: wantsAll };
 }
@@ -304,8 +319,12 @@ export async function listSkills(
   params?: ListSkillsParams,
 ): Promise<CosmosListSkillsResult> {
   const endpoint = "/cloud-agents/skills/list";
-  const query = params?.query !== undefined ? validateSingleLineText(params.query, "query", endpoint) : "";
-  const spaceId = params?.spaceId !== undefined ? validateSingleLineText(params.spaceId, "spaceId", endpoint) : "";
+  const query =
+    params?.query !== undefined ? validateSingleLineText(params.query, "query", endpoint) : "";
+  const spaceId =
+    params?.spaceId !== undefined
+      ? validateSingleLineText(params.spaceId, "spaceId", endpoint)
+      : "";
   try {
     const data = await transport.postJson(
       endpoint,
@@ -399,7 +418,10 @@ export async function previewSkillImport(
   const endpoint = "/cloud-agents/skills/preview-import";
   const trimmedSource = requireSingleLineText(source, "source", endpoint);
   if (hasDisallowedSourceUserinfo(trimmedSource)) {
-    throw makeValidationError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
+    throw makeValidationError(
+      "Invalid source: URL userinfo credentials are not allowed.",
+      endpoint,
+    );
   }
   const data = await transport.postJson(
     endpoint,
@@ -435,10 +457,16 @@ export async function importSkills(
   const endpoint = "/cloud-agents/skills/import";
   const trimmedSource = requireSingleLineText(params.source, "source", endpoint);
   if (hasDisallowedSourceUserinfo(trimmedSource)) {
-    throw makeValidationError("Invalid source: URL userinfo credentials are not allowed.", endpoint);
+    throw makeValidationError(
+      "Invalid source: URL userinfo credentials are not allowed.",
+      endpoint,
+    );
   }
   if (!Array.isArray(params.paths) || params.paths.length === 0) {
-    throw makeValidationError("Invalid paths: must be a non-empty array of non-empty strings.", endpoint);
+    throw makeValidationError(
+      "Invalid paths: must be a non-empty array of non-empty strings.",
+      endpoint,
+    );
   }
   const paths = params.paths.map((p, idx) => requireSingleLineText(p, `paths[${idx}]`, endpoint));
   const scope = validateSkillSpaceScope(params.spaceIds, params.allSpaces, endpoint);
@@ -466,9 +494,14 @@ export async function proposeSkillVersion(
   const endpoint = "/cloud-agents/skills/propose-version";
   const skillId = requireSingleLineText(params.skillId, "skillId", endpoint);
   const files = validateSkillFiles(params.files, endpoint);
-  const expectedResourceVersion = params.expectedResourceVersion !== undefined
-    ? requireNonNegativeSafeInt(params.expectedResourceVersion, "expectedResourceVersion", endpoint)
-    : undefined;
+  const expectedResourceVersion =
+    params.expectedResourceVersion !== undefined
+      ? requireNonNegativeSafeInt(
+          params.expectedResourceVersion,
+          "expectedResourceVersion",
+          endpoint,
+        )
+      : undefined;
   const body: JsonRecord = {
     skill_id: skillId,
     files,
@@ -478,7 +511,9 @@ export async function proposeSkillVersion(
       : {}),
   };
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  return parsePostWriteResponse(() => parseSkillMutationResult(data, "propose skill version", endpoint, skillId));
+  return parsePostWriteResponse(() =>
+    parseSkillMutationResult(data, "propose skill version", endpoint, skillId),
+  );
 }
 
 export interface CreateEventSourceParams {
@@ -514,7 +549,10 @@ function assertNoReservedTopLevelKeys(config: JsonRecord, endpoint: string): voi
 
 function assertSafeConfigPatch(value: unknown, endpoint: string, path = "configPatch"): void {
   if (typeof value === "string" && REDACTION_MARKER_RE.test(value)) {
-    throw makeValidationError(`Refusing redaction marker placeholder at ${path} to protect hidden secrets.`, endpoint);
+    throw makeValidationError(
+      `Refusing redaction marker placeholder at ${path} to protect hidden secrets.`,
+      endpoint,
+    );
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
@@ -537,7 +575,11 @@ function assertSafeConfigPatch(value: unknown, endpoint: string, path = "configP
   }
 }
 
-function validateEventSourceConfigInput(config: unknown, field: string, endpoint: string): JsonRecord {
+function validateEventSourceConfigInput(
+  config: unknown,
+  field: string,
+  endpoint: string,
+): JsonRecord {
   if (!isRecord(config)) {
     throw makeValidationError(`Invalid ${field}: expected a plain object.`, endpoint);
   }
@@ -570,7 +612,12 @@ function extractEventSourceTypeConfig(raw: JsonRecord): JsonRecord {
   );
 }
 
-function deepMergeRecords(base: JsonRecord, patch: JsonRecord, endpoint: string, path = "configPatch"): JsonRecord {
+function deepMergeRecords(
+  base: JsonRecord,
+  patch: JsonRecord,
+  endpoint: string,
+  path = "configPatch",
+): JsonRecord {
   const entries = new Map<string, unknown>(Object.entries(base));
   const canonicalToKeys = new Map<string, string[]>();
   for (const key of entries.keys()) {
@@ -604,16 +651,28 @@ function deepMergeRecords(base: JsonRecord, patch: JsonRecord, endpoint: string,
 
 function parseEventSourceJsonObject(rawJson: unknown, endpoint: string): JsonRecord {
   if (typeof rawJson !== "string" || rawJson.trim().length === 0) {
-    throw makeInvalidResponseError(`Cosmos event source response omitted event_source_json (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos event source response omitted event_source_json (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    throw makeInvalidResponseError(`Cosmos event source response contained invalid JSON (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos event source response contained invalid JSON (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   if (!isRecord(parsed)) {
-    throw makeInvalidResponseError(`Cosmos event source JSON was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos event source JSON was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return parsed;
 }
@@ -628,7 +687,11 @@ function parseEventSource(raw: JsonRecord): CosmosEventSource {
     ...(typeof raw.active === "boolean" ? { active: raw.active } : {}),
     resourceVersion: parseProtoInt64(raw.resource_version ?? raw.resourceVersion),
     slug: asString(raw.slug),
-    config: redactCosmosSecretObject(rawTypeConfig, MAX_REDACT_DEPTH, isRedactedOutputKey) as JsonRecord,
+    config: redactCosmosSecretObject(
+      rawTypeConfig,
+      MAX_REDACT_DEPTH,
+      isRedactedOutputKey,
+    ) as JsonRecord,
   };
 }
 
@@ -648,15 +711,24 @@ export async function listEventSources(
         endpoint,
       );
     }
-    const rawJson = rawField === undefined || rawField === null || rawField === "" ? "[]" : rawField;
+    const rawJson =
+      rawField === undefined || rawField === null || rawField === "" ? "[]" : rawField;
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawJson);
     } catch {
-      throw makeInvalidResponseError(`Cosmos event sources list contained invalid JSON (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos event sources list contained invalid JSON (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     if (!Array.isArray(parsed)) {
-      throw makeInvalidResponseError(`Cosmos event sources list JSON was not an array (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos event sources list JSON was not an array (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const eventSources: CosmosEventSource[] = [];
     for (const item of parsed) {
@@ -683,7 +755,12 @@ export async function getEventSource(
     { maxRetries: MAX_READ_RETRIES, signal },
   );
   const rawSource = parseEventSourceJsonObject(data.event_source_json, endpoint);
-  requireResponseId(rawSource.event_source_id ?? rawSource.eventSourceId, validId, "event source", endpoint);
+  requireResponseId(
+    rawSource.event_source_id ?? rawSource.eventSourceId,
+    validId,
+    "event source",
+    endpoint,
+  );
   return parseEventSource(rawSource);
 }
 
@@ -695,9 +772,10 @@ export async function createEventSource(
   const endpoint = "/cloud-triggers/event-sources/create";
   const name = validateSingleLineName(params.name, "name", endpoint);
   const typeCode = eventSourceTypeToCode(params.eventSourceType, endpoint);
-  const desiredSlug = params.desiredSlug !== undefined
-    ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint)
-    : undefined;
+  const desiredSlug =
+    params.desiredSlug !== undefined
+      ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint)
+      : undefined;
   const validatedConfig = validateEventSourceConfigInput(params.config, "config", endpoint);
   const payload = {
     ...(cloneJsonValue(validatedConfig) as JsonRecord),
@@ -711,7 +789,12 @@ export async function createEventSource(
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
   return parsePostWriteResponse(() => {
     const createdRaw = parseEventSourceJsonObject(data.event_source_json, endpoint);
-    requireResponseId(createdRaw.event_source_id ?? createdRaw.eventSourceId, undefined, "event source", endpoint);
+    requireResponseId(
+      createdRaw.event_source_id ?? createdRaw.eventSourceId,
+      undefined,
+      "event source",
+      endpoint,
+    );
     return parseEventSource(createdRaw);
   });
 }
@@ -723,14 +806,26 @@ export async function patchEventSource(
 ): Promise<CosmosEventSource> {
   const getEndpoint = "/cloud-triggers/event-sources/get";
   const updateEndpoint = "/cloud-triggers/event-sources/update";
-  const eventSourceId = requireSingleLineText(params.eventSourceId, "eventSourceId", updateEndpoint);
+  const eventSourceId = requireSingleLineText(
+    params.eventSourceId,
+    "eventSourceId",
+    updateEndpoint,
+  );
   if (params.expectedResourceVersion !== undefined) {
-    requireNonNegativeSafeInt(params.expectedResourceVersion, "expectedResourceVersion", updateEndpoint);
+    requireNonNegativeSafeInt(
+      params.expectedResourceVersion,
+      "expectedResourceVersion",
+      updateEndpoint,
+    );
   }
-  const resolvedNameInput = params.name !== undefined ? validateSingleLineName(params.name, "name", updateEndpoint) : undefined;
-  const validatedPatch = params.configPatch !== undefined
-    ? validateEventSourceConfigInput(params.configPatch, "configPatch", updateEndpoint)
-    : undefined;
+  const resolvedNameInput =
+    params.name !== undefined
+      ? validateSingleLineName(params.name, "name", updateEndpoint)
+      : undefined;
+  const validatedPatch =
+    params.configPatch !== undefined
+      ? validateEventSourceConfigInput(params.configPatch, "configPatch", updateEndpoint)
+      : undefined;
 
   const getData = await transport.postJson(
     getEndpoint,
@@ -738,7 +833,12 @@ export async function patchEventSource(
     { maxRetries: MAX_READ_RETRIES, signal: params.signal },
   );
   const rawSource = parseEventSourceJsonObject(getData.event_source_json, getEndpoint);
-  requireResponseId(rawSource.event_source_id ?? rawSource.eventSourceId, eventSourceId, "event source", getEndpoint);
+  requireResponseId(
+    rawSource.event_source_id ?? rawSource.eventSourceId,
+    eventSourceId,
+    "event source",
+    getEndpoint,
+  );
   const currentVersion = parseProtoInt64(rawSource.resource_version ?? rawSource.resourceVersion);
   if (currentVersion === undefined || currentVersion !== params.expectedResourceVersion) {
     throw makeConflictError(
@@ -747,7 +847,9 @@ export async function patchEventSource(
       true,
     );
   }
-  const sourceType = normalizeEventSourceType(rawSource.event_source_type ?? rawSource.eventSourceType);
+  const sourceType = normalizeEventSourceType(
+    rawSource.event_source_type ?? rawSource.eventSourceType,
+  );
   const typeCode = eventSourceTypeToCode(sourceType, updateEndpoint);
   const resolvedName = resolvedNameInput ?? asRawString(rawSource.name) ?? eventSourceId;
   const rawActive = typeof rawSource.active === "boolean" ? rawSource.active : undefined;
@@ -793,7 +895,12 @@ export async function patchEventSource(
   );
   return parsePostWriteResponse(() => {
     const updatedRaw = parseEventSourceJsonObject(data.event_source_json, updateEndpoint);
-    requireResponseId(updatedRaw.event_source_id ?? updatedRaw.eventSourceId, eventSourceId, "event source", updateEndpoint);
+    requireResponseId(
+      updatedRaw.event_source_id ?? updatedRaw.eventSourceId,
+      eventSourceId,
+      "event source",
+      updateEndpoint,
+    );
     return parseEventSource(updatedRaw);
   });
 }
@@ -806,7 +913,10 @@ export async function deleteEventSources(
 ): Promise<{ success: boolean; deletedIds: string[]; failedIds: string[] }> {
   const endpoint = "/cloud-triggers/event-sources/delete";
   if (!Array.isArray(eventSourceIds) || eventSourceIds.length === 0) {
-    throw makeValidationError("Invalid eventSourceIds: must be a non-empty array of non-empty IDs.", endpoint);
+    throw makeValidationError(
+      "Invalid eventSourceIds: must be a non-empty array of non-empty IDs.",
+      endpoint,
+    );
   }
   const validatedIds: string[] = [];
   for (const [idx, rawId] of eventSourceIds.entries()) {
@@ -864,19 +974,21 @@ export async function listEvents(
 ): Promise<CosmosListEventsResult> {
   const endpoint = "/cloud-events/events/list";
   const body: JsonRecord = {};
-  if (params?.limit !== undefined) body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
-  if (params?.pageToken) body.page_token = validateSingleLineText(params.pageToken, "pageToken", endpoint);
+  if (params?.limit !== undefined)
+    body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
+  if (params?.pageToken)
+    body.page_token = validateSingleLineText(params.pageToken, "pageToken", endpoint);
   if (params?.source) body.source = validateSingleLineText(params.source, "source", endpoint);
-  if (params?.eventType) body.event_type = validateSingleLineText(params.eventType, "eventType", endpoint);
+  if (params?.eventType)
+    body.event_type = validateSingleLineText(params.eventType, "eventType", endpoint);
   if (params?.since) body.since = validateSingleLineText(params.since, "since", endpoint);
   if (params?.until) body.until = validateSingleLineText(params.until, "until", endpoint);
   if (params?.filterPayload) body.filter_payload = params.filterPayload;
   try {
-    const data = await transport.postJson(
-      endpoint,
-      body,
-      { maxRetries: MAX_READ_RETRIES, signal: params?.signal },
-    );
+    const data = await transport.postJson(endpoint, body, {
+      maxRetries: MAX_READ_RETRIES,
+      signal: params?.signal,
+    });
     return {
       events: Array.isArray(data.events) ? data.events.map(parseCloudEvent) : [],
       nextPageToken: asString(data.next_page_token),

@@ -12,7 +12,13 @@
 import { requireNonNegativeSafeInt, type CosmosTransport } from "../client-core.ts";
 import { listCloudEnvironments, listPoolDaemons } from "../client/env.ts";
 import { getExpertVersion, listExpertVersions } from "../client/experts.ts";
-import { getEventSource, getSkill, listEventSources, listEvents, listSkills } from "../client/skills-triggers.ts";
+import {
+  getEventSource,
+  getSkill,
+  listEventSources,
+  listEvents,
+  listSkills,
+} from "../client/skills-triggers.ts";
 import {
   UNTRUSTED_ENVIRONMENT_LABEL,
   UNTRUSTED_EVENT_HEADER,
@@ -95,11 +101,12 @@ import type {
 } from "../types.ts";
 import type { CosmosUxContextLike } from "../ux.ts";
 
-const ENVIRONMENT_KIND_CODES: Readonly<Record<"base_image" | "daemon_pool" | "daemon", number[]>> = {
-  base_image: [1],
-  daemon_pool: [2],
-  daemon: [3],
-};
+const ENVIRONMENT_KIND_CODES: Readonly<Record<"base_image" | "daemon_pool" | "daemon", number[]>> =
+  {
+    base_image: [1],
+    daemon_pool: [2],
+    daemon: [3],
+  };
 
 /** Input for the post-creation session lifecycle hook (optional attachment and bounded turn polling). */
 export interface FinishCreatedSessionInput {
@@ -144,16 +151,21 @@ function resolveEnvironmentKinds(rawKind: unknown): number[] {
   throw new Error('Invalid kind: expected "base_image", "daemon_pool", or "daemon".');
 }
 
-function summarizeExpertVersion(version: CosmosExpertVersion, includeInstructions: boolean, maxChars: number) {
+function summarizeExpertVersion(
+  version: CosmosExpertVersion,
+  includeInstructions: boolean,
+  maxChars: number,
+) {
   const cfg = version.config;
   const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars));
   const envCapped = capStringArrayForOutput(cfg?.vmConfig?.envVarNames);
   const envBudgeted = capArrayByBudget(envCapped.items, maxChars);
   const envOmittedCount = envCapped.omittedCount + envBudgeted.omittedCount;
   const name = cfg?.name !== undefined ? clipName(cfg.name, textCap) : undefined;
-  const description = cfg?.description !== undefined
-    ? clipTextToBudget(neutralizeText(cfg.description), textCap)
-    : undefined;
+  const description =
+    cfg?.description !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.description), textCap)
+      : undefined;
   const model = cleanMetadata(cfg?.sessionConfig?.model);
   const reasoningEffort = cleanMetadata(cfg?.sessionConfig?.reasoningEffort);
   const modifiedBy = cleanMetadata(version.modifiedBy);
@@ -164,9 +176,14 @@ function summarizeExpertVersion(version: CosmosExpertVersion, includeInstruction
     untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
     resourceVersion: version.resourceVersion,
     scope: version.scope,
-    ...(name !== undefined ? { name: name.text, ...(name.truncated ? { nameTruncated: true } : {}) } : {}),
+    ...(name !== undefined
+      ? { name: name.text, ...(name.truncated ? { nameTruncated: true } : {}) }
+      : {}),
     ...(description !== undefined
-      ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+      ? {
+          description: description.text,
+          ...(description.truncated ? { descriptionTruncated: true } : {}),
+        }
       : {}),
     ...(model !== undefined ? { model } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -177,16 +194,25 @@ function summarizeExpertVersion(version: CosmosExpertVersion, includeInstruction
     ...(changeType !== undefined ? { changeType } : {}),
   };
   if (!includeInstructions) return base;
-  const systemPrompt = cfg?.sessionConfig?.systemPrompt !== undefined
-    ? clipTextToBudget(neutralizeText(cfg.sessionConfig.systemPrompt), maxChars)
-    : undefined;
-  const userInstructions = cfg?.userInstructions !== undefined
-    ? clipTextToBudget(neutralizeText(cfg.userInstructions), maxChars)
-    : undefined;
+  const systemPrompt =
+    cfg?.sessionConfig?.systemPrompt !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.sessionConfig.systemPrompt), maxChars)
+      : undefined;
+  const userInstructions =
+    cfg?.userInstructions !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.userInstructions), maxChars)
+      : undefined;
   return {
     ...base,
-    ...(systemPrompt ? { systemPrompt: systemPrompt.text, systemPromptTruncated: systemPrompt.truncated } : {}),
-    ...(userInstructions ? { userInstructions: userInstructions.text, userInstructionsTruncated: userInstructions.truncated } : {}),
+    ...(systemPrompt
+      ? { systemPrompt: systemPrompt.text, systemPromptTruncated: systemPrompt.truncated }
+      : {}),
+    ...(userInstructions
+      ? {
+          userInstructions: userInstructions.text,
+          userInstructionsTruncated: userInstructions.truncated,
+        }
+      : {}),
   };
 }
 
@@ -254,17 +280,32 @@ function registerListEnvironmentsTool<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_environments",
     label: "Cosmos: List Environments",
-    description: "List available Augment Cosmos cloud environments (base images, daemon pools, and daemons).",
+    description:
+      "List available Augment Cosmos cloud environments (base images, daemon pools, and daemons).",
     parameters: Type.Object(
       {
         kind: Type.Optional(
-          Type.Union([Type.Literal("base_image"), Type.Literal("daemon_pool"), Type.Literal("daemon")]),
+          Type.Union([
+            Type.Literal("base_image"),
+            Type.Literal("daemon_pool"),
+            Type.Literal("daemon"),
+          ]),
         ),
         spaceId: Type.Optional(singleLineIdSchema(Type, "Filter by Space ID.")),
-        searchQuery: Type.Optional(Type.String({ description: "Search query for environment names." })),
-        includeDeleted: Type.Optional(Type.Boolean({ description: "Include deleted environments." })),
-        ownedOnly: Type.Optional(Type.Boolean({ description: "Only return environments owned by the current user." })),
-        includePoolDaemons: Type.Optional(Type.Boolean({ description: "Fetch connected daemons for each daemon pool (default false)." })),
+        searchQuery: Type.Optional(
+          Type.String({ description: "Search query for environment names." }),
+        ),
+        includeDeleted: Type.Optional(
+          Type.Boolean({ description: "Include deleted environments." }),
+        ),
+        ownedOnly: Type.Optional(
+          Type.Boolean({ description: "Only return environments owned by the current user." }),
+        ),
+        includePoolDaemons: Type.Optional(
+          Type.Boolean({
+            description: "Fetch connected daemons for each daemon pool (default false).",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -303,14 +344,18 @@ function registerListEnvironmentsTool<TSchema, TObject extends TSchema>(
           renderWithinBudget(remaining, remaining, (budget) => {
             const base = summarizeEnvironment(env, budget);
             const enriched = daemonEnrichment?.daemonByPoolId.get(env.id);
-            const cappedDaemons = enriched?.daemons ? capArrayByBudget(enriched.daemons, budget) : undefined;
+            const cappedDaemons = enriched?.daemons
+              ? capArrayByBudget(enriched.daemons, budget)
+              : undefined;
             return {
               ...base,
               ...(cappedDaemons !== undefined ? { daemons: cappedDaemons.items } : {}),
               ...(cappedDaemons && cappedDaemons.omittedCount > 0
                 ? { daemonsOmittedCount: cappedDaemons.omittedCount }
                 : {}),
-              ...(enriched?.daemonsError !== undefined ? { daemonsError: enriched.daemonsError } : {}),
+              ...(enriched?.daemonsError !== undefined
+                ? { daemonsError: enriched.daemonsError }
+                : {}),
             };
           }),
       );
@@ -323,16 +368,26 @@ function registerCreateSessionTool<TSchema, TObject extends TSchema>(
   deps: CosmosOpsToolsDeps<TSchema, TObject>,
 ): void {
   const singleLineNameSchema = (description: string) =>
-    Type.String({ minLength: 1, maxLength: MAX_AGENT_NAME_CHARS, pattern: SINGLE_LINE_SCHEMA_PATTERN, description });
+    Type.String({
+      minLength: 1,
+      maxLength: MAX_AGENT_NAME_CHARS,
+      pattern: SINGLE_LINE_SCHEMA_PATTERN,
+      description,
+    });
   deps.registerMutatingTool({
     name: "cosmos_create_session",
     label: "Cosmos: Create Session",
-    description: "Create a standalone Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    description:
+      "Create a standalone Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
     parameters: Type.Object(
       {
-        agentName: singleLineNameSchema("Display name for the new cloud session (single-line printable, max 120 chars)."),
+        agentName: singleLineNameSchema(
+          "Display name for the new cloud session (single-line printable, max 120 chars).",
+        ),
         model: Type.Optional(singleLineIdSchema(Type, "Optional model identifier.")),
-        initialMessage: Type.Optional(Type.String({ description: "Optional initial message sent to the new cloud session." })),
+        initialMessage: Type.Optional(
+          Type.String({ description: "Optional initial message sent to the new cloud session." }),
+        ),
         tags: Type.Optional(
           Type.Array(
             Type.String({
@@ -344,9 +399,15 @@ function registerCreateSessionTool<TSchema, TObject extends TSchema>(
             { maxItems: MAX_TAGS, description: "Optional tags (max 20)." },
           ),
         ),
-        wait: Type.Optional(Type.Boolean({ description: "Wait and poll until the first turn settles." })),
-        pollTimeoutSeconds: Type.Optional(Type.Number({ minimum: MIN_POLL_TIMEOUT_SECONDS, maximum: MAX_POLL_TIMEOUT_SECONDS })),
-        attach: Type.Optional(Type.Boolean({ description: "Attach the created session to this OMP branch." })),
+        wait: Type.Optional(
+          Type.Boolean({ description: "Wait and poll until the first turn settles." }),
+        ),
+        pollTimeoutSeconds: Type.Optional(
+          Type.Number({ minimum: MIN_POLL_TIMEOUT_SECONDS, maximum: MAX_POLL_TIMEOUT_SECONDS }),
+        ),
+        attach: Type.Optional(
+          Type.Boolean({ description: "Attach the created session to this OMP branch." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -397,7 +458,8 @@ function registerRenameSessionTool<TSchema, TObject extends TSchema>(
   deps.registerMutatingTool({
     name: "cosmos_rename_session",
     label: "Cosmos: Rename Session",
-    description: "Rename an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    description:
+      "Rename an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
     parameters: Type.Object(
       {
         agentId: singleLineIdSchema(Type, "Cloud session agent ID to rename."),
@@ -426,7 +488,13 @@ function registerRenameSessionTool<TSchema, TObject extends TSchema>(
       if (deps.getAttachment()?.agentId === input.agentId) {
         const syncRes = syncAttachmentWithFallback(
           pi,
-          { version: 1, action: "sync", agentId: input.agentId, agentName: resolvedName, updatedAt: new Date().toISOString() },
+          {
+            version: 1,
+            action: "sync",
+            agentId: input.agentId,
+            agentName: resolvedName,
+            updatedAt: new Date().toISOString(),
+          },
           deps.onAttachment,
         );
         attachmentSynced = syncRes.saved;
@@ -449,11 +517,14 @@ function registerArchiveDeleteSessionTools<TSchema, TObject extends TSchema>(
   deps.registerMutatingTool({
     name: "cosmos_archive_session",
     label: "Cosmos: Archive Session",
-    description: "Archive or unarchive an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
+    description:
+      "Archive or unarchive an Augment Cosmos cloud session (requires interactive TUI one-shot approval).",
     parameters: Type.Object(
       {
         agentId: singleLineIdSchema(Type, "Cloud session agent ID to archive or unarchive."),
-        archive: Type.Optional(Type.Boolean({ description: "True to archive (default), false to unarchive." })),
+        archive: Type.Optional(
+          Type.Boolean({ description: "True to archive (default), false to unarchive." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -462,7 +533,8 @@ function registerArchiveDeleteSessionTools<TSchema, TObject extends TSchema>(
       agentId: validateRequiredId(params.agentId, "agentId"),
       archive: readOptionalBoolean(params, "archive") ?? true,
     }),
-    presentResult: ({ result }) => makeJsonResult({ agentId: result.agentId, archived: result.archived }),
+    presentResult: ({ result }) =>
+      makeJsonResult({ agentId: result.agentId, archived: result.archived }),
   });
 
   deps.registerMutatingTool({
@@ -506,22 +578,46 @@ function registerListExpertVersionsTool<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_expert_versions",
     label: "Cosmos: List Expert Versions",
-    description: "List version history for an Augment Cosmos expert, or inspect a single version by resourceVersion.",
+    description:
+      "List version history for an Augment Cosmos expert, or inspect a single version by resourceVersion.",
     parameters: Type.Object(
       {
         expertId: singleLineIdSchema(Type, "Expert ID to inspect version history for."),
-        limit: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max versions to return (1-100)." })),
-        resourceVersion: Type.Optional(Type.Number({ minimum: 0, description: "Optional version number (>= 0) to inspect a single expert version." })),
-        includeInstructions: Type.Optional(Type.Boolean({ description: "Include untrusted-labeled systemPrompt and userInstructions (default false)." })),
+        limit: Type.Optional(
+          Type.Number({
+            minimum: 1,
+            maximum: MAX_LIST_LIMIT,
+            description: "Max versions to return (1-100).",
+          }),
+        ),
+        resourceVersion: Type.Optional(
+          Type.Number({
+            minimum: 0,
+            description: "Optional version number (>= 0) to inspect a single expert version.",
+          }),
+        ),
+        includeInstructions: Type.Optional(
+          Type.Boolean({
+            description:
+              "Include untrusted-labeled systemPrompt and userInstructions (default false).",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
     handler: async ({ params, signal, settings, transport }) => {
       const expertId = validateRequiredId(params.expertId, "expertId");
       const includeInstructions = readOptionalBoolean(params, "includeInstructions") === true;
-      const envelope = { untrustedContentLabel: UNTRUSTED_EXPERT_LABEL, expertId: neutralizeText(expertId) };
+      const envelope = {
+        untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
+        expertId: neutralizeText(expertId),
+      };
       if (params.resourceVersion !== undefined) {
-        const resourceVersion = requireNonNegativeSafeInt(params.resourceVersion, "resourceVersion", "cosmos_list_expert_versions");
+        const resourceVersion = requireNonNegativeSafeInt(
+          params.resourceVersion,
+          "resourceVersion",
+          "cosmos_list_expert_versions",
+        );
         const version = await getExpertVersion(transport, { expertId, resourceVersion, signal });
         const stub = {
           untrusted: true as const,
@@ -532,7 +628,12 @@ function registerListExpertVersionsTool<TSchema, TObject extends TSchema>(
         };
         return budgetedItemPayload(envelope, "version", stub, (remaining) =>
           renderWithinBudget(
-            includeInstructions ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2))) : remaining,
+            includeInstructions
+              ? Math.min(
+                  settings.transcriptMaxCharsPerBlock,
+                  Math.max(0, Math.floor(remaining / 2)),
+                )
+              : remaining,
             remaining,
             (budget) => summarizeExpertVersion(version, includeInstructions, budget),
           ),
@@ -542,7 +643,9 @@ function registerListExpertVersionsTool<TSchema, TObject extends TSchema>(
       const res = await listExpertVersions(transport, { expertId, limit, signal });
       return budgetedListPayload(envelope, "versions", res.versions, (v, remaining) =>
         renderWithinBudget(
-          includeInstructions ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2))) : remaining,
+          includeInstructions
+            ? Math.min(settings.transcriptMaxCharsPerBlock, Math.max(0, Math.floor(remaining / 2)))
+            : remaining,
           remaining,
           (budget) => summarizeExpertVersion(v, includeInstructions, budget),
         ),
@@ -558,8 +661,12 @@ function renderSkillDetailPayload(
   totalBudget: number,
 ) {
   const activeVersion = pickSkillVersion(detail.current, detail.versions);
-  const skillSummary = summarizeSkillForAutomation(detail.skill, Math.max(0, Math.floor(totalBudget / 2)));
-  const activeChangeNote = activeVersion?.changeNote !== undefined ? clipNeutralized(activeVersion.changeNote) : undefined;
+  const skillSummary = summarizeSkillForAutomation(
+    detail.skill,
+    Math.max(0, Math.floor(totalBudget / 2)),
+  );
+  const activeChangeNote =
+    activeVersion?.changeNote !== undefined ? clipNeutralized(activeVersion.changeNote) : undefined;
   const baseOverhead = JSON.stringify({
     untrusted: true,
     untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
@@ -586,7 +693,10 @@ function renderSkillDetailPayload(
   const collectedChecks = activeVersion
     ? collectWithinBudget(
         activeVersion.checks,
-        Math.max(0, Math.floor(sharedBudget / (includeFiles || detail.versions.length > 0 ? 2 : 1))),
+        Math.max(
+          0,
+          Math.floor(sharedBudget / (includeFiles || detail.versions.length > 0 ? 2 : 1)),
+        ),
         (c) => ({
           name: cleanMetadata(c.name) ?? "",
           status: cleanMetadata(c.status) ?? "",
@@ -594,7 +704,10 @@ function renderSkillDetailPayload(
         }),
       )
     : undefined;
-  const remainingAfterChecks = Math.max(0, sharedBudget - (collectedChecks ? JSON.stringify(collectedChecks.items).length : 0));
+  const remainingAfterChecks = Math.max(
+    0,
+    sharedBudget - (collectedChecks ? JSON.stringify(collectedChecks.items).length : 0),
+  );
   const collectedVersions = collectWithinBudget(
     detail.versions,
     Math.max(0, Math.floor(remainingAfterChecks / (includeFiles ? 2 : 1))),
@@ -605,15 +718,24 @@ function renderSkillDetailPayload(
       fileCount: v.fileCount,
     }),
   );
-  const remainingForFiles = Math.max(0, remainingAfterChecks - JSON.stringify(collectedVersions.items).length);
+  const remainingForFiles = Math.max(
+    0,
+    remainingAfterChecks - JSON.stringify(collectedVersions.items).length,
+  );
   let filesText: string | undefined;
   if (includeFiles) {
     let filesBudget = remainingForFiles;
-    filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], { maxCharsPerFile, maxTotalChars: filesBudget });
+    filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], {
+      maxCharsPerFile,
+      maxTotalChars: filesBudget,
+    });
     // Shrink raw file budget when JSON escaping expands filesText past remainingForFiles.
     while (filesBudget > 0 && JSON.stringify(filesText).length > remainingForFiles) {
       filesBudget = Math.floor(filesBudget / 2);
-      filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], { maxCharsPerFile, maxTotalChars: filesBudget });
+      filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], {
+        maxCharsPerFile,
+        maxTotalChars: filesBudget,
+      });
     }
   }
   return {
@@ -626,13 +748,17 @@ function renderSkillDetailPayload(
             state: activeVersion.state,
             ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
             checks: collectedChecks.items,
-            ...(collectedChecks.truncated ? { checksTruncated: true, checksOmittedCount: collectedChecks.omittedCount } : {}),
+            ...(collectedChecks.truncated
+              ? { checksTruncated: true, checksOmittedCount: collectedChecks.omittedCount }
+              : {}),
             fileCount: activeVersion.fileCount,
           },
         }
       : {}),
     versions: collectedVersions.items,
-    ...(collectedVersions.truncated ? { versionsTruncated: true, versionsOmittedCount: collectedVersions.omittedCount } : {}),
+    ...(collectedVersions.truncated
+      ? { versionsTruncated: true, versionsOmittedCount: collectedVersions.omittedCount }
+      : {}),
     ...(filesText !== undefined ? { filesText } : {}),
   };
 }
@@ -657,10 +783,16 @@ function registerSkillReadTools<TSchema, TObject extends TSchema>(
       const spaceId = resolveSpaceFilter(params.spaceId, settings);
       const res = await listSkills(transport, { query, spaceId, signal });
       return budgetedListPayload(
-        { untrustedContentLabel: UNTRUSTED_SKILL_HEADER, ...(res.unavailable ? { unavailable: true } : {}) },
+        {
+          untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
+          ...(res.unavailable ? { unavailable: true } : {}),
+        },
         "skills",
         res.skills,
-        (s, remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeSkillForAutomation(s, budget)),
+        (s, remaining) =>
+          renderWithinBudget(remaining, remaining, (budget) =>
+            summarizeSkillForAutomation(s, budget),
+          ),
       );
     },
   });
@@ -668,11 +800,14 @@ function registerSkillReadTools<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_get_skill",
     label: "Cosmos: Get Skill",
-    description: "Inspect an Augment Cosmos cloud skill and optionally include its untrusted-delimited files.",
+    description:
+      "Inspect an Augment Cosmos cloud skill and optionally include its untrusted-delimited files.",
     parameters: Type.Object(
       {
         skillId: singleLineIdSchema(Type, "Cloud skill ID to inspect."),
-        includeFiles: Type.Optional(Type.Boolean({ description: "Include untrusted-delimited skill files (default true)." })),
+        includeFiles: Type.Optional(
+          Type.Boolean({ description: "Include untrusted-delimited skill files (default true)." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -681,7 +816,12 @@ function registerSkillReadTools<TSchema, TObject extends TSchema>(
       const includeFiles = readOptionalBoolean(params, "includeFiles") ?? true;
       const detail = await getSkill(transport, skillId, signal);
       return budgetedFramedPayload((totalBudget) =>
-        renderSkillDetailPayload(detail, includeFiles, settings.transcriptMaxCharsPerBlock, totalBudget),
+        renderSkillDetailPayload(
+          detail,
+          includeFiles,
+          settings.transcriptMaxCharsPerBlock,
+          totalBudget,
+        ),
       );
     },
   });
@@ -694,9 +834,14 @@ function registerTriggerEventReadTools<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_triggers",
     label: "Cosmos: List Triggers",
-    description: "List Augment Cosmos event source triggers, or inspect a single trigger by eventSourceId (secret config fields redacted).",
+    description:
+      "List Augment Cosmos event source triggers, or inspect a single trigger by eventSourceId (secret config fields redacted).",
     parameters: Type.Object(
-      { eventSourceId: Type.Optional(singleLineIdSchema(Type, "Optional event source ID to inspect a single trigger.")) },
+      {
+        eventSourceId: Type.Optional(
+          singleLineIdSchema(Type, "Optional event source ID to inspect a single trigger."),
+        ),
+      },
       { additionalProperties: false },
     ),
     handler: async ({ params, signal, settings, transport }) => {
@@ -707,15 +852,26 @@ function registerTriggerEventReadTools<TSchema, TObject extends TSchema>(
           { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER },
           "eventSource",
           { eventSourceId: cleanId(src.eventSourceId) ?? "" },
-          (remaining) => renderWithinBudget(Math.min(settings.transcriptMaxCharsPerBlock, remaining), remaining, (budget) => summarizeEventSource(src, budget)),
+          (remaining) =>
+            renderWithinBudget(
+              Math.min(settings.transcriptMaxCharsPerBlock, remaining),
+              remaining,
+              (budget) => summarizeEventSource(src, budget),
+            ),
         );
       }
       const res = await listEventSources(transport, signal);
       return budgetedListPayload(
-        { untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER, ...(res.unavailable ? { unavailable: true } : {}) },
+        {
+          untrustedContentLabel: UNTRUSTED_TRIGGER_HEADER,
+          ...(res.unavailable ? { unavailable: true } : {}),
+        },
         "eventSources",
         res.eventSources,
-        (src, remaining) => renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeEventSource(src, budget)),
+        (src, remaining) =>
+          renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) =>
+            summarizeEventSource(src, budget),
+          ),
       );
     },
   });
@@ -723,16 +879,31 @@ function registerTriggerEventReadTools<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_events",
     label: "Cosmos: List Events",
-    description: "List recent Augment Cosmos cloud events with secret-redacted, untrusted-delimited payloads.",
+    description:
+      "List recent Augment Cosmos cloud events with secret-redacted, untrusted-delimited payloads.",
     parameters: Type.Object(
       {
-        limit: Type.Optional(Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max events to return (1-100)." })),
-        pageToken: Type.Optional(Type.String({ description: "Pagination token from a previous response." })),
+        limit: Type.Optional(
+          Type.Number({
+            minimum: 1,
+            maximum: MAX_LIST_LIMIT,
+            description: "Max events to return (1-100).",
+          }),
+        ),
+        pageToken: Type.Optional(
+          Type.String({ description: "Pagination token from a previous response." }),
+        ),
         source: Type.Optional(Type.String({ description: "Filter by event source." })),
         eventType: Type.Optional(Type.String({ description: "Filter by event type." })),
-        since: Type.Optional(Type.String({ description: "Filter events received at or after this ISO timestamp." })),
-        until: Type.Optional(Type.String({ description: "Filter events received at or before this ISO timestamp." })),
-        filterPayload: Type.Optional(Type.String({ description: "Optional payload filter query." })),
+        since: Type.Optional(
+          Type.String({ description: "Filter events received at or after this ISO timestamp." }),
+        ),
+        until: Type.Optional(
+          Type.String({ description: "Filter events received at or before this ISO timestamp." }),
+        ),
+        filterPayload: Type.Optional(
+          Type.String({ description: "Optional payload filter query." }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -757,7 +928,10 @@ function registerTriggerEventReadTools<TSchema, TObject extends TSchema>(
         },
         "events",
         res.events,
-        (ev, remaining) => renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeEvent(ev, budget)),
+        (ev, remaining) =>
+          renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) =>
+            summarizeEvent(ev, budget),
+          ),
       );
     },
   });
@@ -777,14 +951,20 @@ function parseSessionOpsInput(params: Record<string, unknown>): SessionOpsMutati
   }
   if (action === "set_tag" || action === "delete_tag") {
     const agentId = validateRequiredId(params.agentId, "agentId");
-    const key = validateSingleLineInput(params.key, "key", { required: true, maxLength: MAX_METADATA_FIELD_CHARS });
+    const key = validateSingleLineInput(params.key, "key", {
+      required: true,
+      maxLength: MAX_METADATA_FIELD_CHARS,
+    });
     if (action === "delete_tag") {
       if (params.value !== undefined && params.value !== "") {
         throw new Error("Invalid value: must be omitted or empty for delete_tag.");
       }
       return { action, agentId, key };
     }
-    const value = validateSingleLineInput(params.value, "value", { required: true, maxLength: MAX_METADATA_FIELD_CHARS });
+    const value = validateSingleLineInput(params.value, "value", {
+      required: true,
+      maxLength: MAX_METADATA_FIELD_CHARS,
+    });
     return { action, agentId, key, value };
   }
   if (action === "request_mcp_server") {
@@ -822,7 +1002,11 @@ function presentSessionOpsResult<TSchema, TObject extends TSchema>(
   result: SessionOpsMutationResult,
 ): CosmosToolResult {
   if (result.action === "pin" || result.action === "unpin") {
-    return makeJsonResult({ action: result.action, agentId: result.agentId, pinned: result.pinned });
+    return makeJsonResult({
+      action: result.action,
+      agentId: result.agentId,
+      pinned: result.pinned,
+    });
   }
   if (result.action === "set_model") {
     let attachmentSynced = false;
@@ -830,7 +1014,13 @@ function presentSessionOpsResult<TSchema, TObject extends TSchema>(
     if (deps.getAttachment()?.agentId === result.agentId) {
       const syncRes = syncAttachmentWithFallback(
         pi,
-        { version: 1, action: "sync", agentId: result.agentId, model: result.model, updatedAt: new Date().toISOString() },
+        {
+          version: 1,
+          action: "sync",
+          agentId: result.agentId,
+          model: result.model,
+          updatedAt: new Date().toISOString(),
+        },
         deps.onAttachment,
       );
       attachmentSynced = syncRes.saved;
@@ -845,10 +1035,20 @@ function presentSessionOpsResult<TSchema, TObject extends TSchema>(
     });
   }
   if (result.action === "set_tag") {
-    return makeJsonResult({ action: result.action, session: summarizeSession(result.updated), key: result.key, value: result.value });
+    return makeJsonResult({
+      action: result.action,
+      session: summarizeSession(result.updated),
+      key: result.key,
+      value: result.value,
+    });
   }
   if (result.action === "delete_tag") {
-    return makeJsonResult({ action: result.action, session: summarizeSession(result.updated), key: result.key, deleted: true });
+    return makeJsonResult({
+      action: result.action,
+      session: summarizeSession(result.updated),
+      key: result.key,
+      deleted: true,
+    });
   }
   if (result.action === "request_mcp_server") {
     return makeJsonResult({
@@ -860,7 +1060,9 @@ function presentSessionOpsResult<TSchema, TObject extends TSchema>(
   }
   return makeJsonResult({
     action: result.action,
-    ...(result.agentId !== undefined ? { agentId: result.agentId } : { daemonVmId: result.daemonVmId }),
+    ...(result.agentId !== undefined
+      ? { agentId: result.agentId }
+      : { daemonVmId: result.daemonVmId }),
     host: "github.com",
     ...(result.owner ? { owner: result.owner } : {}),
     ...(result.skipCache !== undefined ? { skipCache: result.skipCache } : {}),
@@ -892,15 +1094,41 @@ function registerSessionOpsTool<TSchema, TObject extends TSchema>(
           ],
           { description: "Session operation to perform." },
         ),
-        agentId: Type.Optional(singleLineIdSchema(Type, "Target cloud session agent ID (required for all actions except daemonVmId target on refresh_git_credentials).")),
-        daemonVmId: Type.Optional(singleLineIdSchema(Type, "Target daemon VM ID (refresh_git_credentials only; mutually exclusive with agentId).")),
+        agentId: Type.Optional(
+          singleLineIdSchema(
+            Type,
+            "Target cloud session agent ID (required for all actions except daemonVmId target on refresh_git_credentials).",
+          ),
+        ),
+        daemonVmId: Type.Optional(
+          singleLineIdSchema(
+            Type,
+            "Target daemon VM ID (refresh_git_credentials only; mutually exclusive with agentId).",
+          ),
+        ),
         model: Type.Optional(singleLineIdSchema(Type, "Model ID (required for set_model).")),
-        key: Type.Optional(singleLineIdSchema(Type, "Tag key (required for set_tag and delete_tag).")),
-        value: Type.Optional(Type.String({ description: "Tag value (non-empty single-line, max 500 chars for set_tag; omitted or empty for delete_tag)." })),
-        mcpConfigId: Type.Optional(singleLineIdSchema(Type, "MCP config ID (required for request_mcp_server).")),
+        key: Type.Optional(
+          singleLineIdSchema(Type, "Tag key (required for set_tag and delete_tag)."),
+        ),
+        value: Type.Optional(
+          Type.String({
+            description:
+              "Tag value (non-empty single-line, max 500 chars for set_tag; omitted or empty for delete_tag).",
+          }),
+        ),
+        mcpConfigId: Type.Optional(
+          singleLineIdSchema(Type, "MCP config ID (required for request_mcp_server)."),
+        ),
         requestId: Type.Optional(singleLineIdSchema(Type, "Optional idempotency request ID.")),
-        owner: Type.Optional(singleLineIdSchema(Type, "Optional GitHub owner for refresh_git_credentials (host is always github.com).")),
-        skipCache: Type.Optional(Type.Boolean({ description: "Skip cache on refresh_git_credentials." })),
+        owner: Type.Optional(
+          singleLineIdSchema(
+            Type,
+            "Optional GitHub owner for refresh_git_credentials (host is always github.com).",
+          ),
+        ),
+        skipCache: Type.Optional(
+          Type.Boolean({ description: "Skip cache on refresh_git_credentials." }),
+        ),
       },
       { additionalProperties: false },
     ),

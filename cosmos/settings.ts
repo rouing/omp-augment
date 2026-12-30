@@ -67,7 +67,10 @@ export const COSMOS_SETTINGS_SCHEMA = {
   hubShortcut: { type: "string", default: "alt+shift+a" },
   showStatusBar: { type: "boolean", default: true },
   transcriptMaxCharsPerBlock: { type: "number", default: 4000, min: 500, max: 20000, step: 500 },
-} as const satisfies Record<keyof CosmosSettings, StringSettingDef | NumberSettingDef | BooleanSettingDef>;
+} as const satisfies Record<
+  keyof CosmosSettings,
+  StringSettingDef | NumberSettingDef | BooleanSettingDef
+>;
 
 export const DEFAULT_COSMOS_SETTINGS: Readonly<CosmosSettings> = Object.freeze({
   defaultSpaceId: COSMOS_SETTINGS_SCHEMA.defaultSpaceId.default,
@@ -153,11 +156,12 @@ function coerceValue<K extends keyof CosmosSettings>(
     }
     return undefined;
   }
-  const numeric = typeof raw === "number"
-    ? raw
-    : typeof raw === "string" && raw.trim().length > 0
-      ? Number(raw.trim())
-      : Number.NaN;
+  const numeric =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && raw.trim().length > 0
+        ? Number(raw.trim())
+        : Number.NaN;
   if (!Number.isFinite(numeric)) {
     return undefined;
   }
@@ -179,18 +183,28 @@ export function loadCosmosSettings(opts?: {
   const home = opts?.homeDir ?? homedir();
   const env = opts?.env ?? process.env;
 
-  const projectSettings = readPluginSettings(readJsonObject(path.join(cwd, ".omp", "plugin-overrides.json")));
-  const globalSettings = readPluginSettings(readJsonObject(path.join(home, ".omp", "plugins", "omp-plugins.lock.json")));
+  const projectSettings = readPluginSettings(
+    readJsonObject(path.join(cwd, ".omp", "plugin-overrides.json")),
+  );
+  const globalSettings = readPluginSettings(
+    readJsonObject(path.join(home, ".omp", "plugins", "omp-plugins.lock.json")),
+  );
 
   const settings: CosmosSettings = { ...DEFAULT_COSMOS_SETTINGS };
   const sources = {} as Record<keyof CosmosSettings, CosmosSettingSource>;
-  const settingsRecord = settings as Record<keyof CosmosSettings, CosmosSettings[keyof CosmosSettings]>;
+  const settingsRecord = settings as Record<
+    keyof CosmosSettings,
+    CosmosSettings[keyof CosmosSettings]
+  >;
 
   const baseLayers: ReadonlyArray<{
     source: Exclude<CosmosSettingSource, "default" | "project">;
     read: (key: keyof CosmosSettings) => unknown;
   }> = [
-    { source: "global", read: (key) => (Object.hasOwn(globalSettings, key) ? globalSettings[key] : undefined) },
+    {
+      source: "global",
+      read: (key) => (Object.hasOwn(globalSettings, key) ? globalSettings[key] : undefined),
+    },
     {
       source: "env",
       read: (key) => {

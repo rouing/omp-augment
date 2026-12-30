@@ -97,15 +97,18 @@ function summarizeWorkflow(wf: CosmosWorkflow, budget: number) {
   const actorUserId = cleanId(wf.actorUserId);
   const createdAt = cleanMetadata(wf.createdAt);
   const updatedAt = cleanMetadata(wf.updatedAt);
-  const description = wf.description !== undefined
-    ? clipTextToBudget(neutralizeText(wf.description), budget)
-    : undefined;
-  const initialInstructions = wf.initialInstructions !== undefined
-    ? clipTextToBudget(neutralizeText(wf.initialInstructions), budget)
-    : undefined;
-  const rawFilter = wf.eventFilter !== undefined
-    ? neutralizeText(JSON.stringify(canonicalizeForDisplay(wf.eventFilter)) ?? "{}")
-    : undefined;
+  const description =
+    wf.description !== undefined
+      ? clipTextToBudget(neutralizeText(wf.description), budget)
+      : undefined;
+  const initialInstructions =
+    wf.initialInstructions !== undefined
+      ? clipTextToBudget(neutralizeText(wf.initialInstructions), budget)
+      : undefined;
+  const rawFilter =
+    wf.eventFilter !== undefined
+      ? neutralizeText(JSON.stringify(canonicalizeForDisplay(wf.eventFilter)) ?? "{}")
+      : undefined;
   const eventFilter = rawFilter !== undefined ? clipTextToBudget(rawFilter, budget) : undefined;
   return {
     untrusted: true as const,
@@ -118,33 +121,50 @@ function summarizeWorkflow(wf: CosmosWorkflow, budget: number) {
     enabled: wf.enabled,
     expertId: cleanId(wf.expertId),
     ...(actorUserId !== undefined ? { actorUserId } : {}),
-    ...(wf.overrideAutoCleanupOnIdle !== undefined ? { overrideAutoCleanupOnIdle: wf.overrideAutoCleanupOnIdle } : {}),
-    ...(wf.perMinuteCreateAgentLimit !== undefined ? { perMinuteCreateAgentLimit: wf.perMinuteCreateAgentLimit } : {}),
+    ...(wf.overrideAutoCleanupOnIdle !== undefined
+      ? { overrideAutoCleanupOnIdle: wf.overrideAutoCleanupOnIdle }
+      : {}),
+    ...(wf.perMinuteCreateAgentLimit !== undefined
+      ? { perMinuteCreateAgentLimit: wf.perMinuteCreateAgentLimit }
+      : {}),
     ...(wf.resourceVersion !== undefined ? { resourceVersion: wf.resourceVersion } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
     ...(description !== undefined
-      ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+      ? {
+          description: description.text,
+          ...(description.truncated ? { descriptionTruncated: true } : {}),
+        }
       : {}),
     ...(initialInstructions !== undefined
-      ? { initialInstructions: initialInstructions.text, ...(initialInstructions.truncated ? { initialInstructionsTruncated: true } : {}) }
+      ? {
+          initialInstructions: initialInstructions.text,
+          ...(initialInstructions.truncated ? { initialInstructionsTruncated: true } : {}),
+        }
       : {}),
     ...(eventFilter !== undefined
-      ? { eventFilter: eventFilter.text, ...(eventFilter.truncated ? { eventFilterTruncated: true } : {}) }
+      ? {
+          eventFilter: eventFilter.text,
+          ...(eventFilter.truncated ? { eventFilterTruncated: true } : {}),
+        }
       : {}),
   };
 }
 
 // Strict allowlisted webhook summary — never exposes secret or raw.
 function summarizeWebhook(webhook: CosmosWebhook, budget: number) {
-  const description = webhook.description !== undefined
-    ? clipTextToBudget(neutralizeText(webhook.description), budget)
-    : undefined;
+  const description =
+    webhook.description !== undefined
+      ? clipTextToBudget(neutralizeText(webhook.description), budget)
+      : undefined;
   const url = webhook.url !== undefined ? boundedUrl(webhook.url) : undefined;
   const userId = cleanId(webhook.userId);
   const tenantId = cleanId(webhook.tenantId);
   const createdAt = cleanMetadata(webhook.createdAt);
-  const headers = capArrayByBudget(webhook.capturedHeaders.map((h) => cleanMetadata(h) ?? ""), budget);
+  const headers = capArrayByBudget(
+    webhook.capturedHeaders.map((h) => cleanMetadata(h) ?? ""),
+    budget,
+  );
   return {
     untrusted: true as const,
     untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL,
@@ -153,7 +173,10 @@ function summarizeWebhook(webhook: CosmosWebhook, budget: number) {
     active: webhook.active,
     ...(url !== undefined ? { url } : {}),
     ...(description !== undefined
-      ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+      ? {
+          description: description.text,
+          ...(description.truncated ? { descriptionTruncated: true } : {}),
+        }
       : {}),
     ...(userId !== undefined ? { userId } : {}),
     ...(tenantId !== undefined ? { tenantId } : {}),
@@ -173,7 +196,13 @@ function summarizeSetupInstructions(instructions: CosmosWebhookSetupInstructions
   const fields = collectWithinBudget(instructions.fields, Math.max(2, budget), (field, rem) => {
     const label = cleanMetadata(field.label) ?? "";
     if (field.secret || field.valueKind === "secret") {
-      return { label, value: REDACTED_VALUE, valueKind: field.valueKind, literalValue: REDACTED_VALUE, secret: true };
+      return {
+        label,
+        value: REDACTED_VALUE,
+        valueKind: field.valueKind,
+        literalValue: REDACTED_VALUE,
+        secret: true,
+      };
     }
     const value = clipTextToBudget(neutralizeText(field.value), Math.max(0, rem));
     const literalValue = clipTextToBudget(neutralizeText(field.literalValue), Math.max(0, rem));
@@ -224,7 +253,9 @@ function summarizeIntegration(integration: CosmosIntegration, budget: number) {
     ...(details.omittedCount > 0 ? { detailsOmittedCount: details.omittedCount } : {}),
     actions: actions.items,
     ...(actions.omittedCount > 0 ? { actionsOmittedCount: actions.omittedCount } : {}),
-    ...(integration.rejectedActionCount > 0 ? { rejectedActionCount: integration.rejectedActionCount } : {}),
+    ...(integration.rejectedActionCount > 0
+      ? { rejectedActionCount: integration.rejectedActionCount }
+      : {}),
   };
 }
 
@@ -254,14 +285,18 @@ function summarizeSkillVersion(version: CosmosSkillVersion | undefined, budget: 
   const checks = collectWithinBudget(version.checks, Math.max(2, budget), (c, rem) =>
     summarizeSkillCheck(c, rem),
   );
-  const changeNote = version.changeNote !== undefined
-    ? clipTextToBudget(neutralizeText(version.changeNote), budget)
-    : undefined;
+  const changeNote =
+    version.changeNote !== undefined
+      ? clipTextToBudget(neutralizeText(version.changeNote), budget)
+      : undefined;
   return {
     number: version.number,
     state: version.state,
     ...(changeNote !== undefined
-      ? { changeNote: changeNote.text, ...(changeNote.truncated ? { changeNoteTruncated: true } : {}) }
+      ? {
+          changeNote: changeNote.text,
+          ...(changeNote.truncated ? { changeNoteTruncated: true } : {}),
+        }
       : {}),
     fileCount: version.fileCount,
     checks: checks.items,
@@ -289,16 +324,22 @@ async function handleListWorkflows({
       { untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL },
       "workflow",
       { workflowId: cleanId(workflow.workflowId) },
-      (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeWorkflow(workflow, budget)),
+      (remaining) =>
+        renderWithinBudget(remaining, remaining, (budget) => summarizeWorkflow(workflow, budget)),
     );
   }
   const res = await listWorkflows(transport, { eventSourceId, expertId, signal });
   return budgetedListPayload(
-    { untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL, ...(res.unavailable ? { unavailable: true } : {}) },
+    {
+      untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL,
+      ...(res.unavailable ? { unavailable: true } : {}),
+    },
     "workflows",
     res.workflows,
     (wf, remaining) =>
-      renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeWorkflow(wf, budget)),
+      renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) =>
+        summarizeWorkflow(wf, budget),
+      ),
   );
 }
 
@@ -324,12 +365,19 @@ async function handleListWebhooks({
       { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL, type },
       "setupInstructions",
       { secretSource: setup.secretSource, webhookUrl: boundedUrl(setup.webhookUrl) },
-      (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeSetupInstructions(setup, budget)),
+      (remaining) =>
+        renderWithinBudget(remaining, remaining, (budget) =>
+          summarizeSetupInstructions(setup, budget),
+        ),
     );
   }
   if (webhookId !== undefined) {
     if (includeSetupInstructions === true) {
-      const { webhook, setupInstructions } = await getWebhookWithSetup(transport, webhookId, signal);
+      const { webhook, setupInstructions } = await getWebhookWithSetup(
+        transport,
+        webhookId,
+        signal,
+      );
       return budgetedItemPayload(
         { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
         "webhook",
@@ -337,7 +385,10 @@ async function handleListWebhooks({
         (remaining) =>
           renderWithinBudget(remaining, remaining, (budget) => ({
             ...summarizeWebhook(webhook, Math.floor(budget / 2)),
-            setupInstructions: summarizeSetupInstructions(setupInstructions, Math.floor(budget / 2)),
+            setupInstructions: summarizeSetupInstructions(
+              setupInstructions,
+              Math.floor(budget / 2),
+            ),
           })),
       );
     }
@@ -346,19 +397,27 @@ async function handleListWebhooks({
       { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
       "webhook",
       { webhookId: cleanId(webhook.webhookId) },
-      (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeWebhook(webhook, budget)),
+      (remaining) =>
+        renderWithinBudget(remaining, remaining, (budget) => summarizeWebhook(webhook, budget)),
     );
   }
   if (includeSetupInstructions === true) {
-    throw new Error("Specify webhookId or setupInstructionsType when includeSetupInstructions is true.");
+    throw new Error(
+      "Specify webhookId or setupInstructionsType when includeSetupInstructions is true.",
+    );
   }
   const res = await listWebhooks(transport, signal);
   return budgetedListPayload(
-    { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL, ...(res.unavailable ? { unavailable: true } : {}) },
+    {
+      untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL,
+      ...(res.unavailable ? { unavailable: true } : {}),
+    },
     "webhooks",
     res.webhooks,
     (webhook, remaining) =>
-      renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeWebhook(webhook, budget)),
+      renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) =>
+        summarizeWebhook(webhook, budget),
+      ),
   );
 }
 
@@ -378,12 +437,16 @@ function buildIntegrationsWithSlackPayload(
       untrusted: true as const,
       ...envelope,
       integrations: [],
-      ...(res.integrations.length > 0 ? { truncated: true as const, omittedCount: res.integrations.length } : {}),
+      ...(res.integrations.length > 0
+        ? { truncated: true as const, omittedCount: res.integrations.length }
+        : {}),
       slackChannels: {
         channels: [],
         nextCursor,
         error: slackError,
-        ...(slackRes.channels.length > 0 ? { truncated: true as const, omittedCount: slackRes.channels.length } : {}),
+        ...(slackRes.channels.length > 0
+          ? { truncated: true as const, omittedCount: slackRes.channels.length }
+          : {}),
       },
     };
     const overhead = JSON.stringify(probe).length;
@@ -391,12 +454,16 @@ function buildIntegrationsWithSlackPayload(
       return {
         ...envelope,
         integrations: [],
-        ...(res.integrations.length > 0 ? { truncated: true as const, omittedCount: res.integrations.length } : {}),
+        ...(res.integrations.length > 0
+          ? { truncated: true as const, omittedCount: res.integrations.length }
+          : {}),
         slackChannels: {
           channels: [],
           nextCursor: "",
           error: "",
-          ...(slackRes.channels.length > 0 ? { truncated: true as const, omittedCount: slackRes.channels.length } : {}),
+          ...(slackRes.channels.length > 0
+            ? { truncated: true as const, omittedCount: slackRes.channels.length }
+            : {}),
         },
       };
     }
@@ -404,19 +471,33 @@ function buildIntegrationsWithSlackPayload(
     const integrationsCollected = collectWithinBudget(
       res.integrations,
       Math.max(2, Math.floor(sharedBudget / 2)),
-      (integration, remaining) => renderWithinBudget(maxPerBlock, remaining, (budget) => summarizeIntegration(integration, budget)),
+      (integration, remaining) =>
+        renderWithinBudget(maxPerBlock, remaining, (budget) =>
+          summarizeIntegration(integration, budget),
+        ),
     );
-    const slackBudget = Math.max(2, sharedBudget - JSON.stringify(integrationsCollected.items).length);
-    const slackCollected = collectWithinBudget(slackRes.channels, slackBudget, summarizeSlackChannel);
+    const slackBudget = Math.max(
+      2,
+      sharedBudget - JSON.stringify(integrationsCollected.items).length,
+    );
+    const slackCollected = collectWithinBudget(
+      slackRes.channels,
+      slackBudget,
+      summarizeSlackChannel,
+    );
     return {
       ...envelope,
       integrations: integrationsCollected.items,
-      ...(integrationsCollected.omittedCount > 0 ? { truncated: true as const, omittedCount: integrationsCollected.omittedCount } : {}),
+      ...(integrationsCollected.omittedCount > 0
+        ? { truncated: true as const, omittedCount: integrationsCollected.omittedCount }
+        : {}),
       slackChannels: {
         channels: slackCollected.items,
         nextCursor,
         error: slackError,
-        ...(slackCollected.omittedCount > 0 ? { truncated: true as const, omittedCount: slackCollected.omittedCount } : {}),
+        ...(slackCollected.omittedCount > 0
+          ? { truncated: true as const, omittedCount: slackCollected.omittedCount }
+          : {}),
       },
     };
   }, MAX_TRANSCRIPT_TOTAL_CHARS);
@@ -437,14 +518,23 @@ async function handleListIntegrations({
   const res = await listIntegrations(transport, signal);
   if (!includeSlackChannels) {
     return budgetedListPayload(
-      { untrustedContentLabel: UNTRUSTED_INTEGRATION_LABEL, ...(res.unavailable ? { unavailable: true } : {}) },
+      {
+        untrustedContentLabel: UNTRUSTED_INTEGRATION_LABEL,
+        ...(res.unavailable ? { unavailable: true } : {}),
+      },
       "integrations",
       res.integrations,
       (integration, remaining) =>
-        renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) => summarizeIntegration(integration, budget)),
+        renderWithinBudget(settings.transcriptMaxCharsPerBlock, remaining, (budget) =>
+          summarizeIntegration(integration, budget),
+        ),
     );
   }
-  const slackRes = await listSlackChannels(transport, { cursor: slackCursor, limit: slackLimit, signal });
+  const slackRes = await listSlackChannels(transport, {
+    cursor: slackCursor,
+    limit: slackLimit,
+    signal,
+  });
   return buildIntegrationsWithSlackPayload(res, slackRes, settings.transcriptMaxCharsPerBlock);
 }
 
@@ -462,7 +552,9 @@ function presentManageSkillsResult(result: ManageSkillsResult): CosmosToolResult
           (remaining) =>
             renderWithinBudget(remaining, remaining, (budget) => ({
               ...summarizeSkillForAutomation(result.skill, Math.floor(budget / 2)),
-              ...(result.version ? { version: summarizeSkillVersion(result.version, Math.floor(budget / 2)) } : {}),
+              ...(result.version
+                ? { version: summarizeSkillVersion(result.version, Math.floor(budget / 2)) }
+                : {}),
             })),
         ),
       );
@@ -481,14 +573,20 @@ function presentManageSkillsResult(result: ManageSkillsResult): CosmosToolResult
           (candidate, remaining) =>
             renderWithinBudget(remaining, remaining, (budget) => {
               const desc = clipTextToBudget(neutralizeText(candidate.description), budget);
-              const audits = collectWithinBudget(candidate.audits, Math.max(2, budget), summarizeSkillCheck);
+              const audits = collectWithinBudget(
+                candidate.audits,
+                Math.max(2, budget),
+                summarizeSkillCheck,
+              );
               return {
                 path: cleanId(candidate.path),
                 name: clipName(candidate.name, MAX_METADATA_FIELD_CHARS).text,
                 description: desc.text,
                 ...(desc.truncated ? { descriptionTruncated: true } : {}),
                 fileCount: candidate.fileCount,
-                ...(candidate.existingSkillId !== undefined ? { existingSkillId: cleanId(candidate.existingSkillId) } : {}),
+                ...(candidate.existingSkillId !== undefined
+                  ? { existingSkillId: cleanId(candidate.existingSkillId) }
+                  : {}),
                 audits: audits.items,
                 ...(audits.omittedCount > 0 ? { auditsOmittedCount: audits.omittedCount } : {}),
               };
@@ -506,12 +604,16 @@ function presentManageSkillsResult(result: ManageSkillsResult): CosmosToolResult
           {
             untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
             errors: cappedErrors.items,
-            ...(cappedErrors.omittedCount > 0 ? { errorsOmittedCount: cappedErrors.omittedCount } : {}),
+            ...(cappedErrors.omittedCount > 0
+              ? { errorsOmittedCount: cappedErrors.omittedCount }
+              : {}),
           },
           "skills",
           result.result.skills,
           (skill, remaining) =>
-            renderWithinBudget(remaining, remaining, (budget) => summarizeSkillForAutomation(skill, budget)),
+            renderWithinBudget(remaining, remaining, (budget) =>
+              summarizeSkillForAutomation(skill, budget),
+            ),
         ),
       );
     }
@@ -528,7 +630,9 @@ function presentManageTriggersResult(result: ManageTriggersResult): CosmosToolRe
           "eventSource",
           { eventSourceId: cleanId(result.eventSource.eventSourceId) },
           (remaining) =>
-            renderWithinBudget(remaining, remaining, (budget) => summarizeEventSource(result.eventSource, budget)),
+            renderWithinBudget(remaining, remaining, (budget) =>
+              summarizeEventSource(result.eventSource, budget),
+            ),
         ),
       );
     case "create_workflow":
@@ -539,7 +643,9 @@ function presentManageTriggersResult(result: ManageTriggersResult): CosmosToolRe
           "workflow",
           { workflowId: cleanId(result.workflow.workflowId) },
           (remaining) =>
-            renderWithinBudget(remaining, remaining, (budget) => summarizeWorkflow(result.workflow, budget)),
+            renderWithinBudget(remaining, remaining, (budget) =>
+              summarizeWorkflow(result.workflow, budget),
+            ),
         ),
       );
   }
@@ -555,7 +661,10 @@ async function presentManageWebhookResult(
         { untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL },
         "webhook",
         { webhookId: cleanId(result.webhook.webhookId) },
-        (remaining) => renderWithinBudget(remaining, remaining, (budget) => summarizeWebhook(result.webhook, budget)),
+        (remaining) =>
+          renderWithinBudget(remaining, remaining, (budget) =>
+            summarizeWebhook(result.webhook, budget),
+          ),
       ),
     );
   }
@@ -570,7 +679,8 @@ async function presentManageWebhookResult(
     });
     modalFailed = !displayOutcome.shown;
   }
-  const scrubbedUrl = created.secret.length > 0 ? scrubKnownSecret(created.url, created.secret) : created.url;
+  const scrubbedUrl =
+    created.secret.length > 0 ? scrubKnownSecret(created.url, created.secret) : created.url;
   const payload = {
     untrusted: true as const,
     untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL,
@@ -608,12 +718,10 @@ function presentInvokeIntegrationResult(result: InvokeIntegrationResult): Cosmos
   const returnedIntegration = result.result.integration;
   if (!returnedIntegration) return makeJsonResult(base);
   return makeJsonResult(
-    budgetedItemPayload(
-      base,
-      "integration",
-      { id: cleanId(returnedIntegration.id) },
-      (remaining) =>
-        renderWithinBudget(remaining, remaining, (budget) => summarizeIntegration(returnedIntegration, budget)),
+    budgetedItemPayload(base, "integration", { id: cleanId(returnedIntegration.id) }, (remaining) =>
+      renderWithinBudget(remaining, remaining, (budget) =>
+        summarizeIntegration(returnedIntegration, budget),
+      ),
     ),
   );
 }
@@ -634,18 +742,46 @@ function buildSkillsParameters<TSchema, TObject extends TSchema>(
   return Type.Object(
     {
       action: Type.Union(
-        [Type.Literal("create"), Type.Literal("preview_import"), Type.Literal("import"), Type.Literal("propose_version")],
+        [
+          Type.Literal("create"),
+          Type.Literal("preview_import"),
+          Type.Literal("import"),
+          Type.Literal("propose_version"),
+        ],
         { description: "Skill operation to perform." },
       ),
       skillId: Type.Optional(id("Target skill ID (propose_version only).")),
-      files: Type.Optional(Type.Array(skillFileSchema, { minItems: 1, description: "Skill files (create, propose_version)." })),
-      changeNote: Type.Optional(Type.String({ description: "Optional change note (create, propose_version)." })),
-      spaceIds: Type.Optional(Type.Array(id("Space ID."), { description: "Target space IDs (mutually exclusive with allSpaces: true)." })),
-      allSpaces: Type.Optional(Type.Boolean({ description: "Expose org-wide across ALL spaces (mutually exclusive with spaceIds)." })),
+      files: Type.Optional(
+        Type.Array(skillFileSchema, {
+          minItems: 1,
+          description: "Skill files (create, propose_version).",
+        }),
+      ),
+      changeNote: Type.Optional(
+        Type.String({ description: "Optional change note (create, propose_version)." }),
+      ),
+      spaceIds: Type.Optional(
+        Type.Array(id("Space ID."), {
+          description: "Target space IDs (mutually exclusive with allSpaces: true).",
+        }),
+      ),
+      allSpaces: Type.Optional(
+        Type.Boolean({
+          description: "Expose org-wide across ALL spaces (mutually exclusive with spaceIds).",
+        }),
+      ),
       source: Type.Optional(id("Repository URL or slug (preview_import, import).")),
-      paths: Type.Optional(Type.Array(id("Skill path in source repo."), { minItems: 1, description: "Candidate paths to import (import only)." })),
+      paths: Type.Optional(
+        Type.Array(id("Skill path in source repo."), {
+          minItems: 1,
+          description: "Candidate paths to import (import only).",
+        }),
+      ),
       expectedResourceVersion: Type.Optional(
-        Type.Number({ minimum: 0, description: "Optional optimistic-lock resourceVersion (propose_version only)." }),
+        Type.Number({
+          minimum: 0,
+          description: "Optional optimistic-lock resourceVersion (propose_version only).",
+        }),
       ),
     },
     { additionalProperties: false },
@@ -657,7 +793,12 @@ function buildTriggersParameters<TSchema, TObject extends TSchema>(
 ): TObject {
   const id = (description: string) => singleLineIdSchema(Type, description);
   const nameSchema = (description: string) =>
-    Type.String({ minLength: 1, maxLength: MAX_AGENT_NAME_CHARS, pattern: SINGLE_LINE_SCHEMA_PATTERN, description });
+    Type.String({
+      minLength: 1,
+      maxLength: MAX_AGENT_NAME_CHARS,
+      pattern: SINGLE_LINE_SCHEMA_PATTERN,
+      description,
+    });
   return Type.Object(
     {
       action: Type.Union(
@@ -669,30 +810,80 @@ function buildTriggersParameters<TSchema, TObject extends TSchema>(
         ],
         { description: "Trigger/workflow operation to perform." },
       ),
-      eventSourceId: Type.Optional(id("Target event source ID (patch_event_source, create_workflow).")),
+      eventSourceId: Type.Optional(
+        id("Target event source ID (patch_event_source, create_workflow)."),
+      ),
       workflowId: Type.Optional(id("Target workflow ID (update_workflow).")),
       expectedResourceVersion: Type.Optional(
-        Type.Number({ minimum: 0, description: "Required optimistic-lock resourceVersion (patch_event_source, update_workflow)." }),
+        Type.Number({
+          minimum: 0,
+          description:
+            "Required optimistic-lock resourceVersion (patch_event_source, update_workflow).",
+        }),
       ),
       name: Type.Optional(nameSchema("Resource display name.")),
       eventSourceType: Type.Optional(
-        Type.Union(KNOWN_EVENT_SOURCE_TYPES.map((t) => Type.Literal(t)), {
-          description: "Event source type (create_event_source only).",
+        Type.Union(
+          KNOWN_EVENT_SOURCE_TYPES.map((t) => Type.Literal(t)),
+          {
+            description: "Event source type (create_event_source only).",
+          },
+        ),
+      ),
+      desiredSlug: Type.Optional(
+        id("Optional desired slug (create_event_source, create_workflow)."),
+      ),
+      active: Type.Optional(
+        Type.Boolean({ description: "Whether event source is active (patch_event_source)." }),
+      ),
+      config: Type.Optional(
+        Type.Object(
+          {},
+          {
+            additionalProperties: true,
+            description: "Non-secret event source config object (create_event_source).",
+          },
+        ),
+      ),
+      configPatch: Type.Optional(
+        Type.Object(
+          {},
+          {
+            additionalProperties: true,
+            description: "Non-secret event source config patch (patch_event_source).",
+          },
+        ),
+      ),
+      expertId: Type.Optional(id("Bound expert ID (create_workflow).")),
+      enabled: Type.Optional(
+        Type.Boolean({
+          description: "Whether workflow is enabled (default true on create_workflow).",
         }),
       ),
-      desiredSlug: Type.Optional(id("Optional desired slug (create_event_source, create_workflow).")),
-      active: Type.Optional(Type.Boolean({ description: "Whether event source is active (patch_event_source)." })),
-      config: Type.Optional(Type.Object({}, { additionalProperties: true, description: "Non-secret event source config object (create_event_source)." })),
-      configPatch: Type.Optional(Type.Object({}, { additionalProperties: true, description: "Non-secret event source config patch (patch_event_source)." })),
-      expertId: Type.Optional(id("Bound expert ID (create_workflow).")),
-      enabled: Type.Optional(Type.Boolean({ description: "Whether workflow is enabled (default true on create_workflow)." })),
-      description: Type.Optional(Type.String({ description: "Workflow description (create_workflow)." })),
-      eventFilter: Type.Optional(Type.Object({}, { additionalProperties: true, description: "Workflow event filter object (create_workflow)." })),
-      overrideAutoCleanupOnIdle: Type.Optional(Type.Boolean({ description: "Override auto-cleanup on idle." })),
-      initialInstructions: Type.Optional(Type.String({ description: "Workflow initial instructions." })),
+      description: Type.Optional(
+        Type.String({ description: "Workflow description (create_workflow)." }),
+      ),
+      eventFilter: Type.Optional(
+        Type.Object(
+          {},
+          {
+            additionalProperties: true,
+            description: "Workflow event filter object (create_workflow).",
+          },
+        ),
+      ),
+      overrideAutoCleanupOnIdle: Type.Optional(
+        Type.Boolean({ description: "Override auto-cleanup on idle." }),
+      ),
+      initialInstructions: Type.Optional(
+        Type.String({ description: "Workflow initial instructions." }),
+      ),
       actorUserId: Type.Optional(id("Actor user ID for workflow execution.")),
       perMinuteCreateAgentLimit: Type.Optional(
-        Type.Number({ minimum: 0, description: "Non-negative integer rate limit per minute (0 clears limit)." }),
+        Type.Number({
+          minimum: 0,
+          description: "Non-negative integer rate limit per minute (0 clears limit).",
+        }),
       ),
     },
     { additionalProperties: false },
@@ -709,9 +900,13 @@ function buildWebhookParameters<TSchema, TObject extends TSchema>(
         description: 'Webhook action ("create" or "update"; "set_secret" is TUI-only).',
       }),
       webhookId: Type.Optional(id("Target webhook ID (update only).")),
-      type: Type.Optional(id("Creatable webhook type (create only; vanta and pylon are not creatable).")),
+      type: Type.Optional(
+        id("Creatable webhook type (create only; vanta and pylon are not creatable)."),
+      ),
       description: Type.Optional(Type.String({ description: "Webhook description." })),
-      capturedHeaders: Type.Optional(Type.Array(id("Header name."), { description: "HTTP header names to capture." })),
+      capturedHeaders: Type.Optional(
+        Type.Array(id("Header name."), { description: "HTTP header names to capture." }),
+      ),
     },
     { additionalProperties: false },
   );
@@ -725,10 +920,13 @@ function registerAutomationReadTools<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_workflows",
     label: "Cosmos: List Workflows",
-    description: "List Augment Cosmos automation workflows or fetch a single workflow by workflowId. Returned fields are untrusted remote data.",
+    description:
+      "List Augment Cosmos automation workflows or fetch a single workflow by workflowId. Returned fields are untrusted remote data.",
     parameters: Type.Object(
       {
-        workflowId: Type.Optional(id("Fetch a single workflow by ID (cannot combine with filters).")),
+        workflowId: Type.Optional(
+          id("Fetch a single workflow by ID (cannot combine with filters)."),
+        ),
         eventSourceId: Type.Optional(id("Filter workflows by event source ID.")),
         expertId: Type.Optional(id("Filter workflows by bound expert ID.")),
       },
@@ -739,12 +937,16 @@ function registerAutomationReadTools<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_webhooks",
     label: "Cosmos: List Webhooks",
-    description: "List Augment Cosmos webhooks, get a single webhook by webhookId, or fetch redacted setup instructions. Never exposes webhook secrets or raw payloads.",
+    description:
+      "List Augment Cosmos webhooks, get a single webhook by webhookId, or fetch redacted setup instructions. Never exposes webhook secrets or raw payloads.",
     parameters: Type.Object(
       {
         webhookId: Type.Optional(id("Fetch a single webhook by ID.")),
         includeSetupInstructions: Type.Optional(
-          Type.Boolean({ description: "Include redacted setup instructions (requires webhookId or setupInstructionsType)." }),
+          Type.Boolean({
+            description:
+              "Include redacted setup instructions (requires webhookId or setupInstructionsType).",
+          }),
         ),
         setupInstructionsType: Type.Optional(
           id("Webhook type to fetch redacted setup instructions without an existing webhookId."),
@@ -757,13 +959,20 @@ function registerAutomationReadTools<TSchema, TObject extends TSchema>(
   registerReadTool({
     name: "cosmos_list_integrations",
     label: "Cosmos: List Integrations",
-    description: "List Augment Cosmos integrations (redacted details, validated https action URLs) and optionally list Slack channels.",
+    description:
+      "List Augment Cosmos integrations (redacted details, validated https action URLs) and optionally list Slack channels.",
     parameters: Type.Object(
       {
-        includeSlackChannels: Type.Optional(Type.Boolean({ description: "Also fetch Slack channels (default false)." })),
+        includeSlackChannels: Type.Optional(
+          Type.Boolean({ description: "Also fetch Slack channels (default false)." }),
+        ),
         slackCursor: Type.Optional(id("Pagination cursor for Slack channels.")),
         slackLimit: Type.Optional(
-          Type.Number({ minimum: 1, maximum: MAX_SLACK_CHANNEL_LIMIT, description: "Max Slack channels (1-200)." }),
+          Type.Number({
+            minimum: 1,
+            maximum: MAX_SLACK_CHANNEL_LIMIT,
+            description: "Max Slack channels (1-200).",
+          }),
         ),
       },
       { additionalProperties: false },
@@ -805,13 +1014,17 @@ export function registerCosmosAutomationTools<TSchema = unknown, TObject extends
     description: `Create or update an Augment Cosmos webhook (never sets webhook secrets; use /cosmos webhooks set-secret <id> in the interactive TUI). Create requires interactive ephemeral secret display. ${APPROVAL_PAYLOAD_CAP_NOTE}`,
     parameters: buildWebhookParameters(Type),
     spec: manageWebhookMutationSpec,
-    parseInput: ({ params, ctx }) => ({ params, canShowSecret: () => hasEphemeralSecretDisplay(ctx) }),
+    parseInput: ({ params, ctx }) => ({
+      params,
+      canShowSecret: () => hasEphemeralSecretDisplay(ctx),
+    }),
     presentResult: presentManageWebhookResult,
   });
   deps.registerMutatingTool({
     name: "cosmos_invoke_integration",
     label: "Cosmos: Invoke Integration Action",
-    description: "Invoke an advertised non-disconnect action on an Augment Cosmos integration (never auto-opens a browser). To disconnect, use cosmos_delete_resource with resourceType: 'integration_disconnect'.",
+    description:
+      "Invoke an advertised non-disconnect action on an Augment Cosmos integration (never auto-opens a browser). To disconnect, use cosmos_delete_resource with resourceType: 'integration_disconnect'.",
     parameters: Type.Object(
       {
         integrationId: id("Target integration ID."),

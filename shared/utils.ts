@@ -54,10 +54,14 @@ const ASCTIME_DATE_RE =
  * into a non-negative delay in milliseconds relative to `nowMs`.
  * Returns `undefined` for absent or malformed values; callers decide how to handle malformed headers.
  */
-export function parseRetryAfterMs(header: string | null | undefined, nowMs: number): number | undefined {
+export function parseRetryAfterMs(
+  header: string | null | undefined,
+  nowMs: number,
+): number | undefined {
   const trimmed = nonEmptyString(header);
   if (!trimmed) return undefined;
-  if (DELTA_SECONDS_RE.test(trimmed)) return Math.min(Number(trimmed) * 1000, Number.MAX_SAFE_INTEGER);
+  if (DELTA_SECONDS_RE.test(trimmed))
+    return Math.min(Number(trimmed) * 1000, Number.MAX_SAFE_INTEGER);
   let dateMs: number;
   if (IMF_FIXDATE_RE.test(trimmed) || RFC850_DATE_RE.test(trimmed)) {
     dateMs = Date.parse(trimmed);

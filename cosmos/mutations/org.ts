@@ -67,8 +67,16 @@ export type ManageOrgResult =
       readonly project: CosmosProject;
     }
   | { readonly action: "create_group" | "update_group"; readonly group: CosmosGroup }
-  | { readonly action: "add_group_members"; readonly groupId: string; readonly result: AddGroupMembersResult }
-  | { readonly action: "remove_group_members"; readonly groupId: string; readonly result: RemoveGroupMembersResult };
+  | {
+      readonly action: "add_group_members";
+      readonly groupId: string;
+      readonly result: AddGroupMembersResult;
+    }
+  | {
+      readonly action: "remove_group_members";
+      readonly groupId: string;
+      readonly result: RemoveGroupMembersResult;
+    };
 
 const CREATE_SPACE_KEYS = new Set(["action", "displayName"]);
 const UPDATE_SPACE_KEYS = new Set(["action", "spaceId", "displayName"]);
@@ -104,7 +112,11 @@ export function validateOptionalOrgId(raw: unknown, fieldName: string): string |
 
 function validateOrgName(raw: unknown, fieldName: string): string {
   return rejectRedacted(
-    validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_ORG_NAME_CHARS, displayName: true }),
+    validateSingleLineInput(raw, fieldName, {
+      required: true,
+      maxLength: MAX_ORG_NAME_CHARS,
+      displayName: true,
+    }),
     fieldName,
   );
 }
@@ -118,7 +130,9 @@ function validateOptionalOrgDescription(raw: unknown): string | undefined {
     throw new Error("Invalid description: must not contain NUL bytes.");
   }
   if (raw.length > MAX_ORG_DESCRIPTION_CHARS) {
-    throw new Error(`Invalid description: exceeds maximum length of ${MAX_ORG_DESCRIPTION_CHARS} characters.`);
+    throw new Error(
+      `Invalid description: exceeds maximum length of ${MAX_ORG_DESCRIPTION_CHARS} characters.`,
+    );
   }
   return rejectRedacted(raw, "description");
 }
@@ -140,7 +154,10 @@ function validatePrincipalList(raw: unknown, fieldName: string): string[] {
   return out;
 }
 
-function validateGroupMemberInput(params: Record<string, unknown>, action: string): {
+function validateGroupMemberInput(
+  params: Record<string, unknown>,
+  action: string,
+): {
   groupId: string;
   members: string[];
   serviceAccounts: string[];
@@ -159,7 +176,9 @@ function validateGroupMemberInput(params: Record<string, unknown>, action: strin
     throw new Error(`Invalid ${action}: provide at least one member or serviceAccount.`);
   }
   if (rawTotal > MAX_GROUP_MEMBERS_BATCH) {
-    throw new Error(`Invalid ${action}: exceeds maximum batch size of ${MAX_GROUP_MEMBERS_BATCH} entries.`);
+    throw new Error(
+      `Invalid ${action}: exceeds maximum batch size of ${MAX_GROUP_MEMBERS_BATCH} entries.`,
+    );
   }
   return {
     groupId,
@@ -197,23 +216,27 @@ async function bestEffortGetAgent(
   transport: CosmosTransport,
   agentId: string,
   signal: AbortSignal,
-): Promise<{ agent: CosmosAgent } | { status: typeof LOOKUP_NOT_FOUND | typeof LOOKUP_UNAVAILABLE }> {
+): Promise<
+  { agent: CosmosAgent } | { status: typeof LOOKUP_NOT_FOUND | typeof LOOKUP_UNAVAILABLE }
+> {
   try {
     return { agent: await getAgent(transport, agentId, signal) };
   } catch (err) {
     if (signal.aborted) throw err;
     return {
       status:
-        err instanceof CosmosApiError && err.status === 404
-          ? LOOKUP_NOT_FOUND
-          : LOOKUP_UNAVAILABLE,
+        err instanceof CosmosApiError && err.status === 404 ? LOOKUP_NOT_FOUND : LOOKUP_UNAVAILABLE,
     };
   }
 }
 
 function summarizeMatchedMember(member: CosmosGroupMember) {
-  const fullName = [member.givenName, member.familyName].filter((s) => s.length > 0).join(" ").trim();
-  const display = cleanMetadata(member.serviceName || member.email || fullName, MAX_ORG_NAME_CHARS) ?? "";
+  const fullName = [member.givenName, member.familyName]
+    .filter((s) => s.length > 0)
+    .join(" ")
+    .trim();
+  const display =
+    cleanMetadata(member.serviceName || member.email || fullName, MAX_ORG_NAME_CHARS) ?? "";
   return {
     userId: member.userId,
     principalKind: member.principalKind,
@@ -262,7 +285,9 @@ async function prepareUpdateSpace(
     const current = listRes.spaces.find((s) => s.spaceId === spaceId);
     if (!current) return cancelledMutation(`Space not found: ${spaceId}`);
     if (current.displayName === displayName) {
-      return cancelledMutation("No changes requested: displayName already matches the current space display name.");
+      return cancelledMutation(
+        "No changes requested: displayName already matches the current space display name.",
+      );
     }
     currentDisplayName = current.displayName;
   }
@@ -347,7 +372,10 @@ async function prepareProjectAgentMutation(
   ];
   return preparedMutation({
     prompt: {
-      actionLabel: action === "add_project_agent" ? "Add Agent to Cosmos Project" : "Remove Agent from Cosmos Project",
+      actionLabel:
+        action === "add_project_agent"
+          ? "Add Agent to Cosmos Project"
+          : "Remove Agent from Cosmos Project",
       fields,
     },
     ambiguousNote: "project agent membership may already have been updated",
@@ -407,7 +435,9 @@ async function prepareUpdateGroup(
     const nameUnchanged = name === undefined || name === current.name;
     const descUnchanged = description === undefined || description === current.description;
     if (nameUnchanged && descUnchanged) {
-      return cancelledMutation("No changes requested: provided fields already match the current group.");
+      return cancelledMutation(
+        "No changes requested: provided fields already match the current group.",
+      );
     }
   }
   const fields: ApprovalPromptField[] = [
@@ -424,7 +454,12 @@ async function prepareUpdateGroup(
     ...(description !== undefined
       ? [
           current !== undefined
-            ? { label: "Current Description", value: current.description, kind: "payload" as const, existingValue: true }
+            ? {
+                label: "Current Description",
+                value: current.description,
+                kind: "payload" as const,
+                existingValue: true,
+              }
             : { label: "Current Description", value: "(unavailable)" },
           { label: "New Description", value: description, kind: "payload" as const },
         ]

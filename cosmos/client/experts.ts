@@ -116,12 +116,19 @@ export interface DeleteExpertsParams {
 
 function resolveCapabilitySourceCode(source: CosmosCapabilitySource, endpoint: string): number {
   if (typeof source !== "string" || !Object.hasOwn(CAPABILITY_SOURCE_CODE, source)) {
-    throw makeInputError(`Invalid capabilitySource: expected unspecified, builtin_capabilities, or names.`, endpoint);
+    throw makeInputError(
+      `Invalid capabilitySource: expected unspecified, builtin_capabilities, or names.`,
+      endpoint,
+    );
   }
   return CAPABILITY_SOURCE_CODE[source];
 }
 
-function validateSingleLineIds(ids: readonly string[], fieldName: string, endpoint: string): string[] {
+function validateSingleLineIds(
+  ids: readonly string[],
+  fieldName: string,
+  endpoint: string,
+): string[] {
   if (!Array.isArray(ids)) {
     throw makeInputError(`Invalid ${fieldName}: expected an array of strings.`, endpoint);
   }
@@ -139,7 +146,11 @@ function validateCloneRepos(repos: unknown, endpoint: string): JsonRecord[] {
     const owner = requireSingleLineText(repo.owner, "cloneRepos.owner", endpoint);
     const name = requireSingleLineText(repo.name, "cloneRepos.name", endpoint);
     if (repo.branch !== undefined) {
-      return { owner, name, branch: requireSingleLineText(repo.branch, "cloneRepos.branch", endpoint) };
+      return {
+        owner,
+        name,
+        branch: requireSingleLineText(repo.branch, "cloneRepos.branch", endpoint),
+      };
     }
     return { owner, name };
   });
@@ -193,7 +204,10 @@ function validateVmConfigPatch(vm: CosmosExpertVmConfigPatch, endpoint: string):
   return out;
 }
 
-function validateSkillPins(skillPins: CosmosSkillPins, endpoint: string): { skillIds: string[]; onlyPinned: boolean } {
+function validateSkillPins(
+  skillPins: CosmosSkillPins,
+  endpoint: string,
+): { skillIds: string[]; onlyPinned: boolean } {
   if (!isRecord(skillPins)) {
     throw makeInputError("Invalid skillPins: expected an object.", endpoint);
   }
@@ -204,17 +218,25 @@ function validateSkillPins(skillPins: CosmosSkillPins, endpoint: string): { skil
   return { skillIds, onlyPinned: skillPins.onlyPinned };
 }
 
-function validateRoutingTarget(target: CosmosCreateExpertParams["routingTarget"], endpoint: string): JsonRecord {
+function validateRoutingTarget(
+  target: CosmosCreateExpertParams["routingTarget"],
+  endpoint: string,
+): JsonRecord {
   if (!isRecord(target)) {
     throw makeInputError("Invalid routingTarget: expected an object.", endpoint);
   }
   const hasPool = target.poolId !== undefined;
   const hasDaemon = target.daemonVmId !== undefined;
   if (hasPool && hasDaemon) {
-    throw makeInputError("Invalid routingTarget: specify either poolId or daemonVmId, not both.", endpoint);
+    throw makeInputError(
+      "Invalid routingTarget: specify either poolId or daemonVmId, not both.",
+      endpoint,
+    );
   }
   if (hasPool) {
-    return serializeRoutingTarget({ poolId: requireSingleLineText(target.poolId, "routingTarget.poolId", endpoint) });
+    return serializeRoutingTarget({
+      poolId: requireSingleLineText(target.poolId, "routingTarget.poolId", endpoint),
+    });
   }
   if (hasDaemon) {
     return serializeRoutingTarget({
@@ -236,7 +258,11 @@ function applySessionConfigPatch(
     sessionConfig.model = requireSingleLineText(model, "model", endpoint);
   }
   if (reasoningEffort !== undefined) {
-    sessionConfig.reasoning_effort = validateSingleLineText(reasoningEffort, "reasoningEffort", endpoint);
+    sessionConfig.reasoning_effort = validateSingleLineText(
+      reasoningEffort,
+      "reasoningEffort",
+      endpoint,
+    );
   }
   config.session_config = sessionConfig;
 }
@@ -255,7 +281,10 @@ function parseMutationExpert(
     );
   }
   const expert = parseExpert(data.expert);
-  if (expert.expertId.trim().length === 0 || (expectedId !== undefined && expert.expertId !== expectedId)) {
+  if (
+    expert.expertId.trim().length === 0 ||
+    (expectedId !== undefined && expert.expertId !== expectedId)
+  ) {
     throw makeInvalidResponseError(
       `Cosmos expert ${action} response returned invalid or mismatched expert_id (${endpoint}).`,
       502,
@@ -274,7 +303,9 @@ function normalizeBuiltinCapabilityCode(raw: unknown, endpoint: string): number 
     return raw;
   }
   if (typeof raw === "string") {
-    const stripped = raw.trim().replace(/^(?:CLOUD_EXPERT_BUILTIN_CAPABILITY_|AGENT_CAPABILITY_)/, "");
+    const stripped = raw
+      .trim()
+      .replace(/^(?:CLOUD_EXPERT_BUILTIN_CAPABILITY_|AGENT_CAPABILITY_)/, "");
     const code = Object.hasOwn(BUILTIN_CAPABILITY_CODE_BY_NAME, stripped)
       ? BUILTIN_CAPABILITY_CODE_BY_NAME[stripped]
       : undefined;
@@ -304,15 +335,23 @@ function resolveExpertCapabilityNames(
   rawCapabilityNames: unknown,
   endpoint: string,
 ): string[] {
-  const builtinNames = builtinCodes.map((code) => BUILTIN_CAPABILITY_NAME_BY_CODE[code] ?? "UNKNOWN");
+  const builtinNames = builtinCodes.map(
+    (code) => BUILTIN_CAPABILITY_NAME_BY_CODE[code] ?? "UNKNOWN",
+  );
   if (rawCapabilityNames === undefined || rawCapabilityNames === null) return builtinNames;
   if (!Array.isArray(rawCapabilityNames)) {
-    throw makeInputError("Invalid expert capability_names: expected an array of strings.", endpoint);
+    throw makeInputError(
+      "Invalid expert capability_names: expected an array of strings.",
+      endpoint,
+    );
   }
   const names: string[] = [];
   for (const item of rawCapabilityNames) {
     if (typeof item !== "string" || item.length === 0) {
-      throw makeInputError("Invalid expert capability_names entry: expected non-empty string.", endpoint);
+      throw makeInputError(
+        "Invalid expert capability_names entry: expected non-empty string.",
+        endpoint,
+      );
     }
     names.push(item);
   }
@@ -326,7 +365,11 @@ function resolveExpertCapabilityNames(
   );
 }
 
-function applyVmConfigUpdate(config: JsonRecord, params: CosmosExpertPatch, endpoint: string): void {
+function applyVmConfigUpdate(
+  config: JsonRecord,
+  params: CosmosExpertPatch,
+  endpoint: string,
+): void {
   if (
     params.vmConfig === undefined &&
     params.cloneRepos === undefined &&
@@ -336,7 +379,11 @@ function applyVmConfigUpdate(config: JsonRecord, params: CosmosExpertPatch, endp
     return;
   }
   if (config.vm_config !== undefined && config.vm_config !== null && !isRecord(config.vm_config)) {
-    throw makeInvalidResponseError("Existing expert vm_config is malformed; refusing patch.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Existing expert vm_config is malformed; refusing patch.",
+      502,
+      endpoint,
+    );
   }
   const vmConfig: JsonRecord = isRecord(config.vm_config) ? config.vm_config : {};
   if (params.vmConfig !== undefined) {
@@ -366,7 +413,8 @@ function normalizeExpertRoutingAndWorkers(config: JsonRecord): void {
   const poolId = routing ? nonEmptyString(routing.pool_id) : undefined;
   const daemonVmId = poolId
     ? undefined
-    : ((routing ? nonEmptyString(routing.daemon_vm_id) : undefined) ?? nonEmptyString(config.daemon_vm_id));
+    : ((routing ? nonEmptyString(routing.daemon_vm_id) : undefined) ??
+      nonEmptyString(config.daemon_vm_id));
   if (poolId !== undefined) {
     config.routing_target = { pool_id: poolId };
     delete config.daemon_vm_id;
@@ -379,9 +427,16 @@ function normalizeExpertRoutingAndWorkers(config: JsonRecord): void {
   }
 }
 
-function normalizeExpertConfigForUpdate(rawConfig: JsonRecord, params: CosmosExpertPatch, endpoint: string): JsonRecord {
+function normalizeExpertConfigForUpdate(
+  rawConfig: JsonRecord,
+  params: CosmosExpertPatch,
+  endpoint: string,
+): JsonRecord {
   if (params.cloneRepos !== undefined && params.vmConfig?.cloneRepos !== undefined) {
-    throw makeInputError("Specify cloneRepos either at top level or inside vmConfig, not both.", endpoint);
+    throw makeInputError(
+      "Specify cloneRepos either at top level or inside vmConfig, not both.",
+      endpoint,
+    );
   }
 
   const config = cloneJsonValue(rawConfig) as JsonRecord;
@@ -401,10 +456,17 @@ function normalizeExpertConfigForUpdate(rawConfig: JsonRecord, params: CosmosExp
     ? rawBuiltins.map((item) => normalizeBuiltinCapabilityCode(item, endpoint))
     : [];
   config.builtin_capabilities = capabilityCodes;
-  config.capability_names = resolveExpertCapabilityNames(capabilityCodes, config.capability_names, endpoint);
+  config.capability_names = resolveExpertCapabilityNames(
+    capabilityCodes,
+    config.capability_names,
+    endpoint,
+  );
 
   if (isRecord(config.session_config) && config.session_config.visibility !== undefined) {
-    config.session_config.visibility = normalizeSessionVisibilityCode(config.session_config.visibility, endpoint);
+    config.session_config.visibility = normalizeSessionVisibilityCode(
+      config.session_config.visibility,
+      endpoint,
+    );
   }
   normalizeExpertRoutingAndWorkers(config);
 
@@ -458,7 +520,11 @@ function buildExpertConfigForCreate(
   applySessionConfigPatch(config, params.model, params.reasoningEffort, endpoint);
 
   if (params.builtinCapabilities !== undefined || params.capabilityNames !== undefined) {
-    config.capability_names = resolveExpertCapabilityNames(capabilityCodes, params.capabilityNames, endpoint);
+    config.capability_names = resolveExpertCapabilityNames(
+      capabilityCodes,
+      params.capabilityNames,
+      endpoint,
+    );
   }
   if (params.mcpConfigIds !== undefined) {
     config.mcp_config_ids = validateSingleLineIds(params.mcpConfigIds, "mcpConfigIds", endpoint);
@@ -476,7 +542,11 @@ function buildExpertConfigForCreate(
     config.tags = validateTagRecord(params.tags, "tags", endpoint);
     config.has_tags = true;
   }
-  if (params.vmConfig !== undefined || params.cloneRepos !== undefined || params.envVarUpserts !== undefined) {
+  if (
+    params.vmConfig !== undefined ||
+    params.cloneRepos !== undefined ||
+    params.envVarUpserts !== undefined
+  ) {
     const vmConfig: JsonRecord = {};
     if (params.vmConfig !== undefined) {
       Object.assign(vmConfig, validateVmConfigPatch(params.vmConfig, endpoint));
@@ -488,7 +558,9 @@ function buildExpertConfigForCreate(
       vmConfig.clone_repos = [];
     }
     if (params.envVarUpserts !== undefined) {
-      vmConfig.environment_variables = { variables: validateEnvVarUpserts(params.envVarUpserts, endpoint) };
+      vmConfig.environment_variables = {
+        variables: validateEnvVarUpserts(params.envVarUpserts, endpoint),
+      };
     }
     config.vm_config = vmConfig;
   }
@@ -514,16 +586,23 @@ export async function createExpert(
     throw makeInputError("Invalid scope: expected TENANT or USER.", endpoint);
   }
   if (params.cloneRepos !== undefined && params.vmConfig?.cloneRepos !== undefined) {
-    throw makeInputError("Specify cloneRepos either at top level or inside vmConfig, not both.", endpoint);
+    throw makeInputError(
+      "Specify cloneRepos either at top level or inside vmConfig, not both.",
+      endpoint,
+    );
   }
   const capabilitySource =
     params.capabilitySource !== undefined
       ? resolveCapabilitySourceCode(params.capabilitySource, endpoint)
       : EXPERT_CAPABILITY_SOURCE_NAMES;
   const desiredSlug =
-    params.desiredSlug !== undefined ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint) : undefined;
+    params.desiredSlug !== undefined
+      ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint)
+      : undefined;
   const spaceId =
-    params.spaceId !== undefined ? requireSingleLineText(params.spaceId, "spaceId", endpoint) : undefined;
+    params.spaceId !== undefined
+      ? requireSingleLineText(params.spaceId, "spaceId", endpoint)
+      : undefined;
   if (params.builtinCapabilities !== undefined && !Array.isArray(params.builtinCapabilities)) {
     throw makeInputError("Invalid builtinCapabilities: expected an array.", endpoint);
   }
@@ -563,13 +642,21 @@ export async function patchExpert(
       ? resolveCapabilitySourceCode(params.capabilitySource, updateEndpoint)
       : EXPERT_CAPABILITY_SOURCE_NAMES;
   const spaceIdOverride =
-    params.spaceId !== undefined ? requireSingleLineText(params.spaceId, "spaceId", updateEndpoint) : undefined;
+    params.spaceId !== undefined
+      ? requireSingleLineText(params.spaceId, "spaceId", updateEndpoint)
+      : undefined;
   const getData = await transport.postJson(
     getEndpoint,
     { expert_id: expertId },
     { maxRetries: MAX_READ_RETRIES, signal: params.signal },
   );
-  const rawExpert = requireEntityRecord(getData.expert, "expert_id", expertId, "expert", getEndpoint);
+  const rawExpert = requireEntityRecord(
+    getData.expert,
+    "expert_id",
+    expertId,
+    "expert",
+    getEndpoint,
+  );
   const currentVersion = parseProtoInt64(rawExpert.resource_version);
   if (currentVersion === undefined || currentVersion !== expectedResourceVersion) {
     throw makeConflictError(
@@ -588,12 +675,18 @@ export async function patchExpert(
   // Matches vendor SAs/_As/Zze and types.ts COSMOS_SCOPE_WIRE_BY_FILTER (TENANT=1, USER=2).
   const scopeWire = COSMOS_SCOPE_WIRE_BY_FILTER[normalizedScope];
   if (!isRecord(rawExpert.config)) {
-    throw makeInvalidResponseError(`Cosmos expert response omitted or malformed config (${getEndpoint}).`, 502, getEndpoint);
+    throw makeInvalidResponseError(
+      `Cosmos expert response omitted or malformed config (${getEndpoint}).`,
+      502,
+      getEndpoint,
+    );
   }
   const normalizedConfig = normalizeExpertConfigForUpdate(rawExpert.config, params, updateEndpoint);
   const spaceSummary = isRecord(rawExpert.space_summary) ? rawExpert.space_summary : undefined;
   const spaceId =
-    spaceIdOverride ?? asString(rawExpert.space_id) ?? (spaceSummary ? asString(spaceSummary.space_id) : undefined);
+    spaceIdOverride ??
+    asString(rawExpert.space_id) ??
+    (spaceSummary ? asString(spaceSummary.space_id) : undefined);
 
   const body: JsonRecord = {
     expert_id: expertId,
@@ -640,13 +733,21 @@ export async function restoreExpert(
 ): Promise<CosmosExpert> {
   const endpoint = "/cloud-experts/experts/restore";
   const validatedId = requireSingleLineText(expertId, "expertId", endpoint);
-  const data = await transport.postJson(endpoint, { expert_id: validatedId }, { maxRetries: 0, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { expert_id: validatedId },
+    { maxRetries: 0, signal },
+  );
   return parseMutationExpert(data, "restore", endpoint, validatedId);
 }
 
 function parseExpertVersion(raw: unknown, endpoint: string): CosmosExpertVersion {
   if (!isRecord(raw)) {
-    throw makeInvalidResponseError("Invalid expert version entry in Cosmos response.", 502, endpoint);
+    throw makeInvalidResponseError(
+      "Invalid expert version entry in Cosmos response.",
+      502,
+      endpoint,
+    );
   }
   return {
     resourceVersion: parseVersionField(raw.resource_version ?? raw.resourceVersion, endpoint),
@@ -679,8 +780,10 @@ export async function listExperts(
   const endpoint = "/cloud-experts/experts/list";
   const body: JsonRecord = {};
   if (params.includeDeleted !== undefined) body.include_deleted = params.includeDeleted;
-  if (params.spaceId !== undefined) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
-  if (params.pageToken !== undefined) body.page_token = requireSingleLineText(params.pageToken, "pageToken", endpoint);
+  if (params.spaceId !== undefined)
+    body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
+  if (params.pageToken !== undefined)
+    body.page_token = requireSingleLineText(params.pageToken, "pageToken", endpoint);
   const data = await transport.postJson(endpoint, body, {
     maxRetries: MAX_READ_RETRIES,
     signal: params.signal,
@@ -702,7 +805,8 @@ export async function listExpertsWithUsage(
   if (params.maxPerSection !== undefined) {
     body.max_per_section = requirePositiveSafeInt(params.maxPerSection, "maxPerSection", endpoint);
   }
-  if (params.spaceId !== undefined) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
+  if (params.spaceId !== undefined)
+    body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
   const data = await transport.postJson(endpoint, body, {
     maxRetries: MAX_READ_RETRIES,
     signal: params.signal,

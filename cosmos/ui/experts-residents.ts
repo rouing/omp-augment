@@ -33,14 +33,8 @@ import {
   formatUntrustedCardLines,
   type ApprovalPromptField,
 } from "../format.ts";
-import {
-  checkCosmosToolCall,
-  isInteractiveTuiMainSession,
-} from "../guards.ts";
-import {
-  startResidentMutationSpec,
-  stopResidentMutationSpec,
-} from "../mutations/core.ts";
+import { checkCosmosToolCall, isInteractiveTuiMainSession } from "../guards.ts";
+import { startResidentMutationSpec, stopResidentMutationSpec } from "../mutations/core.ts";
 import { deleteResourceMutationSpec } from "../mutations/destructive.ts";
 import {
   manageExpertMutationSpec,
@@ -133,7 +127,9 @@ function parseCloneReposJsonInput(raw: string): CosmosCloneRepo[] {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error("Invalid cloneRepos: expected a valid JSON array of { owner, name, branch? } objects.");
+    throw new Error(
+      "Invalid cloneRepos: expected a valid JSON array of { owner, name, branch? } objects.",
+    );
   }
   if (!Array.isArray(parsed)) {
     throw new Error("Invalid cloneRepos: expected a JSON array.");
@@ -144,7 +140,9 @@ function parseCloneReposJsonInput(raw: string): CosmosCloneRepo[] {
     }
     for (const key of Object.keys(entry)) {
       if (key !== "owner" && key !== "name" && key !== "branch") {
-        throw new Error(`Invalid cloneRepos[${idx}]: unexpected field "${cleanOneLine(key, "", 40)}".`);
+        throw new Error(
+          `Invalid cloneRepos[${idx}]: unexpected field "${cleanOneLine(key, "", 40)}".`,
+        );
       }
     }
     const owner = validateRequiredId(entry.owner, `cloneRepos[${idx}].owner`);
@@ -185,7 +183,8 @@ async function promptBooleanChoice(
   current: boolean | undefined,
   opSignal: AbortSignal,
 ): Promise<boolean | undefined> {
-  const label = (val: boolean) => `${val ? "Enabled (yes)" : "Disabled (no)"}${current === val ? " [current]" : ""}`;
+  const label = (val: boolean) =>
+    `${val ? "Enabled (yes)" : "Disabled (no)"}${current === val ? " [current]" : ""}`;
   return pickFromList<boolean>(
     ctx,
     title,
@@ -286,22 +285,47 @@ function buildVmConfigItems(
   baseVm: NonNullable<CosmosExpert["config"]>["vmConfig"] | undefined,
 ): Array<CosmosListItem<VmConfigField>> {
   const numPreview = (val: number | undefined, fallback: number | undefined) =>
-    val !== undefined ? `${val} *` : (fallback !== undefined ? String(fallback) : "(unset)");
+    val !== undefined ? `${val} *` : fallback !== undefined ? String(fallback) : "(unset)";
   const boolPreview = (val: boolean | undefined, fallback: boolean | undefined) => {
     const shown = val ?? fallback;
-    const text = shown === undefined ? "(unset)" : (shown ? "enabled" : "disabled");
+    const text = shown === undefined ? "(unset)" : shown ? "enabled" : "disabled";
     return val !== undefined ? `${text} *` : text;
   };
-  const baseImg = draft.baseImageId !== undefined ? `${draft.baseImageId} *` : (baseVm?.baseImageId ?? "(unset)");
+  const baseImg =
+    draft.baseImageId !== undefined ? `${draft.baseImageId} *` : (baseVm?.baseImageId ?? "(unset)");
   return [
     { label: "Done (keep staged VM config)", value: "__done__" },
     { label: "Base Image ID", description: baseImg, value: "baseImageId" },
-    { label: "CPU Cores", description: numPreview(draft.cpuCores, baseVm?.cpuCores), value: "cpuCores" },
-    { label: "Memory (MiB)", description: numPreview(draft.memoryMib, baseVm?.memoryMib), value: "memoryMib" },
-    { label: "Timeout (seconds)", description: numPreview(draft.timeoutSeconds, baseVm?.timeoutSeconds), value: "timeoutSeconds" },
-    { label: "Idle Timeout (seconds)", description: numPreview(draft.idleTimeoutSeconds, baseVm?.idleTimeoutSeconds), value: "idleTimeoutSeconds" },
-    { label: "Install Git Credentials", description: boolPreview(draft.installGitCredentials, baseVm?.installGitCredentials), value: "installGitCredentials" },
-    { label: "Install User Secrets", description: boolPreview(draft.installUserSecrets, baseVm?.installUserSecrets), value: "installUserSecrets" },
+    {
+      label: "CPU Cores",
+      description: numPreview(draft.cpuCores, baseVm?.cpuCores),
+      value: "cpuCores",
+    },
+    {
+      label: "Memory (MiB)",
+      description: numPreview(draft.memoryMib, baseVm?.memoryMib),
+      value: "memoryMib",
+    },
+    {
+      label: "Timeout (seconds)",
+      description: numPreview(draft.timeoutSeconds, baseVm?.timeoutSeconds),
+      value: "timeoutSeconds",
+    },
+    {
+      label: "Idle Timeout (seconds)",
+      description: numPreview(draft.idleTimeoutSeconds, baseVm?.idleTimeoutSeconds),
+      value: "idleTimeoutSeconds",
+    },
+    {
+      label: "Install Git Credentials",
+      description: boolPreview(draft.installGitCredentials, baseVm?.installGitCredentials),
+      value: "installGitCredentials",
+    },
+    {
+      label: "Install User Secrets",
+      description: boolPreview(draft.installUserSecrets, baseVm?.installUserSecrets),
+      value: "installUserSecrets",
+    },
     { label: "Cancel VM config edits", value: "__cancel__" },
   ];
 }
@@ -344,7 +368,9 @@ async function editVmConfigSubmenu(
     const prompt = isBaseImg
       ? "Base Image ID (leave empty to keep unchanged)"
       : `${labelMap[picked]} (positive integer; empty keeps unchanged)`;
-    const prefill = isBaseImg ? (draft.baseImageId ?? baseVm?.baseImageId ?? "") : String(draft[picked] ?? baseVm?.[picked] ?? "");
+    const prefill = isBaseImg
+      ? (draft.baseImageId ?? baseVm?.baseImageId ?? "")
+      : String(draft[picked] ?? baseVm?.[picked] ?? "");
     const res = await promptOptionalLineInput(ctx, prompt, {
       placeholder: prefill,
       signal: opSignal,
@@ -411,11 +437,23 @@ async function promptResidentEnvironmentOverride(
   const memLabel = keepCurrent
     ? 'Memory MiB (positive int — empty keeps current; use "Clear environment override" to reset)'
     : "Memory MiB (optional positive int)";
-  const baseRes = await promptOptionalLineInput(ctx, baseLabel, { signal: opSignal, fieldName: "baseImageId", id: true });
+  const baseRes = await promptOptionalLineInput(ctx, baseLabel, {
+    signal: opSignal,
+    fieldName: "baseImageId",
+    id: true,
+  });
   if (baseRes.cancelled) return undefined;
-  const cpuRes = await promptOptionalLineInput(ctx, cpuLabel, { signal: opSignal, validate: false, blankAsEmpty: true });
+  const cpuRes = await promptOptionalLineInput(ctx, cpuLabel, {
+    signal: opSignal,
+    validate: false,
+    blankAsEmpty: true,
+  });
   if (cpuRes.cancelled) return undefined;
-  const memRes = await promptOptionalLineInput(ctx, memLabel, { signal: opSignal, validate: false, blankAsEmpty: true });
+  const memRes = await promptOptionalLineInput(ctx, memLabel, {
+    signal: opSignal,
+    validate: false,
+    blankAsEmpty: true,
+  });
   if (memRes.cancelled) return undefined;
   try {
     const baseImageId = baseRes.value;
@@ -440,7 +478,8 @@ function describeOverridesPreview(
   if (staged === null) return "(cleared)";
   const merged = mergeResidentOverridesForDisplay(base, staged);
   const parts: string[] = [];
-  const env = merged?.environment !== undefined ? (merged.environment ?? undefined) : base?.environment;
+  const env =
+    merged?.environment !== undefined ? (merged.environment ?? undefined) : base?.environment;
   if (staged?.environment === null) {
     parts.push("env=(clear)");
   } else {
@@ -449,9 +488,11 @@ function describeOverridesPreview(
   const model = staged?.model !== undefined ? staged.model : base?.model;
   if (model === null) parts.push("model=(clear)");
   else if (model) parts.push(`model=${model}${staged?.model !== undefined ? " *" : ""}`);
-  const effort = staged?.reasoningEffort !== undefined ? staged.reasoningEffort : base?.reasoningEffort;
+  const effort =
+    staged?.reasoningEffort !== undefined ? staged.reasoningEffort : base?.reasoningEffort;
   if (effort === null) parts.push("effort=(clear)");
-  else if (effort) parts.push(`effort=${effort}${staged?.reasoningEffort !== undefined ? " *" : ""}`);
+  else if (effort)
+    parts.push(`effort=${effort}${staged?.reasoningEffort !== undefined ? " *" : ""}`);
   return parts.join(" · ");
 }
 
@@ -466,19 +507,31 @@ function describePresencePreview(
   const parts: string[] = [];
   const mentionable = slackPatch?.mentionable ?? baseSlack?.mentionable;
   if (mentionable !== undefined) {
-    parts.push(`mentionable=${mentionable ? "yes" : "no"}${slackPatch?.mentionable !== undefined ? " *" : ""}`);
+    parts.push(
+      `mentionable=${mentionable ? "yes" : "no"}${slackPatch?.mentionable !== undefined ? " *" : ""}`,
+    );
   }
-  const handle = slackPatch?.usergroupHandle !== undefined ? slackPatch.usergroupHandle : baseSlack?.usergroupHandle;
+  const handle =
+    slackPatch?.usergroupHandle !== undefined
+      ? slackPatch.usergroupHandle
+      : baseSlack?.usergroupHandle;
   if (handle === null) parts.push("handle=(clear)");
-  else if (handle) parts.push(`handle=${handle}${slackPatch?.usergroupHandle !== undefined ? " *" : ""}`);
-  const channel = slackPatch?.homeChannelId !== undefined ? slackPatch.homeChannelId : baseSlack?.homeChannelId;
+  else if (handle)
+    parts.push(`handle=${handle}${slackPatch?.usergroupHandle !== undefined ? " *" : ""}`);
+  const channel =
+    slackPatch?.homeChannelId !== undefined ? slackPatch.homeChannelId : baseSlack?.homeChannelId;
   if (channel === null) parts.push("channel=(clear)");
-  else if (channel) parts.push(`channel=${channel}${slackPatch?.homeChannelId !== undefined ? " *" : ""}`);
-  const dms = slackPatch?.directMessagesEnabled !== undefined
-    ? slackPatch.directMessagesEnabled
-    : baseSlack?.directMessagesEnabled;
+  else if (channel)
+    parts.push(`channel=${channel}${slackPatch?.homeChannelId !== undefined ? " *" : ""}`);
+  const dms =
+    slackPatch?.directMessagesEnabled !== undefined
+      ? slackPatch.directMessagesEnabled
+      : baseSlack?.directMessagesEnabled;
   if (dms === null) parts.push("dms=(clear)");
-  else if (dms !== undefined) parts.push(`dms=${dms ? "yes" : "no"}${slackPatch?.directMessagesEnabled !== undefined ? " *" : ""}`);
+  else if (dms !== undefined)
+    parts.push(
+      `dms=${dms ? "yes" : "no"}${slackPatch?.directMessagesEnabled !== undefined ? " *" : ""}`,
+    );
   return parts.length > 0 ? parts.join(", ") : "(none)";
 }
 
@@ -504,17 +557,27 @@ function buildResidentOverrideItems(
     return baseVal ?? "(inherit expert)";
   };
   const merged = patch === null ? undefined : mergeResidentOverridesForDisplay(base, patch);
-  const effEnv = patch === null
-    ? undefined
-    : (merged?.environment !== undefined ? (merged.environment ?? undefined) : base?.environment);
-  const envDesc = patch === null
-    ? "(cleared)"
-    : (patch.environment === null ? "(will clear)" : `${formatEnvOverrideSummary(effEnv)}${patch.environment !== undefined ? " *" : ""}`);
+  const effEnv =
+    patch === null
+      ? undefined
+      : merged?.environment !== undefined
+        ? (merged.environment ?? undefined)
+        : base?.environment;
+  const envDesc =
+    patch === null
+      ? "(cleared)"
+      : patch.environment === null
+        ? "(will clear)"
+        : `${formatEnvOverrideSummary(effEnv)}${patch.environment !== undefined ? " *" : ""}`;
   return [
     { label: "Done (keep staged overrides)", value: "__done__" },
     { label: "Model Override", description: strDesc(patch?.model, base?.model), value: "model" },
     { label: "Clear model override", value: "clear_model" },
-    { label: "Reasoning Effort Override", description: strDesc(patch?.reasoningEffort, base?.reasoningEffort), value: "reasoningEffort" },
+    {
+      label: "Reasoning Effort Override",
+      description: strDesc(patch?.reasoningEffort, base?.reasoningEffort),
+      value: "reasoningEffort",
+    },
     { label: "Clear reasoning override", value: "clear_reasoning" },
     { label: "Environment Override", description: envDesc, value: "environment" },
     { label: "Clear environment override", value: "clear_environment" },
@@ -547,18 +610,41 @@ async function editResidentOverridesSubmenu(
       if (patch === null) return { value: null };
       return Object.keys(patch).length > 0 ? { value: patch } : undefined;
     }
-    if (picked === "clear_all") { patch = null; continue; }
-    if (picked === "clear_model") { ensurePatch().model = null; continue; }
-    if (picked === "clear_reasoning") { ensurePatch().reasoningEffort = null; continue; }
-    if (picked === "clear_environment") { ensurePatch().environment = null; continue; }
+    if (picked === "clear_all") {
+      patch = null;
+      continue;
+    }
+    if (picked === "clear_model") {
+      ensurePatch().model = null;
+      continue;
+    }
+    if (picked === "clear_reasoning") {
+      ensurePatch().reasoningEffort = null;
+      continue;
+    }
+    if (picked === "clear_environment") {
+      ensurePatch().environment = null;
+      continue;
+    }
     if (picked === "environment") {
       const env = await promptResidentEnvironmentOverride(ctx, base?.environment, opSignal);
       if (env !== undefined) ensurePatch().environment = env === "clear" ? null : env;
       continue;
     }
     const label = picked === "model" ? "Model Override" : "Reasoning Effort Override";
-    const effVal = patch === null ? undefined : (patch[picked] !== undefined ? (patch[picked] ?? undefined) : base?.[picked]);
-    const editorRes = await promptStructuredEditor(ctx, `${label} (empty or unchanged leaves current)`, effVal ?? "", opSignal, { blankIsUnchanged: true });
+    const effVal =
+      patch === null
+        ? undefined
+        : patch[picked] !== undefined
+          ? (patch[picked] ?? undefined)
+          : base?.[picked];
+    const editorRes = await promptStructuredEditor(
+      ctx,
+      `${label} (empty or unchanged leaves current)`,
+      effVal ?? "",
+      opSignal,
+      { blankIsUnchanged: true },
+    );
     if (opSignal.aborted) return undefined;
     if (editorRes.kind !== "value") continue;
     try {
@@ -596,15 +682,19 @@ function resolveSlackEffectiveState(
     effMentionable: slackCleared ? undefined : (slackPatch?.mentionable ?? baseSlack?.mentionable),
     effHandle: slackCleared
       ? undefined
-      : (slackPatch?.usergroupHandle !== undefined ? (slackPatch.usergroupHandle ?? undefined) : baseSlack?.usergroupHandle),
+      : slackPatch?.usergroupHandle !== undefined
+        ? (slackPatch.usergroupHandle ?? undefined)
+        : baseSlack?.usergroupHandle,
     effChannel: slackCleared
       ? undefined
-      : (slackPatch?.homeChannelId !== undefined ? (slackPatch.homeChannelId ?? undefined) : baseSlack?.homeChannelId),
+      : slackPatch?.homeChannelId !== undefined
+        ? (slackPatch.homeChannelId ?? undefined)
+        : baseSlack?.homeChannelId,
     effDms: slackCleared
       ? undefined
-      : (slackPatch?.directMessagesEnabled !== undefined
+      : slackPatch?.directMessagesEnabled !== undefined
         ? (slackPatch.directMessagesEnabled ?? undefined)
-        : baseSlack?.directMessagesEnabled),
+        : baseSlack?.directMessagesEnabled,
   };
 }
 
@@ -612,7 +702,8 @@ function buildSlackPresenceItems(
   base: CosmosResidentPresence | null | undefined,
   patch: CosmosResidentPresencePatch | null,
 ): Array<CosmosListItem<SlackPresenceAction>> {
-  const { baseSlack, slackCleared, slackPatch, effMentionable, effDms } = resolveSlackEffectiveState(base, patch);
+  const { baseSlack, slackCleared, slackPatch, effMentionable, effDms } =
+    resolveSlackEffectiveState(base, patch);
   const strDesc = (patchVal: string | null | undefined, baseVal: string | undefined) => {
     if (slackCleared) return "(cleared)";
     if (patchVal === null) return "(will clear)";
@@ -627,15 +718,29 @@ function buildSlackPresenceItems(
         ? "(unset)"
         : `${effDms ? "yes" : "no"}${slackPatch?.directMessagesEnabled !== undefined ? " *" : ""}`;
   return [
-    { label: "Done (keep staged Slack presence)", description: describePresencePreview(base, patch), value: "__done__" },
+    {
+      label: "Done (keep staged Slack presence)",
+      description: describePresencePreview(base, patch),
+      value: "__done__",
+    },
     {
       label: "Mentionable",
-      description: slackCleared ? "(cleared)" : `${effMentionable ? "yes" : "no"}${slackPatch?.mentionable !== undefined ? " *" : ""}`,
+      description: slackCleared
+        ? "(cleared)"
+        : `${effMentionable ? "yes" : "no"}${slackPatch?.mentionable !== undefined ? " *" : ""}`,
       value: "mentionable",
     },
-    { label: "Usergroup Handle", description: strDesc(slackPatch?.usergroupHandle, baseSlack?.usergroupHandle), value: "usergroupHandle" },
+    {
+      label: "Usergroup Handle",
+      description: strDesc(slackPatch?.usergroupHandle, baseSlack?.usergroupHandle),
+      value: "usergroupHandle",
+    },
     { label: "Clear usergroup handle", value: "clear_handle" },
-    { label: "Home Channel ID", description: strDesc(slackPatch?.homeChannelId, baseSlack?.homeChannelId), value: "homeChannelId" },
+    {
+      label: "Home Channel ID",
+      description: strDesc(slackPatch?.homeChannelId, baseSlack?.homeChannelId),
+      value: "homeChannelId",
+    },
     { label: "Clear home channel", value: "clear_channel" },
     { label: "Direct Messages Enabled", description: dmsDesc, value: "directMessagesEnabled" },
     { label: "Clear direct messages setting", value: "clear_dms" },
@@ -651,11 +756,12 @@ async function editResidentSlackPresenceSubmenu(
   initialPatch: CosmosResidentPresencePatch | null | undefined,
   opSignal: AbortSignal,
 ): Promise<{ value: CosmosResidentPresencePatch | null } | undefined> {
-  let patch: CosmosResidentPresencePatch | null = initialPatch === null
-    ? null
-    : initialPatch?.slack === null
-      ? { slack: null }
-      : { slack: initialPatch?.slack ? { ...initialPatch.slack } : {} };
+  let patch: CosmosResidentPresencePatch | null =
+    initialPatch === null
+      ? null
+      : initialPatch?.slack === null
+        ? { slack: null }
+        : { slack: initialPatch?.slack ? { ...initialPatch.slack } : {} };
   const ensureSlackPatch = (): CosmosResidentSlackPresencePatch => {
     if (patch === null || patch.slack === null || patch.slack === undefined) {
       const slack: CosmosResidentSlackPresencePatch = {
@@ -682,21 +788,51 @@ async function editResidentSlackPresenceSubmenu(
       if (patch.slack === null) return { value: { slack: null } };
       return patch.slack && Object.keys(patch.slack).length > 0 ? { value: patch } : undefined;
     }
-    if (picked === "clear_all") { patch = null; continue; }
-    if (picked === "clear_slack") { patch = { slack: null }; continue; }
-    if (picked === "clear_handle") { ensureSlackPatch().usergroupHandle = null; continue; }
-    if (picked === "clear_channel") { ensureSlackPatch().homeChannelId = null; continue; }
-    if (picked === "clear_dms") { ensureSlackPatch().directMessagesEnabled = null; continue; }
-    const { effMentionable, effHandle, effChannel, effDms } = resolveSlackEffectiveState(base, patch);
+    if (picked === "clear_all") {
+      patch = null;
+      continue;
+    }
+    if (picked === "clear_slack") {
+      patch = { slack: null };
+      continue;
+    }
+    if (picked === "clear_handle") {
+      ensureSlackPatch().usergroupHandle = null;
+      continue;
+    }
+    if (picked === "clear_channel") {
+      ensureSlackPatch().homeChannelId = null;
+      continue;
+    }
+    if (picked === "clear_dms") {
+      ensureSlackPatch().directMessagesEnabled = null;
+      continue;
+    }
+    const { effMentionable, effHandle, effChannel, effDms } = resolveSlackEffectiveState(
+      base,
+      patch,
+    );
     if (picked === "mentionable" || picked === "directMessagesEnabled") {
-      const title = picked === "mentionable" ? "Slack Mentionable" : "Slack Direct Messages Enabled";
-      const next = await promptBooleanChoice(ctx, title, picked === "mentionable" ? effMentionable : effDms, opSignal);
+      const title =
+        picked === "mentionable" ? "Slack Mentionable" : "Slack Direct Messages Enabled";
+      const next = await promptBooleanChoice(
+        ctx,
+        title,
+        picked === "mentionable" ? effMentionable : effDms,
+        opSignal,
+      );
       if (next !== undefined) ensureSlackPatch()[picked] = next;
       continue;
     }
     const label = picked === "usergroupHandle" ? "Slack Usergroup Handle" : "Slack Home Channel ID";
     const currentVal = picked === "usergroupHandle" ? (effHandle ?? "") : (effChannel ?? "");
-    const editorRes = await promptStructuredEditor(ctx, `${label} (empty or unchanged leaves current)`, currentVal, opSignal, { blankIsUnchanged: true });
+    const editorRes = await promptStructuredEditor(
+      ctx,
+      `${label} (empty or unchanged leaves current)`,
+      currentVal,
+      opSignal,
+      { blankIsUnchanged: true },
+    );
     if (opSignal.aborted) return undefined;
     if (editorRes.kind !== "value") continue;
     try {
@@ -751,17 +887,22 @@ export function formatExpertListItem(expert: CosmosExpert): CosmosListItem<Cosmo
     parts.push("ALL workers");
   }
   if (!cfg?.useAllExpertsAsWorkers && cfg && cfg.workerExpertIds.length > 0) {
-    parts.push(`${cfg.workerExpertIds.length} ${cfg.workerExpertIds.length === 1 ? "worker" : "workers"}`);
+    parts.push(
+      `${cfg.workerExpertIds.length} ${cfg.workerExpertIds.length === 1 ? "worker" : "workers"}`,
+    );
   }
   parts.push(formatExpertTarget(expert));
   return {
-    label: cleanOneLine(cfg?.name || expert.slug || expert.expertId, expert.expertId, MAX_LABEL_CHARS),
+    label: cleanOneLine(
+      cfg?.name || expert.slug || expert.expertId,
+      expert.expertId,
+      MAX_LABEL_CHARS,
+    ),
     description: parts.join(" · "),
     searchText: `${expert.expertId} ${expert.slug ?? ""} ${cfg?.description ?? ""}`,
     value: expert,
   };
 }
-
 
 export interface LaunchExpertAsSubagentOptions {
   deps: CosmosUiFlowDeps;
@@ -783,14 +924,24 @@ async function collectSubagentLaunchInputs(
 ): Promise<{ readonly agentName?: string; readonly initialMessage?: string } | undefined> {
   let agentName: string | undefined;
   if (opts.agentName !== undefined) {
-    agentName = opts.agentName.trim().length > 0
-      ? validateSingleLineInput(opts.agentName, "agentName", { maxLength: MAX_AGENT_NAME_CHARS, displayName: true })
-      : undefined;
+    agentName =
+      opts.agentName.trim().length > 0
+        ? validateSingleLineInput(opts.agentName, "agentName", {
+            maxLength: MAX_AGENT_NAME_CHARS,
+            displayName: true,
+          })
+        : undefined;
   } else if (typeof opts.ctx.ui?.input === "function") {
     const nameRes = await promptOptionalLineInput(
       opts.ctx,
       `Session name for ${promptLabel} (optional — leave blank for default)`,
-      { placeholder: "Session name…", signal: opts.opSignal, fieldName: "agentName", maxLength: MAX_AGENT_NAME_CHARS, displayName: true },
+      {
+        placeholder: "Session name…",
+        signal: opts.opSignal,
+        fieldName: "agentName",
+        maxLength: MAX_AGENT_NAME_CHARS,
+        displayName: true,
+      },
     );
     if (nameRes.cancelled) return undefined;
     agentName = nameRes.value;
@@ -798,7 +949,10 @@ async function collectSubagentLaunchInputs(
   let initialMessage: string | undefined;
   if (opts.initialMessage !== undefined) {
     initialMessage = opts.initialMessage.trim().length > 0 ? opts.initialMessage : undefined;
-  } else if (typeof opts.ctx.ui?.editor === "function" || typeof opts.ctx.ui?.input === "function") {
+  } else if (
+    typeof opts.ctx.ui?.editor === "function" ||
+    typeof opts.ctx.ui?.input === "function"
+  ) {
     const rawInitial = await promptTextContent(
       opts.ctx,
       `Initial message for ${promptLabel} (optional — leave blank to skip)`,
@@ -838,10 +992,12 @@ export async function runLaunchExpertAsSubagent(
     opts.ctx.ui?.notify?.(recheckBlock.reason, "warning");
     return { cancelled: true };
   }
-  const effectiveSpaceId = expert.spaceSummary?.spaceId || resolveUiSpaceId(freshSettings, opts.deps.runtime);
+  const effectiveSpaceId =
+    expert.spaceSummary?.spaceId || resolveUiSpaceId(freshSettings, opts.deps.runtime);
   const createOutcome = await runDirectUiAction({
     actionLabel: "Launch Cosmos Expert",
-    ambiguousNote: "a Cosmos session may already have been created; check /cosmos sessions before retrying",
+    ambiguousNote:
+      "a Cosmos session may already have been created; check /cosmos sessions before retrying",
     ctx: opts.ctx,
     opSignal: opts.opSignal,
     run: () =>
@@ -859,7 +1015,10 @@ export async function runLaunchExpertAsSubagent(
   const created = createOutcome.value;
   const sessionLink = `cosmos:session/${cleanOneLine(created.agentId)}`;
   if (opts.opSignal.aborted) {
-    opts.ctx.ui?.notify?.(`Launched Cosmos session ${cleanOneLine(created.agentId)} (${sessionLink}), but it was NOT opened as a subagent because the session transitioned or detached.`, "warning");
+    opts.ctx.ui?.notify?.(
+      `Launched Cosmos session ${cleanOneLine(created.agentId)} (${sessionLink}), but it was NOT opened as a subagent because the session transitioned or detached.`,
+      "warning",
+    );
     return { cancelled: true };
   }
   const subResult = await startCosmosSubagent({
@@ -886,13 +1045,27 @@ export async function runLaunchExpertAsSubagent(
       ? `Launched Cosmos session ${cleanOneLine(created.agentId)} (${sessionLink}), but it was NOT opened or attached because the session changed.`
       : `subagentFallback: started Cosmos session ${cleanOneLine(created.agentId)} (${sessionLink}), but could not open as an OMP subagent (${subResult.reason}). Attaching directly instead.`;
     opts.ctx.ui?.notify?.(msg, "warning");
-    if (!subResult.sessionChanged) await opts.deps.attachSession(opts.ctx, created.agentId, opts.opSignal);
-    return { cancelled: false, agentId: created.agentId, subagentFallback: true, reason: subResult.reason };
+    if (!subResult.sessionChanged)
+      await opts.deps.attachSession(opts.ctx, created.agentId, opts.opSignal);
+    return {
+      cancelled: false,
+      agentId: created.agentId,
+      subagentFallback: true,
+      reason: subResult.reason,
+    };
   }
-  postCosmosNotice(opts.deps.pi, opts.ctx, `Launched Expert ${promptLabel} (cosmos:expert/${cleanOneLine(expert.expertId)}) as OMP subagent agent://${cleanOneLine(subResult.info.id)} (${sessionLink}).`);
-  return { cancelled: false, agentId: created.agentId, subagentFallback: false, subagentId: subResult.info.id };
+  postCosmosNotice(
+    opts.deps.pi,
+    opts.ctx,
+    `Launched Expert ${promptLabel} (cosmos:expert/${cleanOneLine(expert.expertId)}) as OMP subagent agent://${cleanOneLine(subResult.info.id)} (${sessionLink}).`,
+  );
+  return {
+    cancelled: false,
+    agentId: created.agentId,
+    subagentFallback: false,
+    subagentId: subResult.info.id,
+  };
 }
-
 
 /**
  * Read-only link inspector for a Cosmos Expert.
@@ -915,7 +1088,6 @@ export async function inspectCosmosExpert(
   });
 }
 
-
 /**
  * Interactively creates a Cosmos Expert. Requires `isInteractiveTuiMainSession(ctx)`.
  */
@@ -925,7 +1097,10 @@ export async function runCreateExpertFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<CosmosExpert | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Creating a Cosmos Expert requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Creating a Cosmos Expert requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
@@ -942,7 +1117,12 @@ export async function runCreateExpertFlow(
   });
   if (name === undefined) return undefined;
 
-  const rawDesc = await promptTextContent(ctx, "Expert description (optional — empty to skip)", "", opSignal);
+  const rawDesc = await promptTextContent(
+    ctx,
+    "Expert description (optional — empty to skip)",
+    "",
+    opSignal,
+  );
   if (rawDesc === undefined || opSignal.aborted) return undefined;
   const description = rawDesc.trim().length > 0 ? rawDesc : undefined;
 
@@ -954,7 +1134,12 @@ export async function runCreateExpertFlow(
   if (modelRes.cancelled) return undefined;
   const model = modelRes.value;
 
-  const rawInstructions = await promptTextContent(ctx, "User instructions (optional — empty to skip)", "", opSignal);
+  const rawInstructions = await promptTextContent(
+    ctx,
+    "User instructions (optional — empty to skip)",
+    "",
+    opSignal,
+  );
   if (rawInstructions === undefined || opSignal.aborted) return undefined;
   const userInstructions = rawInstructions.trim().length > 0 ? rawInstructions : undefined;
 
@@ -1001,11 +1186,17 @@ async function runUpsertExpertEnvVar(
   opSignal: AbortSignal,
 ): Promise<CosmosExpert | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Setting Expert env vars requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Setting Expert env vars requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   const secretBox: { value: string | undefined } = { value: undefined };
-  const spec: TuiOnlyMutationSpec<void, { readonly expert: CosmosExpert; readonly varName: string }> = {
+  const spec: TuiOnlyMutationSpec<
+    void,
+    { readonly expert: CosmosExpert; readonly varName: string }
+  > = {
     channel: "tui-secret",
     actionLabel: "Set Cosmos Expert Environment Variable",
     prepare: async ({ signal }) => {
@@ -1014,9 +1205,15 @@ async function runUpsertExpertEnvVar(
       const varName = promptRes.prepared.name;
       secretBox.value = promptRes.prepared.value;
       promptRes.prepared.value = "";
-      const existingEnvField: ApprovalPromptField = existingNames.length > 0
-        ? { label: `Existing Env Vars (${existingNames.length})`, value: "", kind: "json", json: existingNames }
-        : { label: "Existing Env Vars", value: "0 (none)" };
+      const existingEnvField: ApprovalPromptField =
+        existingNames.length > 0
+          ? {
+              label: `Existing Env Vars (${existingNames.length})`,
+              value: "",
+              kind: "json",
+              json: existingNames,
+            }
+          : { label: "Existing Env Vars", value: "0 (none)" };
       return preparedMutation({
         prompt: {
           actionLabel: "Set Cosmos Expert Environment Variable",
@@ -1077,14 +1274,26 @@ async function runManageExpertEnvVars(
     `Manage Env Vars (names only): ${cleanOneLine(expert.config?.name || expert.expertId, expert.expertId, 40)}`,
     [
       { label: "Add / update env var (masked secret)", value: "upsert" },
-      { label: "Delete env var", description: `${existingNames.length} configured`, value: "delete" },
+      {
+        label: "Delete env var",
+        description: `${existingNames.length} configured`,
+        value: "delete",
+      },
       { label: "Back", value: "cancel" },
     ],
     { noun: "env var actions", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
   );
   if (!action || action === "cancel" || opSignal.aborted) return undefined;
   if (action === "upsert") {
-    return runUpsertExpertEnvVar(expert, expectedVersion, existingNames, transport, ctx, deps, opSignal);
+    return runUpsertExpertEnvVar(
+      expert,
+      expectedVersion,
+      existingNames,
+      transport,
+      ctx,
+      deps,
+      opSignal,
+    );
   }
   if (existingNames.length === 0) {
     ctx.ui?.notify?.("This Expert has no configured environment variables.", "info");
@@ -1101,7 +1310,11 @@ async function runManageExpertEnvVars(
     spec: manageExpertMutationSpec,
     input: {
       action: "patch",
-      patch: { expertId: expert.expertId, expectedResourceVersion: expectedVersion, envVarDeletes: [varName] },
+      patch: {
+        expertId: expert.expertId,
+        expectedResourceVersion: expectedVersion,
+        envVarDeletes: [varName],
+      },
       changedFields: ["envVarDeletes"],
       expectedResourceVersion: expectedVersion,
     },
@@ -1132,7 +1345,12 @@ type ExpertEditChoice =
   | "__apply__"
   | "__cancel__";
 
-const EXPERT_TEXT_FIELD_META: ReadonlyArray<{ key: ExpertTextField; label: string; multiline?: true; singleLine?: true }> = [
+const EXPERT_TEXT_FIELD_META: ReadonlyArray<{
+  key: ExpertTextField;
+  label: string;
+  multiline?: true;
+  singleLine?: true;
+}> = [
   { key: "name", label: "Name", singleLine: true },
   { key: "description", label: "Description", multiline: true },
   { key: "userInstructions", label: "User Instructions", multiline: true },
@@ -1168,7 +1386,9 @@ function collectExpertChangedFields(state: ExpertEditState): string[] {
     ...(state.stagedCloneRepos !== undefined ? ["cloneRepos"] : []),
     ...(state.stagedSkillPins !== undefined ? ["skillPins"] : []),
     ...(state.stagedTags !== undefined ? ["tags"] : []),
-    ...(state.stagedVmConfig !== undefined && Object.keys(state.stagedVmConfig).length > 0 ? ["vmConfig"] : []),
+    ...(state.stagedVmConfig !== undefined && Object.keys(state.stagedVmConfig).length > 0
+      ? ["vmConfig"]
+      : []),
   ];
 }
 
@@ -1182,10 +1402,17 @@ function buildExpertEditItems(state: ExpertEditState): Array<CosmosListItem<Expe
     ? `${pins.skillIds.length > 0 ? JSON.stringify(pins.skillIds) : "(none)"} (onlyPinned=${pins.onlyPinned ? "yes" : "no"})`
     : "(none)";
   const envNames = cfg?.vmConfig?.envVarNames ?? [];
-  const hasVmEdits = state.stagedVmConfig !== undefined && Object.keys(state.stagedVmConfig).length > 0;
+  const hasVmEdits =
+    state.stagedVmConfig !== undefined && Object.keys(state.stagedVmConfig).length > 0;
   return [
     ...(changedFields.length > 0
-      ? [{ label: `Apply changes (${changedFields.length})`, description: changedFields.join(", "), value: "__apply__" as const }]
+      ? [
+          {
+            label: `Apply changes (${changedFields.length})`,
+            description: changedFields.join(", "),
+            value: "__apply__" as const,
+          },
+        ]
       : []),
     ...EXPERT_TEXT_FIELD_META.map((field) => {
       const isChanged = state.stagedText[field.key] !== undefined;
@@ -1196,21 +1423,48 @@ function buildExpertEditItems(state: ExpertEditState): Array<CosmosListItem<Expe
         value: field.key,
       };
     }),
-    { label: `MCP config IDs${state.stagedMcpConfigIds !== undefined ? " *" : ""}`, description: ids.length > 0 ? JSON.stringify(ids) : "(none)", value: "mcpConfigIds" },
+    {
+      label: `MCP config IDs${state.stagedMcpConfigIds !== undefined ? " *" : ""}`,
+      description: ids.length > 0 ? JSON.stringify(ids) : "(none)",
+      value: "mcpConfigIds",
+    },
     { label: "Clear MCP config IDs", value: "clear_mcpConfigIds" },
-    { label: `Clone repos${state.stagedCloneRepos !== undefined ? " *" : ""}`, description: formatCloneReposSummary(state.stagedCloneRepos ?? cfg?.vmConfig?.cloneRepos), value: "cloneRepos" },
+    {
+      label: `Clone repos${state.stagedCloneRepos !== undefined ? " *" : ""}`,
+      description: formatCloneReposSummary(state.stagedCloneRepos ?? cfg?.vmConfig?.cloneRepos),
+      value: "cloneRepos",
+    },
     { label: "Clear clone repos", value: "clear_cloneRepos" },
-    { label: `Skill pins${state.stagedSkillPins !== undefined ? " *" : ""}`, description: pinsDesc, value: "skillPins" },
-    { label: "Skill pins: onlyPinned", description: pins?.onlyPinned ? "yes" : "no", value: "skillPins_onlyPinned" },
+    {
+      label: `Skill pins${state.stagedSkillPins !== undefined ? " *" : ""}`,
+      description: pinsDesc,
+      value: "skillPins",
+    },
+    {
+      label: "Skill pins: onlyPinned",
+      description: pins?.onlyPinned ? "yes" : "no",
+      value: "skillPins_onlyPinned",
+    },
     { label: "Clear skill pins", value: "clear_skillPins" },
-    { label: `Tags${state.stagedTags !== undefined ? " *" : ""}`, description: formatTagsSummary(state.stagedTags ?? cfg?.tags), value: "tags" },
+    {
+      label: `Tags${state.stagedTags !== undefined ? " *" : ""}`,
+      description: formatTagsSummary(state.stagedTags ?? cfg?.tags),
+      value: "tags",
+    },
     { label: "Clear tags", value: "clear_tags" },
     {
       label: `VM config (non-secret)${hasVmEdits ? " *" : ""}`,
-      description: hasVmEdits && state.stagedVmConfig ? Object.keys(state.stagedVmConfig).join(", ") : formatExpertTarget(state.currentExpert),
+      description:
+        hasVmEdits && state.stagedVmConfig
+          ? Object.keys(state.stagedVmConfig).join(", ")
+          : formatExpertTarget(state.currentExpert),
       value: "vmConfig",
     },
-    { label: "Manage env vars (TUI-only secret boundary)", description: envNames.length > 0 ? `names: ${envNames.join(", ")}` : "(none)", value: "envVars" },
+    {
+      label: "Manage env vars (TUI-only secret boundary)",
+      description: envNames.length > 0 ? `names: ${envNames.join(", ")}` : "(none)",
+      value: "envVars",
+    },
     { label: "Cancel", value: "__cancel__" },
   ];
 }
@@ -1223,37 +1477,63 @@ async function applyExpertStructuredChoice(
 ): Promise<boolean> {
   if (choice === "skillPins_onlyPinned") {
     const existing = state.stagedSkillPins ?? state.currentExpert.config?.skillPins;
-    const onlyPinned = await promptBooleanChoice(ctx, "Restrict to pinned skills only (onlyPinned)?", existing?.onlyPinned ?? false, opSignal);
+    const onlyPinned = await promptBooleanChoice(
+      ctx,
+      "Restrict to pinned skills only (onlyPinned)?",
+      existing?.onlyPinned ?? false,
+      opSignal,
+    );
     if (onlyPinned !== undefined && !opSignal.aborted) {
-      state.stagedSkillPins = { skillIds: existing?.skillIds ? [...existing.skillIds] : [], onlyPinned };
+      state.stagedSkillPins = {
+        skillIds: existing?.skillIds ? [...existing.skillIds] : [],
+        onlyPinned,
+      };
     }
     return true;
   }
   const titleMap = {
     mcpConfigIds: "MCP config IDs (one ID per line; empty/unchanged keeps current)",
-    cloneRepos: "Clone repos (JSON array of { owner, name, branch? }; empty/unchanged keeps current)",
+    cloneRepos:
+      "Clone repos (JSON array of { owner, name, branch? }; empty/unchanged keeps current)",
     skillPins: "Skill pin IDs (one ID per line; empty/unchanged keeps current)",
     tags: "Tags (JSON object of string values; empty/unchanged keeps current)",
   } as const;
-  const prefill = choice === "mcpConfigIds"
-    ? (state.stagedMcpConfigIds ?? state.currentExpert.config?.mcpConfigIds ?? []).join("\n")
-    : choice === "cloneRepos"
-      ? JSON.stringify(state.stagedCloneRepos ?? state.currentExpert.config?.vmConfig?.cloneRepos ?? [], null, 2)
-      : choice === "skillPins"
-        ? ((state.stagedSkillPins ?? state.currentExpert.config?.skillPins)?.skillIds ?? []).join("\n")
-        : JSON.stringify(state.stagedTags ?? state.currentExpert.config?.tags ?? {}, null, 2);
-  const editorRes = await promptStructuredEditor(ctx, titleMap[choice], prefill, opSignal, { blankIsUnchanged: true });
+  const prefill =
+    choice === "mcpConfigIds"
+      ? (state.stagedMcpConfigIds ?? state.currentExpert.config?.mcpConfigIds ?? []).join("\n")
+      : choice === "cloneRepos"
+        ? JSON.stringify(
+            state.stagedCloneRepos ?? state.currentExpert.config?.vmConfig?.cloneRepos ?? [],
+            null,
+            2,
+          )
+        : choice === "skillPins"
+          ? ((state.stagedSkillPins ?? state.currentExpert.config?.skillPins)?.skillIds ?? []).join(
+              "\n",
+            )
+          : JSON.stringify(state.stagedTags ?? state.currentExpert.config?.tags ?? {}, null, 2);
+  const editorRes = await promptStructuredEditor(ctx, titleMap[choice], prefill, opSignal, {
+    blankIsUnchanged: true,
+  });
   if (opSignal.aborted) return false;
   if (editorRes.kind !== "value") return true;
   try {
-    if (choice === "mcpConfigIds") state.stagedMcpConfigIds = parseLineIdList(editorRes.value, "mcpConfigIds");
-    else if (choice === "cloneRepos") state.stagedCloneRepos = parseCloneReposJsonInput(editorRes.value);
+    if (choice === "mcpConfigIds")
+      state.stagedMcpConfigIds = parseLineIdList(editorRes.value, "mcpConfigIds");
+    else if (choice === "cloneRepos")
+      state.stagedCloneRepos = parseCloneReposJsonInput(editorRes.value);
     else if (choice === "tags") state.stagedTags = parseTagsInput(editorRes.value);
     else {
       const skillIds = parseLineIdList(editorRes.value, "skillPins.skillIds");
       const existing = state.stagedSkillPins ?? state.currentExpert.config?.skillPins;
-      const onlyPinned = await promptBooleanChoice(ctx, "Restrict to pinned skills only (onlyPinned)?", existing?.onlyPinned ?? false, opSignal);
-      if (onlyPinned !== undefined && !opSignal.aborted) state.stagedSkillPins = { skillIds, onlyPinned };
+      const onlyPinned = await promptBooleanChoice(
+        ctx,
+        "Restrict to pinned skills only (onlyPinned)?",
+        existing?.onlyPinned ?? false,
+        opSignal,
+      );
+      if (onlyPinned !== undefined && !opSignal.aborted)
+        state.stagedSkillPins = { skillIds, onlyPinned };
     }
   } catch (err) {
     ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
@@ -1270,7 +1550,14 @@ async function applyExpertEditChoice(
   opSignal: AbortSignal,
 ): Promise<boolean> {
   if (choice === "envVars") {
-    const updated = await runManageExpertEnvVars(state.currentExpert, state.expectedVersion, transport, ctx, deps, opSignal);
+    const updated = await runManageExpertEnvVars(
+      state.currentExpert,
+      state.expectedVersion,
+      transport,
+      ctx,
+      deps,
+      opSignal,
+    );
     if (updated) {
       state.currentExpert = updated;
       if (updated.resourceVersion !== undefined) state.expectedVersion = updated.resourceVersion;
@@ -1278,15 +1565,38 @@ async function applyExpertEditChoice(
     return true;
   }
   if (choice === "vmConfig") {
-    const nextVm = await editVmConfigSubmenu(ctx, state.stagedVmConfig ?? {}, state.currentExpert.config, opSignal);
+    const nextVm = await editVmConfigSubmenu(
+      ctx,
+      state.stagedVmConfig ?? {},
+      state.currentExpert.config,
+      opSignal,
+    );
     if (nextVm) state.stagedVmConfig = Object.keys(nextVm).length > 0 ? nextVm : undefined;
     return true;
   }
-  if (choice === "clear_mcpConfigIds") { state.stagedMcpConfigIds = []; return true; }
-  if (choice === "clear_cloneRepos") { state.stagedCloneRepos = []; return true; }
-  if (choice === "clear_skillPins") { state.stagedSkillPins = { skillIds: [], onlyPinned: false }; return true; }
-  if (choice === "clear_tags") { state.stagedTags = {}; return true; }
-  if (choice === "mcpConfigIds" || choice === "cloneRepos" || choice === "skillPins" || choice === "skillPins_onlyPinned" || choice === "tags") {
+  if (choice === "clear_mcpConfigIds") {
+    state.stagedMcpConfigIds = [];
+    return true;
+  }
+  if (choice === "clear_cloneRepos") {
+    state.stagedCloneRepos = [];
+    return true;
+  }
+  if (choice === "clear_skillPins") {
+    state.stagedSkillPins = { skillIds: [], onlyPinned: false };
+    return true;
+  }
+  if (choice === "clear_tags") {
+    state.stagedTags = {};
+    return true;
+  }
+  if (
+    choice === "mcpConfigIds" ||
+    choice === "cloneRepos" ||
+    choice === "skillPins" ||
+    choice === "skillPins_onlyPinned" ||
+    choice === "tags"
+  ) {
     return applyExpertStructuredChoice(ctx, state, choice, opSignal);
   }
   const meta = EXPERT_TEXT_FIELD_META.find((f) => f.key === choice);
@@ -1295,7 +1605,13 @@ async function applyExpertEditChoice(
   const prefill = state.stagedText[choice] ?? currentText[choice];
   let raw: string | undefined;
   if (meta.multiline) {
-    const editorRes = await promptStructuredEditor(ctx, `Edit ${meta.label} (empty or unchanged leaves unchanged)`, prefill, opSignal, { blankIsUnchanged: true });
+    const editorRes = await promptStructuredEditor(
+      ctx,
+      `Edit ${meta.label} (empty or unchanged leaves unchanged)`,
+      prefill,
+      opSignal,
+      { blankIsUnchanged: true },
+    );
     if (opSignal.aborted) return false;
     if (editorRes.kind !== "value") return true;
     raw = editorRes.value;
@@ -1313,9 +1629,9 @@ async function applyExpertEditChoice(
   try {
     const nextValue = meta.singleLine
       ? validateSingleLineInput(raw, meta.label, {
-        required: true,
-        ...(choice === "name" ? { maxLength: MAX_AGENT_NAME_CHARS, displayName: true } : {}),
-      })
+          required: true,
+          ...(choice === "name" ? { maxLength: MAX_AGENT_NAME_CHARS, displayName: true } : {}),
+        })
       : raw;
     if (nextValue === currentText[choice]) delete state.stagedText[choice];
     else state.stagedText[choice] = nextValue;
@@ -1336,7 +1652,10 @@ export async function runEditExpert(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Editing a Cosmos Expert requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Editing a Cosmos Expert requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   if (expert.resourceVersion === undefined) {
@@ -1351,7 +1670,8 @@ export async function runEditExpert(
     stagedText: {},
   };
   for (;;) {
-    const currentName = state.currentExpert.config?.name || state.currentExpert.slug || state.currentExpert.expertId;
+    const currentName =
+      state.currentExpert.config?.name || state.currentExpert.slug || state.currentExpert.expertId;
     const choice = await pickFromList<ExpertEditChoice>(
       ctx,
       `Edit Expert: ${cleanOneLine(currentName, state.currentExpert.expertId, 40)}`,
@@ -1371,20 +1691,33 @@ export async function runEditExpert(
     expertId: state.currentExpert.expertId,
     expectedResourceVersion: state.expectedVersion,
     ...(state.stagedText.name !== undefined ? { name: state.stagedText.name } : {}),
-    ...(state.stagedText.description !== undefined ? { description: state.stagedText.description } : {}),
-    ...(state.stagedText.userInstructions !== undefined ? { userInstructions: state.stagedText.userInstructions } : {}),
+    ...(state.stagedText.description !== undefined
+      ? { description: state.stagedText.description }
+      : {}),
+    ...(state.stagedText.userInstructions !== undefined
+      ? { userInstructions: state.stagedText.userInstructions }
+      : {}),
     ...(state.stagedText.model !== undefined ? { model: state.stagedText.model } : {}),
-    ...(state.stagedText.reasoningEffort !== undefined ? { reasoningEffort: state.stagedText.reasoningEffort } : {}),
+    ...(state.stagedText.reasoningEffort !== undefined
+      ? { reasoningEffort: state.stagedText.reasoningEffort }
+      : {}),
     ...(state.stagedMcpConfigIds !== undefined ? { mcpConfigIds: state.stagedMcpConfigIds } : {}),
     ...(state.stagedCloneRepos !== undefined ? { cloneRepos: state.stagedCloneRepos } : {}),
     ...(state.stagedSkillPins !== undefined ? { skillPins: state.stagedSkillPins } : {}),
     ...(state.stagedTags !== undefined ? { tags: state.stagedTags } : {}),
-    ...(state.stagedVmConfig !== undefined && Object.keys(state.stagedVmConfig).length > 0 ? { vmConfig: state.stagedVmConfig } : {}),
+    ...(state.stagedVmConfig !== undefined && Object.keys(state.stagedVmConfig).length > 0
+      ? { vmConfig: state.stagedVmConfig }
+      : {}),
     signal: opSignal,
   };
   await runUiMutation({
     spec: manageExpertMutationSpec,
-    input: { action: "patch", patch, changedFields, expectedResourceVersion: state.expectedVersion },
+    input: {
+      action: "patch",
+      patch,
+      changedFields,
+      expectedResourceVersion: state.expectedVersion,
+    },
     deps,
     ctx,
     transport,
@@ -1406,7 +1739,10 @@ export async function runDeleteExpertFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Deleting a Cosmos Expert requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Deleting a Cosmos Expert requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -1447,7 +1783,10 @@ export async function runRestoreExpertFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Restoring a Cosmos Expert requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Restoring a Cosmos Expert requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -1501,7 +1840,10 @@ export async function runCreateResidentFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<CosmosResident | undefined> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Creating a Cosmos Resident requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Creating a Cosmos Resident requires an interactive TUI main session.",
+      "warning",
+    );
     return undefined;
   }
   const settings = deps.loadSettings(ctx);
@@ -1516,19 +1858,38 @@ export async function runCreateResidentFlow(
     displayName: true,
   });
   if (name === undefined) return undefined;
-  const expertId = await pickBoundExpertId(transport, ctx, resolveUiSpaceId(settings, deps.runtime), opSignal);
+  const expertId = await pickBoundExpertId(
+    transport,
+    ctx,
+    resolveUiSpaceId(settings, deps.runtime),
+    opSignal,
+  );
   if (!expertId || opSignal.aborted) return undefined;
-  const rawDesc = await promptTextContent(ctx, "Resident description (optional — empty to skip)", "", opSignal);
+  const rawDesc = await promptTextContent(
+    ctx,
+    "Resident description (optional — empty to skip)",
+    "",
+    opSignal,
+  );
   if (rawDesc === undefined || opSignal.aborted) return undefined;
-  const rawInitial = await promptTextContent(ctx, "Initial message (optional — empty to skip)", "", opSignal);
+  const rawInitial = await promptTextContent(
+    ctx,
+    "Initial message (optional — empty to skip)",
+    "",
+    opSignal,
+  );
   if (rawInitial === undefined || opSignal.aborted) return undefined;
   const overridesRes = await promptOptionalResidentOverrides(ctx, opSignal);
   if (overridesRes.cancelled || opSignal.aborted) return undefined;
-  const tagsRes = await promptOptionalLineInput(ctx, "Tags (optional JSON object — empty to skip)", {
-    signal: opSignal,
-    validate: false,
-    blankAsEmpty: true,
-  });
+  const tagsRes = await promptOptionalLineInput(
+    ctx,
+    "Tags (optional JSON object — empty to skip)",
+    {
+      signal: opSignal,
+      validate: false,
+      blankAsEmpty: true,
+    },
+  );
   if (tagsRes.cancelled) return undefined;
   let tags: Record<string, string> | undefined;
   if (tagsRes.value) {
@@ -1590,7 +1951,9 @@ interface ResidentEditDraft {
 }
 
 function collectResidentChangedFields(draft: ResidentEditDraft): string[] {
-  return Object.entries(draft).filter(([, v]) => v !== undefined).map(([k]) => k);
+  return Object.entries(draft)
+    .filter(([, v]) => v !== undefined)
+    .map(([k]) => k);
 }
 
 function buildResidentEditItems(
@@ -1601,16 +1964,54 @@ function buildResidentEditItems(
   const changed = collectResidentChangedFields(draft);
   return [
     ...(changed.length > 0
-      ? [{ label: `Apply changes (${changed.length})`, description: changed.join(", "), value: "__apply__" as const }]
+      ? [
+          {
+            label: `Apply changes (${changed.length})`,
+            description: changed.join(", "),
+            value: "__apply__" as const,
+          },
+        ]
       : []),
-    { label: `Scope${draft.scope !== undefined ? " *" : ""}`, description: draft.scope ?? fresh.scope, value: "scope" },
-    { label: `Name${draft.name !== undefined ? " *" : ""}`, description: draft.name ?? cfg?.name ?? "(empty)", value: "name" },
-    { label: `Description${draft.description !== undefined ? " *" : ""}`, description: cleanOneLine(draft.description ?? cfg?.description, "(empty)", 80), value: "description" },
-    { label: `Bound Expert ID${draft.expertId !== undefined ? " *" : ""}`, description: draft.expertId ?? cfg?.expertId ?? "(none)", value: "expertId" },
-    { label: `Initial Message${draft.initialMessage !== undefined ? " *" : ""}`, description: cleanOneLine(draft.initialMessage ?? cfg?.initialMessage, "(empty)", 80), value: "initialMessage" },
-    { label: `Overrides${draft.overrides !== undefined ? " *" : ""}`, description: describeOverridesPreview(cfg?.overrides, draft.overrides), value: "overrides" },
-    { label: `Slack Presence${draft.presence !== undefined ? " *" : ""}`, description: describePresencePreview(cfg?.presence, draft.presence), value: "presence" },
-    { label: `Tags${draft.tags !== undefined ? " *" : ""}`, description: formatTagsSummary(draft.tags ?? cfg?.tags), value: "tags" },
+    {
+      label: `Scope${draft.scope !== undefined ? " *" : ""}`,
+      description: draft.scope ?? fresh.scope,
+      value: "scope",
+    },
+    {
+      label: `Name${draft.name !== undefined ? " *" : ""}`,
+      description: draft.name ?? cfg?.name ?? "(empty)",
+      value: "name",
+    },
+    {
+      label: `Description${draft.description !== undefined ? " *" : ""}`,
+      description: cleanOneLine(draft.description ?? cfg?.description, "(empty)", 80),
+      value: "description",
+    },
+    {
+      label: `Bound Expert ID${draft.expertId !== undefined ? " *" : ""}`,
+      description: draft.expertId ?? cfg?.expertId ?? "(none)",
+      value: "expertId",
+    },
+    {
+      label: `Initial Message${draft.initialMessage !== undefined ? " *" : ""}`,
+      description: cleanOneLine(draft.initialMessage ?? cfg?.initialMessage, "(empty)", 80),
+      value: "initialMessage",
+    },
+    {
+      label: `Overrides${draft.overrides !== undefined ? " *" : ""}`,
+      description: describeOverridesPreview(cfg?.overrides, draft.overrides),
+      value: "overrides",
+    },
+    {
+      label: `Slack Presence${draft.presence !== undefined ? " *" : ""}`,
+      description: describePresencePreview(cfg?.presence, draft.presence),
+      value: "presence",
+    },
+    {
+      label: `Tags${draft.tags !== undefined ? " *" : ""}`,
+      description: formatTagsSummary(draft.tags ?? cfg?.tags),
+      value: "tags",
+    },
     { label: "Clear tags", value: "clear_tags" },
     { label: "Cancel", value: "__cancel__" },
   ];
@@ -1632,7 +2033,13 @@ async function applyResidentEditChoice(
     return true;
   }
   if (picked === "expertId") {
-    const next = await pickBoundExpertId(transport, ctx, spaceId, opSignal, draft.expertId ?? cfg?.expertId);
+    const next = await pickBoundExpertId(
+      transport,
+      ctx,
+      spaceId,
+      opSignal,
+      draft.expertId ?? cfg?.expertId,
+    );
     if (next) draft.expertId = next === cfg?.expertId ? undefined : next;
     return true;
   }
@@ -1642,11 +2049,19 @@ async function applyResidentEditChoice(
     return true;
   }
   if (picked === "presence") {
-    const res = await editResidentSlackPresenceSubmenu(ctx, cfg?.presence, draft.presence, opSignal);
+    const res = await editResidentSlackPresenceSubmenu(
+      ctx,
+      cfg?.presence,
+      draft.presence,
+      opSignal,
+    );
     if (res) draft.presence = res.value;
     return true;
   }
-  if (picked === "clear_tags") { draft.tags = {}; return true; }
+  if (picked === "clear_tags") {
+    draft.tags = {};
+    return true;
+  }
   if (picked === "tags") {
     const editorRes = await promptStructuredEditor(
       ctx,
@@ -1657,13 +2072,23 @@ async function applyResidentEditChoice(
     );
     if (opSignal.aborted) return false;
     if (editorRes.kind !== "value") return true;
-    try { draft.tags = parseTagsInput(editorRes.value); } catch (err) { ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning"); }
+    try {
+      draft.tags = parseTagsInput(editorRes.value);
+    } catch (err) {
+      ctx.ui?.notify?.(sanitizeCosmosErrorMessage(err), "warning");
+    }
     return true;
   }
   if (picked === "description" || picked === "initialMessage") {
     const baseVal = (picked === "description" ? cfg?.description : cfg?.initialMessage) ?? "";
     const curVal = (picked === "description" ? draft.description : draft.initialMessage) ?? baseVal;
-    const editorRes = await promptStructuredEditor(ctx, `Edit ${picked === "description" ? "Description" : "Initial Message"} (empty or unchanged leaves unchanged)`, curVal, opSignal, { blankIsUnchanged: true });
+    const editorRes = await promptStructuredEditor(
+      ctx,
+      `Edit ${picked === "description" ? "Description" : "Initial Message"} (empty or unchanged leaves unchanged)`,
+      curVal,
+      opSignal,
+      { blankIsUnchanged: true },
+    );
     if (opSignal.aborted) return false;
     if (editorRes.kind !== "value") return true;
     const next = editorRes.value === baseVal ? undefined : editorRes.value;
@@ -1680,7 +2105,8 @@ async function applyResidentEditChoice(
     displayName: true,
   });
   if (nameRes.cancelled) return false;
-  if (nameRes.value !== undefined) draft.name = nameRes.value === cfg?.name ? undefined : nameRes.value;
+  if (nameRes.value !== undefined)
+    draft.name = nameRes.value === cfg?.name ? undefined : nameRes.value;
   return true;
 }
 
@@ -1695,7 +2121,10 @@ export async function runEditResidentFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Editing a Cosmos Resident requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Editing a Cosmos Resident requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -1704,7 +2133,8 @@ export async function runEditResidentFlow(
   try {
     fresh = await getResident(transport, residentId, opSignal);
   } catch (err) {
-    if (!opSignal.aborted) ctx.ui?.notify?.(`Could not load Resident: ${sanitizeCosmosErrorMessage(err)}`, "error");
+    if (!opSignal.aborted)
+      ctx.ui?.notify?.(`Could not load Resident: ${sanitizeCosmosErrorMessage(err)}`, "error");
     return;
   }
   if (opSignal.aborted) return;
@@ -1724,7 +2154,8 @@ export async function runEditResidentFlow(
     );
     if (!picked || picked === "__cancel__" || opSignal.aborted) return;
     if (picked === "__apply__") break;
-    if (!(await applyResidentEditChoice(ctx, transport, fresh, spaceId, draft, picked, opSignal))) return;
+    if (!(await applyResidentEditChoice(ctx, transport, fresh, spaceId, draft, picked, opSignal)))
+      return;
   }
   const changedFields = collectResidentChangedFields(draft);
   if (changedFields.length === 0) {
@@ -1739,7 +2170,12 @@ export async function runEditResidentFlow(
   };
   await runUiMutation({
     spec: manageResidentMutationSpec,
-    input: { action: "update", update: params, changedFields, expectedResourceVersion: expectedVersion },
+    input: {
+      action: "update",
+      update: params,
+      changedFields,
+      expectedResourceVersion: expectedVersion,
+    },
     deps,
     ctx,
     transport,
@@ -1759,7 +2195,10 @@ export async function runViewResidentVersionsFlow(
 ): Promise<void> {
   const settings = deps.loadSettings(ctx);
   const transport = await deps.getTransport(ctx, settings);
-  const res = await listResidentVersions(transport, { residentId: resident.residentId, signal: opSignal });
+  const res = await listResidentVersions(transport, {
+    residentId: resident.residentId,
+    signal: opSignal,
+  });
   if (opSignal.aborted) return;
   if (res.versions.length === 0) {
     ctx.ui?.notify?.("No version history found for this Resident.", "info");
@@ -1817,7 +2256,10 @@ export async function runDeleteResidentFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Deleting a Cosmos Resident requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Deleting a Cosmos Resident requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -1882,7 +2324,10 @@ export async function runRestoreResidentFlow(
   opSignal: AbortSignal = deps.runtime.getLifecycleSignal(),
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Restoring a Cosmos Resident requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Restoring a Cosmos Resident requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const settings = deps.loadSettings(ctx);
@@ -1960,12 +2405,14 @@ export async function runExpertVersionHistory(
   });
 }
 
-
 export interface ExpertsResidentsFlowsDeps {
   pi: CosmosCommandApiLike;
   runtime: CosmosUiRuntime;
   loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
   startBackgroundPoll: NonNullable<CosmosUiFlowDeps["startBackgroundPoll"]>;
   flowDeps: CosmosUiFlowDeps;
   attachedHint: string;
@@ -1974,7 +2421,11 @@ export interface ExpertsResidentsFlowsDeps {
     title: string,
     signal: AbortSignal,
   ) => Promise<string | undefined>;
-  attachSession: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
+  attachSession: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
   showSessionActions: (
     ctx: CosmosCommandContextLike,
     agentOrId: string | CosmosAgent | Pick<CosmosAgent, "agentId" | "agentName" | "archived">,
@@ -2012,16 +2463,34 @@ function attachAndPollLaunchedExpert(
   const attachRes = trySaveAttachment(pi, attachEntry, runtime.onAttachment);
   if (attachRes.error && !attachRes.saved) runtime.onAttachment?.(attachEntry);
   if (attachRes.error) {
-    ctx.ui?.notify?.(`Launched Cosmos session ${cleanOneLine(created.agentId)} (Attach warning: ${attachRes.error}).`, "warning");
+    ctx.ui?.notify?.(
+      `Launched Cosmos session ${cleanOneLine(created.agentId)} (Attach warning: ${attachRes.error}).`,
+      "warning",
+    );
   }
-  postCosmosNotice(pi, ctx, `Launched Cosmos session ${cleanOneLine(created.agentId)} (cosmos:session/${cleanOneLine(created.agentId)}). ${attachedHint}`);
+  postCosmosNotice(
+    pi,
+    ctx,
+    `Launched Cosmos session ${cleanOneLine(created.agentId)} (cosmos:session/${cleanOneLine(created.agentId)}). ${attachedHint}`,
+  );
   if (typeof pi.sendMessage === "function") {
-    pi.sendMessage({ customType: "cosmos-user", content: sanitizeForDisplay(message), display: true, excludeFromContext: true }, { triggerTurn: false });
+    pi.sendMessage(
+      {
+        customType: "cosmos-user",
+        content: sanitizeForDisplay(message),
+        display: true,
+        excludeFromContext: true,
+      },
+      { triggerTurn: false },
+    );
   }
   if (!freshSettings.defaultWaitForCompletion || opSignal.aborted) return;
   const lease = runtime.turnLock.tryAcquire(created.agentId, opSignal);
   if (!lease) {
-    ctx.ui?.notify?.(`Launched Cosmos session ${cleanOneLine(created.agentId)}, but skipped background polling because another attached turn is active.`, "info");
+    ctx.ui?.notify?.(
+      `Launched Cosmos session ${cleanOneLine(created.agentId)}, but skipped background polling because another attached turn is active.`,
+      "info",
+    );
     return;
   }
   startBackgroundPoll({
@@ -2048,7 +2517,10 @@ async function runLaunchExpertFlow(
 ): Promise<void> {
   const initialSettings = deps.loadSettings(ctx);
   const earlyBlock = checkCosmosToolCall("cosmos_run_expert", ctx, initialSettings);
-  if (earlyBlock) { ctx.ui?.notify?.(earlyBlock.reason, "warning"); return; }
+  if (earlyBlock) {
+    ctx.ui?.notify?.(earlyBlock.reason, "warning");
+    return;
+  }
   const promptLabel = cleanOneLine(initialLabel || expertId, expertId, 60);
   const message = await deps.promptMessage(ctx, `Prompt for ${promptLabel}`, opSignal);
   if (!message || opSignal.aborted) return;
@@ -2057,11 +2529,16 @@ async function runLaunchExpertFlow(
   if (opSignal.aborted) return;
   const freshSettings = deps.loadSettings(ctx);
   const recheckBlock = checkCosmosToolCall("cosmos_run_expert", ctx, freshSettings);
-  if (recheckBlock) { ctx.ui?.notify?.(recheckBlock.reason, "warning"); return; }
-  const effectiveSpaceId = expert.spaceSummary?.spaceId || resolveUiSpaceId(freshSettings, deps.runtime);
+  if (recheckBlock) {
+    ctx.ui?.notify?.(recheckBlock.reason, "warning");
+    return;
+  }
+  const effectiveSpaceId =
+    expert.spaceSummary?.spaceId || resolveUiSpaceId(freshSettings, deps.runtime);
   const createOutcome = await runDirectUiAction({
     actionLabel: "Launch Cosmos Expert",
-    ambiguousNote: "a Cosmos session may already have been created; check /cosmos sessions before retrying",
+    ambiguousNote:
+      "a Cosmos session may already have been created; check /cosmos sessions before retrying",
     ctx,
     opSignal,
     run: () =>
@@ -2077,10 +2554,23 @@ async function runLaunchExpertFlow(
   if (!createOutcome.ok) return;
   const created = createOutcome.value;
   if (opSignal.aborted) {
-    ctx.ui?.notify?.(`Launched Cosmos session ${cleanOneLine(created.agentId)}, but it was NOT attached because the session transitioned or detached.`, "warning");
+    ctx.ui?.notify?.(
+      `Launched Cosmos session ${cleanOneLine(created.agentId)}, but it was NOT attached because the session transitioned or detached.`,
+      "warning",
+    );
     return;
   }
-  attachAndPollLaunchedExpert(deps, ctx, transport, expert, effectiveSpaceId, created, message, freshSettings, opSignal);
+  attachAndPollLaunchedExpert(
+    deps,
+    ctx,
+    transport,
+    expert,
+    effectiveSpaceId,
+    created,
+    message,
+    freshSettings,
+    opSignal,
+  );
 }
 
 async function runResidentMutationFlow(
@@ -2093,7 +2583,10 @@ async function runResidentMutationFlow(
   const toolName = action === "start_resident" ? "cosmos_start_resident" : "cosmos_stop_resident";
   const initialSettings = deps.loadSettings(ctx);
   const earlyBlock = checkCosmosToolCall(toolName, ctx, initialSettings);
-  if (earlyBlock) { ctx.ui?.notify?.(earlyBlock.reason, "warning"); return; }
+  if (earlyBlock) {
+    ctx.ui?.notify?.(earlyBlock.reason, "warning");
+    return;
+  }
   if (action === "start_resident") {
     await runUiMutation({
       spec: startResidentMutationSpec,
@@ -2104,7 +2597,9 @@ async function runResidentMutationFlow(
       gateToolName: toolName,
       opSignal,
       notifyMessage: (started) => {
-        const agentSuffix = started.agent?.agentId ? ` (session: ${cleanOneLine(started.agent.agentId)})` : "";
+        const agentSuffix = started.agent?.agentId
+          ? ` (session: ${cleanOneLine(started.agent.agentId)})`
+          : "";
         return `Started Resident ${cleanOneLine(started.resident.residentId)}${agentSuffix}.`;
       },
     });
@@ -2133,18 +2628,36 @@ async function pickExpertForBrowse(
   let includeDeleted = false;
   let query = initialQuery;
   for (;;) {
-    const { experts, truncated } = await loadAllExperts(transport, spaceId, opSignal, includeDeleted);
+    const { experts, truncated } = await loadAllExperts(
+      transport,
+      spaceId,
+      opSignal,
+      includeDeleted,
+    );
     if (opSignal.aborted) return undefined;
     if (truncated) {
-      ctx.ui?.notify?.(`Expert list truncated after ${MAX_EXPERT_PAGES} pages; filter or enter ID directly if missing.`, "warning");
+      ctx.ui?.notify?.(
+        `Expert list truncated after ${MAX_EXPERT_PAGES} pages; filter or enter ID directly if missing.`,
+        "warning",
+      );
     }
     const canMutate = isInteractiveTuiMainSession(ctx);
     const listItems: Array<CosmosListItem<CosmosExpert | "__create__" | "__toggle_deleted__">> = [
       ...experts.map(formatExpertListItem),
-      ...(canMutate ? [{ label: "Create new expert", description: "Create a new USER or TENANT Expert", value: "__create__" as const }] : []),
+      ...(canMutate
+        ? [
+            {
+              label: "Create new expert",
+              description: "Create a new USER or TENANT Expert",
+              value: "__create__" as const,
+            },
+          ]
+        : []),
       {
         label: includeDeleted ? "Hide deleted experts" : "Include deleted experts",
-        description: includeDeleted ? "Currently showing deleted experts" : "Show soft-deleted experts for restore",
+        description: includeDeleted
+          ? "Currently showing deleted experts"
+          : "Show soft-deleted experts for restore",
         value: "__toggle_deleted__" as const,
       },
     ];
@@ -2156,8 +2669,15 @@ async function pickExpertForBrowse(
       { noun: "experts", initialQuery: query, signal: opSignal },
     );
     if (!selection || opSignal.aborted) return undefined;
-    if (selection === "__toggle_deleted__") { includeDeleted = !includeDeleted; query = undefined; continue; }
-    if (selection === "__create__") { await runCreateExpertFlow(ctx, deps.flowDeps, opSignal); return undefined; }
+    if (selection === "__toggle_deleted__") {
+      includeDeleted = !includeDeleted;
+      query = undefined;
+      continue;
+    }
+    if (selection === "__create__") {
+      await runCreateExpertFlow(ctx, deps.flowDeps, opSignal);
+      return undefined;
+    }
     return selection;
   }
 }
@@ -2180,7 +2700,10 @@ async function browseExpertsFlow(
   const canMutate = isInteractiveTuiMainSession(ctx);
   const isDeleted = Boolean(detail.deletedAt);
   const extraActions = isDeleted
-    ? [...(canMutate ? [{ label: "Restore expert", value: "restore" }] : []), { label: "Version history", value: "versions" }]
+    ? [
+        ...(canMutate ? [{ label: "Restore expert", value: "restore" }] : []),
+        { label: "Version history", value: "versions" },
+      ]
     : canMutate
       ? [
           { label: "Launch with custom target", value: "custom_target" },
@@ -2192,22 +2715,47 @@ async function browseExpertsFlow(
       : [{ label: "Version history", value: "versions" }];
   const action = await showDetailCard(ctx, {
     title: `Expert: ${cleanOneLine(expertLabel, detail.expertId, 50)}`,
-    lines: isDeleted ? [`Status: DELETED (${cleanOneLine(detail.deletedAt, "", 40)})`, ...cardLines] : cardLines,
+    lines: isDeleted
+      ? [`Status: DELETED (${cleanOneLine(detail.deletedAt, "", 40)})`, ...cardLines]
+      : cardLines,
     ...(!isDeleted && canMutate ? { acceptLabel: "Launch Expert" } : {}),
     extraActions,
     backLabel: "Back",
     signal: opSignal,
   });
   if (opSignal.aborted || action === "back") return;
-  if (action === "versions") { await runExpertVersionHistory(detail, ctx, deps.flowDeps, opSignal); return; }
+  if (action === "versions") {
+    await runExpertVersionHistory(detail, ctx, deps.flowDeps, opSignal);
+    return;
+  }
   if (!canMutate) return;
-  if (action === "restore") { await runRestoreExpertFlow(detail, ctx, deps.flowDeps, opSignal); return; }
-  if (action === "delete") { await runDeleteExpertFlow(detail, ctx, deps.flowDeps, opSignal); return; }
-  if (action === "accept") { await runLaunchExpertFlow(deps, ctx, detail.expertId, opSignal, expertLabel); return; }
-  if (action === "subagent") { await runLaunchExpertAsSubagent(detail, { deps: deps.flowDeps, ctx, opSignal }); return; }
-  if (action === "edit") { await runEditExpert(detail, ctx, deps.flowDeps, opSignal); return; }
+  if (action === "restore") {
+    await runRestoreExpertFlow(detail, ctx, deps.flowDeps, opSignal);
+    return;
+  }
+  if (action === "delete") {
+    await runDeleteExpertFlow(detail, ctx, deps.flowDeps, opSignal);
+    return;
+  }
+  if (action === "accept") {
+    await runLaunchExpertFlow(deps, ctx, detail.expertId, opSignal, expertLabel);
+    return;
+  }
+  if (action === "subagent") {
+    await runLaunchExpertAsSubagent(detail, { deps: deps.flowDeps, ctx, opSignal });
+    return;
+  }
+  if (action === "edit") {
+    await runEditExpert(detail, ctx, deps.flowDeps, opSignal);
+    return;
+  }
   if (action === "custom_target") {
-    const routingTarget = await pickExecutionTarget(deps.flowDeps, ctx, opSignal, detail.spaceSummary?.spaceId || spaceId);
+    const routingTarget = await pickExecutionTarget(
+      deps.flowDeps,
+      ctx,
+      opSignal,
+      detail.spaceSummary?.spaceId || spaceId,
+    );
     if (!routingTarget || opSignal.aborted) return;
     await runLaunchExpertFlow(deps, ctx, detail.expertId, opSignal, expertLabel, routingTarget);
   }
@@ -2246,7 +2794,11 @@ async function pickResidentForBrowse(
 ): Promise<CosmosResident | undefined> {
   let includeDeleted = false;
   for (;;) {
-    const res = await listResidents(transport, { spaceId, ...(includeDeleted ? { includeDeleted: true } : {}), signal: opSignal });
+    const res = await listResidents(transport, {
+      spaceId,
+      ...(includeDeleted ? { includeDeleted: true } : {}),
+      signal: opSignal,
+    });
     if (opSignal.aborted) return undefined;
     if (res.unavailable) {
       ctx.ui?.notify?.("Cosmos Residents are disabled or unavailable on this tenant.", "info");
@@ -2255,15 +2807,25 @@ async function pickResidentForBrowse(
     const canMutate = isInteractiveTuiMainSession(ctx);
     const listItems: Array<CosmosListItem<CosmosResident | "__create__" | "__toggle_deleted__">> = [
       ...res.residents.map((resident) => ({
-        label: `${cleanOneLine(resident.config?.name, resident.residentId, 50)} [${resident.deletedAt ? "deleted" : (resident.currentAgentId ? "running" : "idle")}]`,
+        label: `${cleanOneLine(resident.config?.name, resident.residentId, 50)} [${resident.deletedAt ? "deleted" : resident.currentAgentId ? "running" : "idle"}]`,
         description: `${resident.deletedAt ? "DELETED · " : ""}${resident.scope}${resident.config?.expertId ? ` · expert:${cleanOneLine(resident.config.expertId)}` : ""}`,
         searchText: `${resident.residentId} ${resident.config?.name ?? ""} ${resident.config?.expertId ?? ""}`,
         value: resident,
       })),
-      ...(canMutate ? [{ label: "Create new resident", description: "Create a new USER or TENANT Resident", value: "__create__" as const }] : []),
+      ...(canMutate
+        ? [
+            {
+              label: "Create new resident",
+              description: "Create a new USER or TENANT Resident",
+              value: "__create__" as const,
+            },
+          ]
+        : []),
       {
         label: includeDeleted ? "Hide deleted residents" : "Include deleted residents",
-        description: includeDeleted ? "Currently showing deleted residents" : "Show soft-deleted residents for restore",
+        description: includeDeleted
+          ? "Currently showing deleted residents"
+          : "Show soft-deleted residents for restore",
         value: "__toggle_deleted__" as const,
       },
     ];
@@ -2274,8 +2836,14 @@ async function pickResidentForBrowse(
       { noun: "residents", signal: opSignal },
     );
     if (!selection || opSignal.aborted) return undefined;
-    if (selection === "__toggle_deleted__") { includeDeleted = !includeDeleted; continue; }
-    if (selection === "__create__") { await runCreateResidentFlow(ctx, deps.flowDeps, opSignal); return undefined; }
+    if (selection === "__toggle_deleted__") {
+      includeDeleted = !includeDeleted;
+      continue;
+    }
+    if (selection === "__create__") {
+      await runCreateResidentFlow(ctx, deps.flowDeps, opSignal);
+      return undefined;
+    }
     return selection;
   }
 }
@@ -2286,18 +2854,27 @@ async function inspectPickedResident(
   picked: CosmosResident,
   opSignal: AbortSignal,
 ): Promise<void> {
-  const detail = picked.deletedAt ? picked : await getResident(transport, picked.residentId, opSignal);
+  const detail = picked.deletedAt
+    ? picked
+    : await getResident(transport, picked.residentId, opSignal);
   if (opSignal.aborted) return;
   let boundExpert: CosmosExpert | undefined;
   const boundExpertId = detail.config?.expertId?.trim();
   if (boundExpertId) {
-    try { boundExpert = await getExpert(transport, boundExpertId, opSignal); } catch { boundExpert = undefined; }
+    try {
+      boundExpert = await getExpert(transport, boundExpertId, opSignal);
+    } catch {
+      boundExpert = undefined;
+    }
     if (opSignal.aborted) return;
   }
   await showDetailCard(ctx, {
     title: `Resident: ${cleanOneLine(detail.config?.name || detail.residentId, detail.residentId, 50)}`,
     lines: detail.deletedAt
-      ? [`Status: DELETED (${cleanOneLine(detail.deletedAt, "", 40)})`, ...formatResidentDetailLines(detail, boundExpert)]
+      ? [
+          `Status: DELETED (${cleanOneLine(detail.deletedAt, "", 40)})`,
+          ...formatResidentDetailLines(detail, boundExpert),
+        ]
       : formatResidentDetailLines(detail, boundExpert),
     backLabel: "Back",
     signal: opSignal,
@@ -2318,14 +2895,35 @@ async function browseResidentsFlow(
   const canMutate = isInteractiveTuiMainSession(ctx);
   const canLifecycle = canMutate && freshSettings.enableResidentLifecycleTools === true;
   const isDeleted = Boolean(picked.deletedAt);
-  type ResidentAction = "inspect" | "sessions" | "versions" | "attach_active" | "start" | "stop" | "edit" | "delete" | "restore";
+  type ResidentAction =
+    | "inspect"
+    | "sessions"
+    | "versions"
+    | "attach_active"
+    | "start"
+    | "stop"
+    | "edit"
+    | "delete"
+    | "restore";
   const actions: Array<CosmosListItem<ResidentAction>> = [
     { label: "Inspect Resident", value: "inspect" },
     { label: "View Resident sessions", value: "sessions" },
     { label: "Version history", value: "versions" },
-    ...(!isDeleted && picked.currentAgentId ? [{ label: "Attach to active session", value: "attach_active" as const }] : []),
-    ...(!isDeleted && canLifecycle ? [{ label: "Start Resident", value: "start" as const }, { label: "Stop Resident", value: "stop" as const }] : []),
-    ...(!isDeleted && canMutate ? [{ label: "Edit Resident", value: "edit" as const }, { label: "Delete Resident", value: "delete" as const }] : []),
+    ...(!isDeleted && picked.currentAgentId
+      ? [{ label: "Attach to active session", value: "attach_active" as const }]
+      : []),
+    ...(!isDeleted && canLifecycle
+      ? [
+          { label: "Start Resident", value: "start" as const },
+          { label: "Stop Resident", value: "stop" as const },
+        ]
+      : []),
+    ...(!isDeleted && canMutate
+      ? [
+          { label: "Edit Resident", value: "edit" as const },
+          { label: "Delete Resident", value: "delete" as const },
+        ]
+      : []),
     ...(isDeleted && canMutate ? [{ label: "Restore Resident", value: "restore" as const }] : []),
   ];
   const action = await pickFromList<ResidentAction>(
@@ -2335,21 +2933,47 @@ async function browseResidentsFlow(
     { noun: "actions", signal: opSignal, filterThreshold: NO_FILTER_VALUE },
   );
   if (!action || opSignal.aborted) return;
-  if (action === "inspect") { await inspectPickedResident(ctx, transport, picked, opSignal); return; }
+  if (action === "inspect") {
+    await inspectPickedResident(ctx, transport, picked, opSignal);
+    return;
+  }
   if (action === "sessions") {
     const sessionsRes = await listResidentSessions(transport, picked.residentId, opSignal);
     if (opSignal.aborted) return;
-    if (sessionsRes.unavailable) { ctx.ui?.notify?.("Resident session history is unavailable on this tenant.", "info"); return; }
+    if (sessionsRes.unavailable) {
+      ctx.ui?.notify?.("Resident session history is unavailable on this tenant.", "info");
+      return;
+    }
     await showResidentSessionsFlow(deps, ctx, sessionsRes.sessions, opSignal);
     return;
   }
-  if (action === "versions") { await runViewResidentVersionsFlow(picked, ctx, deps.flowDeps, opSignal); return; }
-  if (action === "attach_active" && picked.currentAgentId) { await deps.attachSession(ctx, picked.currentAgentId, opSignal); return; }
-  if (action === "start") { await runResidentMutationFlow(deps, ctx, picked.residentId, "start_resident", opSignal); return; }
-  if (action === "stop") { await runResidentMutationFlow(deps, ctx, picked.residentId, "stop_resident", opSignal); return; }
-  if (action === "edit") { await runEditResidentFlow(picked.residentId, ctx, deps.flowDeps, opSignal); return; }
-  if (action === "delete") { await runDeleteResidentFlow(picked, ctx, deps.flowDeps, opSignal); return; }
-  if (action === "restore") { await runRestoreResidentFlow(picked, ctx, deps.flowDeps, opSignal); }
+  if (action === "versions") {
+    await runViewResidentVersionsFlow(picked, ctx, deps.flowDeps, opSignal);
+    return;
+  }
+  if (action === "attach_active" && picked.currentAgentId) {
+    await deps.attachSession(ctx, picked.currentAgentId, opSignal);
+    return;
+  }
+  if (action === "start") {
+    await runResidentMutationFlow(deps, ctx, picked.residentId, "start_resident", opSignal);
+    return;
+  }
+  if (action === "stop") {
+    await runResidentMutationFlow(deps, ctx, picked.residentId, "stop_resident", opSignal);
+    return;
+  }
+  if (action === "edit") {
+    await runEditResidentFlow(picked.residentId, ctx, deps.flowDeps, opSignal);
+    return;
+  }
+  if (action === "delete") {
+    await runDeleteResidentFlow(picked, ctx, deps.flowDeps, opSignal);
+    return;
+  }
+  if (action === "restore") {
+    await runRestoreResidentFlow(picked, ctx, deps.flowDeps, opSignal);
+  }
 }
 
 /**
@@ -2357,8 +2981,11 @@ async function browseResidentsFlow(
  */
 export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
   return {
-    browseExperts: (ctx: CosmosCommandContextLike, query: string | undefined, opSignal: AbortSignal) =>
-      browseExpertsFlow(deps, ctx, query, opSignal),
+    browseExperts: (
+      ctx: CosmosCommandContextLike,
+      query: string | undefined,
+      opSignal: AbortSignal,
+    ) => browseExpertsFlow(deps, ctx, query, opSignal),
     browseResidents: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) =>
       browseResidentsFlow(deps, ctx, opSignal),
   };

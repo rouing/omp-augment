@@ -138,10 +138,19 @@ async function lstatBigIntIfExists(p: string): Promise<BigIntStats | undefined> 
 
 async function isDirIdentityMatch(dirPath: string, expected: string): Promise<boolean> {
   const st = await lstatBigIntIfExists(dirPath);
-  return st !== undefined && !st.isSymbolicLink() && st.isDirectory() && formatDirIdentity(st) === expected;
+  return (
+    st !== undefined &&
+    !st.isSymbolicLink() &&
+    st.isDirectory() &&
+    formatDirIdentity(st) === expected
+  );
 }
 
-async function assertDirIdentity(dirPath: string, expected: string, message: string): Promise<void> {
+async function assertDirIdentity(
+  dirPath: string,
+  expected: string,
+  message: string,
+): Promise<void> {
   if (!(await isDirIdentityMatch(dirPath, expected))) {
     throw makeConflictError(message, KB_ENDPOINT, true);
   }
@@ -157,7 +166,10 @@ async function withRegularFileNoFollow<T>(
   try {
     const st = await handle.stat();
     if (!st.isFile()) {
-      throw makeInputError(`KB target contains non-regular file "${sanitizeErrorSnippet(filePath)}".`, KB_ENDPOINT);
+      throw makeInputError(
+        `KB target contains non-regular file "${sanitizeErrorSnippet(filePath)}".`,
+        KB_ENDPOINT,
+      );
     }
     return await fn(handle, st);
   } finally {
@@ -210,7 +222,8 @@ async function writeExclusiveFile(
   data: Uint8Array,
   signal?: AbortSignal,
 ): Promise<void> {
-  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- creating exclusive non-symlink file inside validated directory
   const handle = await openFile(filePath, flags, 0o600);
   let succeeded = false;
@@ -269,7 +282,10 @@ export function assertSafeKbSyncRelativePath(
 
 async function resolveAndCheckAllowedRoot(resolved: string, allowedRoot?: string): Promise<string> {
   if (!allowedRoot || allowedRoot.trim().length === 0) {
-    throw makeInputError("KB sync requires a non-empty allowedRoot when restricted to root.", KB_ENDPOINT);
+    throw makeInputError(
+      "KB sync requires a non-empty allowedRoot when restricted to root.",
+      KB_ENDPOINT,
+    );
   }
   let rootReal: string;
   try {
@@ -281,8 +297,16 @@ async function resolveAndCheckAllowedRoot(resolved: string, allowedRoot?: string
   if (!isStrictlyInsideDir(resolved, rootReal)) {
     throw makeInputError("KB targetDir must be strictly inside allowedRoot.", KB_ENDPOINT);
   }
-  if (path.relative(rootReal, resolved).split(path.sep).some((seg) => seg.startsWith("."))) {
-    throw makeInputError("KB targetDir must not contain dot-directory segments under allowedRoot.", KB_ENDPOINT);
+  if (
+    path
+      .relative(rootReal, resolved)
+      .split(path.sep)
+      .some((seg) => seg.startsWith("."))
+  ) {
+    throw makeInputError(
+      "KB targetDir must not contain dot-directory segments under allowedRoot.",
+      KB_ENDPOINT,
+    );
   }
   return rootReal;
 }
@@ -290,15 +314,24 @@ async function resolveAndCheckAllowedRoot(resolved: string, allowedRoot?: string
 function parseKbStateFiles(parsed: Record<string, unknown>): Record<string, string> | undefined {
   if (parsed.schemaVersion === undefined && parsed.files === undefined) return undefined;
   if (parsed.schemaVersion !== KB_STATE_SCHEMA_VERSION) {
-    throw makeInputError(`KB targetDir ${KB_STATE_FILE} marker has unsupported schemaVersion.`, KB_ENDPOINT);
+    throw makeInputError(
+      `KB targetDir ${KB_STATE_FILE} marker has unsupported schemaVersion.`,
+      KB_ENDPOINT,
+    );
   }
   if (!isRecord(parsed.files)) {
-    throw makeInputError(`KB targetDir ${KB_STATE_FILE} marker has invalid files manifest.`, KB_ENDPOINT);
+    throw makeInputError(
+      `KB targetDir ${KB_STATE_FILE} marker has invalid files manifest.`,
+      KB_ENDPOINT,
+    );
   }
   const out: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [key, val] of Object.entries(parsed.files)) {
     if (typeof val !== "string" || !SHA256_HEX_RE.test(val)) {
-      throw makeInputError(`KB targetDir ${KB_STATE_FILE} marker has invalid SHA-256 file hash.`, KB_ENDPOINT);
+      throw makeInputError(
+        `KB targetDir ${KB_STATE_FILE} marker has invalid SHA-256 file hash.`,
+        KB_ENDPOINT,
+      );
     }
     out[key] = val;
   }
@@ -314,7 +347,10 @@ async function readAndValidateKbState(dir: string, signal?: AbortSignal): Promis
   } catch (err) {
     if (signal?.aborted) throw err;
     if (err instanceof CosmosApiError) throw err;
-    throw makeInputError(`Non-empty KB targetDir is missing a valid ${KB_STATE_FILE} marker.`, KB_ENDPOINT);
+    throw makeInputError(
+      `Non-empty KB targetDir is missing a valid ${KB_STATE_FILE} marker.`,
+      KB_ENDPOINT,
+    );
   }
   let parsed: unknown;
   try {
@@ -323,7 +359,10 @@ async function readAndValidateKbState(dir: string, signal?: AbortSignal): Promis
     throw makeInputError(`KB targetDir ${KB_STATE_FILE} marker is not valid JSON.`, KB_ENDPOINT);
   }
   if (!isRecord(parsed) || typeof parsed.version !== "string") {
-    throw makeInputError(`KB targetDir ${KB_STATE_FILE} marker must be a JSON object with a string version.`, KB_ENDPOINT);
+    throw makeInputError(
+      `KB targetDir ${KB_STATE_FILE} marker must be a JSON object with a string version.`,
+      KB_ENDPOINT,
+    );
   }
   const files = parseKbStateFiles(parsed);
   const rawSha256 = createHash("sha256").update(stateBytes).digest("hex");
@@ -355,7 +394,10 @@ async function resolveKbParentReal(parentDir: string): Promise<string> {
     return await realpath(parentDir);
   } catch (err) {
     if (err instanceof CosmosApiError) throw err;
-    throw makeInputError("KB targetDir parent directory does not exist or cannot be resolved.", KB_ENDPOINT);
+    throw makeInputError(
+      "KB targetDir parent directory does not exist or cannot be resolved.",
+      KB_ENDPOINT,
+    );
   }
 }
 
@@ -369,7 +411,11 @@ export async function validateKbTargetDir(
   options?: { allowedRoot?: string; restrictToRoot?: boolean; signal?: AbortSignal },
 ): Promise<string> {
   throwIfAborted(options?.signal);
-  if (typeof targetDir !== "string" || targetDir.trim().length === 0 || SINGLE_LINE_DISALLOWED_RE.test(targetDir)) {
+  if (
+    typeof targetDir !== "string" ||
+    targetDir.trim().length === 0 ||
+    SINGLE_LINE_DISALLOWED_RE.test(targetDir)
+  ) {
     throw makeInputError(
       "Invalid KB targetDir: must be a non-empty single-line path without control or invisible characters.",
       KB_ENDPOINT,
@@ -380,7 +426,10 @@ export async function validateKbTargetDir(
   const homeReal = (await safeRealpathIfExists(homeResolved)) ?? homeResolved;
   const fsRoot = path.parse(resolved).root;
   if (resolved === fsRoot || resolved === homeResolved || resolved === homeReal) {
-    throw makeInputError("Refusing to sync KB directly into filesystem root or home directory.", KB_ENDPOINT);
+    throw makeInputError(
+      "Refusing to sync KB directly into filesystem root or home directory.",
+      KB_ENDPOINT,
+    );
   }
   const rootReal = options?.restrictToRoot
     ? await resolveAndCheckAllowedRoot(resolved, options.allowedRoot)
@@ -388,20 +437,38 @@ export async function validateKbTargetDir(
 
   const targetStat = await lstatIfExists(resolved);
   if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isDirectory())) {
-    throw makeInputError("KB targetDir must be a real directory (not a symlink or file).", KB_ENDPOINT);
+    throw makeInputError(
+      "KB targetDir must be a real directory (not a symlink or file).",
+      KB_ENDPOINT,
+    );
   }
   const parentReal = await resolveKbParentReal(path.dirname(resolved));
   const effectiveTarget = path.join(parentReal, path.basename(resolved));
   const effectiveRoot = path.parse(effectiveTarget).root;
-  if (effectiveTarget === effectiveRoot || effectiveTarget === homeResolved || effectiveTarget === homeReal) {
-    throw makeInputError("Refusing to sync KB directly into filesystem root or home directory.", KB_ENDPOINT);
+  if (
+    effectiveTarget === effectiveRoot ||
+    effectiveTarget === homeResolved ||
+    effectiveTarget === homeReal
+  ) {
+    throw makeInputError(
+      "Refusing to sync KB directly into filesystem root or home directory.",
+      KB_ENDPOINT,
+    );
   }
   if (rootReal !== undefined) {
     if (!isStrictlyInsideDir(effectiveTarget, rootReal)) {
       throw makeInputError("KB targetDir escapes allowedRoot via symlink.", KB_ENDPOINT);
     }
-    if (path.relative(rootReal, effectiveTarget).split(path.sep).some((seg) => seg.startsWith("."))) {
-      throw makeInputError("KB targetDir must not resolve into dot-directory segments under allowedRoot.", KB_ENDPOINT);
+    if (
+      path
+        .relative(rootReal, effectiveTarget)
+        .split(path.sep)
+        .some((seg) => seg.startsWith("."))
+    ) {
+      throw makeInputError(
+        "KB targetDir must not resolve into dot-directory segments under allowedRoot.",
+        KB_ENDPOINT,
+      );
     }
   }
   if (targetStat) {
@@ -436,7 +503,10 @@ async function inspectParentKbArtifacts(
     if (name.startsWith(backupPrefix)) {
       const st = await lstatIfExists(fullPath);
       if (st) {
-        matchingBackups.push({ path: fullPath, isRealDir: !st.isSymbolicLink() && st.isDirectory() });
+        matchingBackups.push({
+          path: fullPath,
+          isRealDir: !st.isSymbolicLink() && st.isDirectory(),
+        });
       }
       continue;
     }
@@ -449,7 +519,10 @@ async function inspectParentKbArtifacts(
       }
       continue;
     }
-    if ((name.startsWith(".kb-stage-") || name.startsWith(".kb-backup-")) && !SCOPED_KB_DIR_RE.test(name)) {
+    if (
+      (name.startsWith(".kb-stage-") || name.startsWith(".kb-backup-")) &&
+      !SCOPED_KB_DIR_RE.test(name)
+    ) {
       legacyUnscopedDirs.push(fullPath);
     }
   }
@@ -459,7 +532,10 @@ async function inspectParentKbArtifacts(
   return { matchingBackups, matchingStages, legacyUnscopedDirs };
 }
 
-async function walkKbDirEntries(rootDir: string, signal?: AbortSignal): Promise<CosmosKbLocalEntry[]> {
+async function walkKbDirEntries(
+  rootDir: string,
+  signal?: AbortSignal,
+): Promise<CosmosKbLocalEntry[]> {
   const rootStat = await lstatBigIntIfExists(rootDir);
   if (!rootStat || !rootStat.isDirectory() || rootStat.isSymbolicLink()) return [];
 
@@ -494,7 +570,12 @@ async function walkKbDirEntries(rootDir: string, signal?: AbortSignal): Promise<
       if (entryStat.isSymbolicLink()) {
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- reading symlink target text without following symlink
         const linkTarget = await readlink(fullPath);
-        entries.push({ path: rel, kind: "symlink", linkTarget, identity: `${entryStat.dev}:${entryStat.ino}:${entryStat.ctimeNs}` });
+        entries.push({
+          path: rel,
+          kind: "symlink",
+          linkTarget,
+          identity: `${entryStat.dev}:${entryStat.ino}:${entryStat.ctimeNs}`,
+        });
         continue;
       }
       if (entryStat.isFile()) {
@@ -540,7 +621,8 @@ async function assertValidRestoreBackup(
 function buildIncomingLiveMap(snapshot: CosmosKbSnapshot): Map<string, string> {
   const incomingLive = new Map<string, string>();
   for (const file of snapshot.files) {
-    if (!file.deleted) incomingLive.set(file.path, createHash("sha256").update(file.content).digest("hex"));
+    if (!file.deleted)
+      incomingLive.set(file.path, createHash("sha256").update(file.content).digest("hex"));
   }
   return incomingLive;
 }
@@ -559,7 +641,12 @@ function computeApprovalDigest(params: {
     localEntries: sortedLocal.map((entry) =>
       entry.kind === "file"
         ? { path: entry.path, kind: "file", sha256: entry.sha256 }
-        : { path: entry.path, kind: "symlink", linkTarget: entry.linkTarget, identity: entry.identity },
+        : {
+            path: entry.path,
+            kind: "symlink",
+            linkTarget: entry.linkTarget,
+            identity: entry.identity,
+          },
     ),
     incoming: sortedIncoming,
   });
@@ -570,7 +657,11 @@ async function classifyLocalDiffs(
   inspectDir: string,
   snapshot: CosmosKbSnapshot,
   signal?: AbortSignal,
-): Promise<{ removals: CosmosKbLocalEntry[]; modified: CosmosKbLocalEntry[]; approvalDigest: string }> {
+): Promise<{
+  removals: CosmosKbLocalEntry[];
+  modified: CosmosKbLocalEntry[];
+  approvalDigest: string;
+}> {
   const state = await readKbStateSnapshot(inspectDir, signal);
   const incomingLive = buildIncomingLiveMap(snapshot);
   const localEntries = await walkKbDirEntries(inspectDir, signal);
@@ -588,7 +679,8 @@ async function classifyLocalDiffs(
       continue;
     }
     const stored = state.files?.[entry.path];
-    const isModified = stored !== undefined ? entry.sha256 !== stored : entry.sha256 !== incomingHash;
+    const isModified =
+      stored !== undefined ? entry.sha256 !== stored : entry.sha256 !== incomingHash;
     if (isModified) modified.push(entry);
   }
   removals.sort((a, b) => a.path.localeCompare(b.path));
@@ -651,7 +743,11 @@ export async function planKbLocalChanges(
     const sole = artifacts.matchingBackups[0];
     if (!sole) return makeMissingSourcePlan(snapshot, artifacts.legacyUnscopedDirs);
     await assertValidRestoreBackup(sole, parentReal, opts?.signal);
-    const { removals, modified, approvalDigest } = await classifyLocalDiffs(sole.path, snapshot, opts?.signal);
+    const { removals, modified, approvalDigest } = await classifyLocalDiffs(
+      sole.path,
+      snapshot,
+      opts?.signal,
+    );
     return {
       removals,
       modified,
@@ -663,9 +759,16 @@ export async function planKbLocalChanges(
   }
 
   if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
-    throw makeInputError("KB targetDir must be a real directory (not a symlink or file).", KB_ENDPOINT);
+    throw makeInputError(
+      "KB targetDir must be a real directory (not a symlink or file).",
+      KB_ENDPOINT,
+    );
   }
-  const { removals, modified, approvalDigest } = await classifyLocalDiffs(effectiveTarget, snapshot, opts?.signal);
+  const { removals, modified, approvalDigest } = await classifyLocalDiffs(
+    effectiveTarget,
+    snapshot,
+    opts?.signal,
+  );
   return {
     removals,
     modified,
@@ -685,9 +788,14 @@ function isPidProvablyDead(pid: number): boolean {
   }
 }
 
-async function readLockMeta(lockPath: string, signal?: AbortSignal): Promise<KbLockMeta | undefined> {
+async function readLockMeta(
+  lockPath: string,
+  signal?: AbortSignal,
+): Promise<KbLockMeta | undefined> {
   try {
-    const raw = (await readRegularFileNoFollow(lockPath, MAX_LOCK_FILE_BYTES, signal)).toString("utf8");
+    const raw = (await readRegularFileNoFollow(lockPath, MAX_LOCK_FILE_BYTES, signal)).toString(
+      "utf8",
+    );
     const parsed: unknown = JSON.parse(raw);
     if (
       !isRecord(parsed) ||
@@ -807,7 +915,11 @@ async function acquireKbLock(
   return { lockPath, nonce: meta.nonce };
 }
 
-async function sweepAbandonedStages(parentReal: string, hash: string, signal?: AbortSignal): Promise<void> {
+async function sweepAbandonedStages(
+  parentReal: string,
+  hash: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const artifacts = await inspectParentKbArtifacts(parentReal, hash, signal);
   for (const stage of artifacts.matchingStages) {
     throwIfAborted(signal);
@@ -839,14 +951,23 @@ function collectValidNonDeletedEntries(snapshot: CosmosKbSnapshot): {
     assertSafeKbSyncRelativePath(validPath, `"${displayPath}"`, KB_ENDPOINT, "input");
     const lower = validPath.toLowerCase();
     if (seenLiveLower.has(lower)) {
-      throw makeInputError(`Case-fold KB snapshot path collision for "${displayPath}".`, KB_ENDPOINT);
+      throw makeInputError(
+        `Case-fold KB snapshot path collision for "${displayPath}".`,
+        KB_ENDPOINT,
+      );
     }
     seenLiveLower.add(lower);
     if (nonDeleted.length >= MAX_KB_SYNC_FILES) {
-      throw makeInputError(`KB snapshot exceeds MAX_KB_SYNC_FILES (${MAX_KB_SYNC_FILES}).`, KB_ENDPOINT);
+      throw makeInputError(
+        `KB snapshot exceeds MAX_KB_SYNC_FILES (${MAX_KB_SYNC_FILES}).`,
+        KB_ENDPOINT,
+      );
     }
     if (entry.content.byteLength > MAX_KB_SYNC_TOTAL_BYTES - totalBytes) {
-      throw makeInputError(`KB snapshot exceeds MAX_KB_SYNC_TOTAL_BYTES (${MAX_KB_SYNC_TOTAL_BYTES}).`, KB_ENDPOINT);
+      throw makeInputError(
+        `KB snapshot exceeds MAX_KB_SYNC_TOTAL_BYTES (${MAX_KB_SYNC_TOTAL_BYTES}).`,
+        KB_ENDPOINT,
+      );
     }
     totalBytes += entry.content.byteLength;
     nonDeleted.push(entry);
@@ -899,7 +1020,12 @@ async function restoreApprovedBackup(
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- restoring identity-verified non-symlink sole backup under lock
   await rename(backupPath, resolvedTarget);
   const restored = await lstatBigIntIfExists(resolvedTarget);
-  if (!restored || restored.isSymbolicLink() || !restored.isDirectory() || formatDirIdentity(restored) !== backupIdentity) {
+  if (
+    !restored ||
+    restored.isSymbolicLink() ||
+    !restored.isDirectory() ||
+    formatDirIdentity(restored) !== backupIdentity
+  ) {
     throw makeConflictError(
       `KB sync aborted: restored target "${sanitizeErrorSnippet(resolvedTarget)}" identity mismatch.`,
       KB_ENDPOINT,
@@ -956,7 +1082,11 @@ async function stageSnapshotFiles(
       stageIdentity,
       "KB sync aborted: staging directory identity changed during staging.",
     );
-    await writeExclusiveFile(path.join(destParentReal, path.basename(destPath)), entry.content, signal);
+    await writeExclusiveFile(
+      path.join(destParentReal, path.basename(destPath)),
+      entry.content,
+      signal,
+    );
     fileHashes[entry.path] = createHash("sha256").update(entry.content).digest("hex");
     filesWritten += 1;
   }
@@ -1023,7 +1153,15 @@ async function swapStagingIntoTarget(params: {
   preSwapDigest: string;
   snapshot: CosmosKbSnapshot;
 }): Promise<string | undefined> {
-  const { resolvedTarget, stagingDir, backupDir, stageIdentity, targetIdentity, preSwapDigest, snapshot } = params;
+  const {
+    resolvedTarget,
+    stagingDir,
+    backupDir,
+    stageIdentity,
+    targetIdentity,
+    preSwapDigest,
+    snapshot,
+  } = params;
   if (targetIdentity === undefined) {
     await assertDirIdentity(
       stagingDir,
@@ -1033,8 +1171,16 @@ async function swapStagingIntoTarget(params: {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- promoting identity-verified stagingDir into new targetDir
     await rename(stagingDir, resolvedTarget);
     const promoted = await lstatBigIntIfExists(resolvedTarget);
-    if (!promoted || promoted.isSymbolicLink() || !promoted.isDirectory() || formatDirIdentity(promoted) !== stageIdentity) {
-      throw makeConflictError(`KB sync promotion identity mismatch at "${resolvedTarget}".`, KB_ENDPOINT);
+    if (
+      !promoted ||
+      promoted.isSymbolicLink() ||
+      !promoted.isDirectory() ||
+      formatDirIdentity(promoted) !== stageIdentity
+    ) {
+      throw makeConflictError(
+        `KB sync promotion identity mismatch at "${resolvedTarget}".`,
+        KB_ENDPOINT,
+      );
     }
     return undefined;
   }
@@ -1057,7 +1203,12 @@ async function swapStagingIntoTarget(params: {
     let rollbackOk = false;
     try {
       const backupSt = await lstatBigIntIfExists(backupDir);
-      if (backupSt && !backupSt.isSymbolicLink() && backupSt.isDirectory() && formatDirIdentity(backupSt) === targetIdentity) {
+      if (
+        backupSt &&
+        !backupSt.isSymbolicLink() &&
+        backupSt.isDirectory() &&
+        formatDirIdentity(backupSt) === targetIdentity
+      ) {
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- rolling back identity-verified backupDir after failed swap
         await rename(backupDir, resolvedTarget);
         rollbackOk = true;
@@ -1074,7 +1225,12 @@ async function swapStagingIntoTarget(params: {
     throw swapErr;
   }
   const promoted = await lstatBigIntIfExists(resolvedTarget);
-  if (!promoted || promoted.isSymbolicLink() || !promoted.isDirectory() || formatDirIdentity(promoted) !== stageIdentity) {
+  if (
+    !promoted ||
+    promoted.isSymbolicLink() ||
+    !promoted.isDirectory() ||
+    formatDirIdentity(promoted) !== stageIdentity
+  ) {
     throw makeConflictError(
       `KB sync promotion identity mismatch at "${resolvedTarget}"; previous contents remain in backup directory "${backupDir}".`,
       KB_ENDPOINT,
@@ -1100,7 +1256,9 @@ async function verifyApprovedUnderLock(
       true,
     );
   }
-  const current = await planKbLocalChanges(resolvedTarget, params.snapshot, { signal: params.signal });
+  const current = await planKbLocalChanges(resolvedTarget, params.snapshot, {
+    signal: params.signal,
+  });
   assertApprovedPlanMatches(current, params.approvedPlan, expectedRestoreBackupPath);
   return current;
 }
@@ -1115,7 +1273,16 @@ async function stageAndSwapLocked(opts: {
   totalBytes: number;
   targetExists: boolean;
 }): Promise<{ filesWritten: number; localFilesRemoved: number; backupCleanupWarning?: string }> {
-  const { params, resolvedTarget, parentReal, hash, lockNonce, nonDeleted, totalBytes, targetExists } = opts;
+  const {
+    params,
+    resolvedTarget,
+    parentReal,
+    hash,
+    lockNonce,
+    nonDeleted,
+    totalBytes,
+    targetExists,
+  } = opts;
   const signal = params.signal;
   const runId = `${process.pid}-${lockNonce}`;
   const stagingDir = path.join(parentReal, `.kb-stage-${hash}-${runId}`);
@@ -1124,26 +1291,53 @@ async function stageAndSwapLocked(opts: {
   await mkdir(stagingDir, { mode: 0o700 });
   const stageStat = await lstatBigIntIfExists(stagingDir);
   if (!stageStat || stageStat.isSymbolicLink() || !stageStat.isDirectory()) {
-    throw makeConflictError("KB staging directory could not be verified after creation.", KB_ENDPOINT, true);
+    throw makeConflictError(
+      "KB staging directory could not be verified after creation.",
+      KB_ENDPOINT,
+      true,
+    );
   }
   const stageIdentity = formatDirIdentity(stageStat);
 
   try {
-    const filesWritten = await stageSnapshotFiles(stagingDir, stageIdentity, nonDeleted, params.snapshot.version, totalBytes, signal);
+    const filesWritten = await stageSnapshotFiles(
+      stagingDir,
+      stageIdentity,
+      nonDeleted,
+      params.snapshot.version,
+      totalBytes,
+      signal,
+    );
     throwIfAborted(signal);
     const targetStat = await lstatBigIntIfExists(resolvedTarget);
     if ((targetStat !== undefined) !== targetExists) {
-      throw makeConflictError("KB targetDir state changed during staging; re-run sync.", KB_ENDPOINT, true);
+      throw makeConflictError(
+        "KB targetDir state changed during staging; re-run sync.",
+        KB_ENDPOINT,
+        true,
+      );
     }
     if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isDirectory())) {
-      throw makeConflictError("KB targetDir is no longer a real directory; re-run sync.", KB_ENDPOINT, true);
+      throw makeConflictError(
+        "KB targetDir is no longer a real directory; re-run sync.",
+        KB_ENDPOINT,
+        true,
+      );
     }
     const targetIdentity = targetStat ? formatDirIdentity(targetStat) : undefined;
     const preSwapPlan = await verifyApprovedUnderLock(params, resolvedTarget, undefined);
     if (targetIdentity !== undefined) {
-      await assertDirIdentity(resolvedTarget, targetIdentity, "KB targetDir identity changed during final check.");
+      await assertDirIdentity(
+        resolvedTarget,
+        targetIdentity,
+        "KB targetDir identity changed during final check.",
+      );
     } else if ((await lstatBigIntIfExists(resolvedTarget)) !== undefined) {
-      throw makeConflictError("KB targetDir appeared during final check; re-run sync.", KB_ENDPOINT, true);
+      throw makeConflictError(
+        "KB targetDir appeared during final check; re-run sync.",
+        KB_ENDPOINT,
+        true,
+      );
     }
     throwIfAborted(signal);
     const backupCleanupWarning = await swapStagingIntoTarget({
@@ -1201,13 +1395,22 @@ export async function applyKbSnapshotToDir(
   const lock = await acquireKbLock(resolvedTarget, hash, signal);
 
   try {
-    const initialPlan = await verifyApprovedUnderLock(params, resolvedTarget, params.approvedPlan.restoreBackupPath);
+    const initialPlan = await verifyApprovedUnderLock(
+      params,
+      resolvedTarget,
+      params.approvedPlan.restoreBackupPath,
+    );
     await sweepAbandonedStages(parentReal, hash, signal);
 
     let restoredFromBackupPath: string | undefined;
     let targetExists = (await lstatBigIntIfExists(resolvedTarget)) !== undefined;
     if (!targetExists && initialPlan.restoreBackupPath !== undefined) {
-      await restoreApprovedBackup(initialPlan.restoreBackupPath, resolvedTarget, parentReal, signal);
+      await restoreApprovedBackup(
+        initialPlan.restoreBackupPath,
+        resolvedTarget,
+        parentReal,
+        signal,
+      );
       restoredFromBackupPath = initialPlan.restoreBackupPath;
       targetExists = true;
     }

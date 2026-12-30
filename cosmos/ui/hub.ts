@@ -12,20 +12,14 @@ import {
 } from "../client-core.ts";
 import { getAgent } from "../client/agents.ts";
 import { cleanOneLine } from "../format.ts";
-import {
-  assertMainSession,
-  isInteractiveTuiMainSession,
-} from "../guards.ts";
+import { assertMainSession, isInteractiveTuiMainSession } from "../guards.ts";
 import { loadCosmosSettings, type CosmosSettings } from "../settings.ts";
 import {
   resolveRuntimeHelpers,
   validateRequiredId,
   type CosmosDefaultTransportFactory,
 } from "../tools-shared.ts";
-import {
-  isRecord,
-  type CosmosAttachmentEntry,
-} from "../types.ts";
+import { isRecord, type CosmosAttachmentEntry } from "../types.ts";
 import {
   NO_FILTER_VALUE,
   formatCosmosStatusLines,
@@ -158,7 +152,7 @@ function stripMatchingQuotes(value: string): string {
   if (value.length >= 2) {
     const first = value[0];
     const last = value[value.length - 1];
-    if ((first === "\"" && last === "\"") || (first === "'" && last === "'")) {
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
       return value.slice(1, -1).trim();
     }
   }
@@ -192,23 +186,28 @@ function parseRequiredSingleToken(
   build: (value: string) => ParsedCosmosCommand,
 ): (rest: string) => ParsedCosmosCommand {
   return (rest) => {
-    if (rest.length === 0 || /\s/.test(rest)) return invalid(`${name} requires exactly one <${argName}>.`);
+    if (rest.length === 0 || /\s/.test(rest))
+      return invalid(`${name} requires exactly one <${argName}>.`);
     return build(rest);
   };
 }
 
-function parseWebhookFromFile(afterId: string): { ok: true; fromFile: string } | { ok: false; reason: string } {
+function parseWebhookFromFile(
+  afterId: string,
+): { ok: true; fromFile: string } | { ok: false; reason: string } {
   const [flag, rawRest] = splitFirstToken(afterId);
   if (flag !== "--from-file") {
     return {
       ok: false,
-      reason: "Invalid arguments for webhooks set-secret. Expected: webhooks set-secret <webhookId> [--from-file <path>].",
+      reason:
+        "Invalid arguments for webhooks set-secret. Expected: webhooks set-secret <webhookId> [--from-file <path>].",
     };
   }
   const quote = rawRest[0];
-  if (quote === "\"" || quote === "'") {
+  if (quote === '"' || quote === "'") {
     const closeIdx = rawRest.indexOf(quote, 1);
-    if (closeIdx === -1) return { ok: false, reason: "webhooks set-secret --from-file has an unclosed quote." };
+    if (closeIdx === -1)
+      return { ok: false, reason: "webhooks set-secret --from-file has an unclosed quote." };
     if (rawRest.slice(closeIdx + 1).trim().length > 0) {
       return { ok: false, reason: "webhooks set-secret accepts only --from-file <path>." };
     }
@@ -218,7 +217,10 @@ function parseWebhookFromFile(afterId: string): { ok: true; fromFile: string } |
       : { ok: false, reason: "webhooks set-secret --from-file requires a <path>." };
   }
   if (rawRest.split(/\s+/).some((tok) => tok.length > 1 && tok.startsWith("-"))) {
-    return { ok: false, reason: "webhooks set-secret --from-file requires a <path> (and accepts no extra flags)." };
+    return {
+      ok: false,
+      reason: "webhooks set-secret --from-file requires a <path> (and accepts no extra flags).",
+    };
   }
   return rawRest.length > 0
     ? { ok: true, fromFile: rawRest }
@@ -229,7 +231,9 @@ function parseWebhooksArgs(rest: string): ParsedCosmosCommand {
   if (rest.length === 0) return { kind: "webhooks" };
   const [action, actionRest] = splitFirstToken(rest);
   if (action.toLowerCase() !== "set-secret") {
-    return invalid("Unknown webhooks subcommand. Expected: webhooks set-secret <webhookId> [--from-file <path>].");
+    return invalid(
+      "Unknown webhooks subcommand. Expected: webhooks set-secret <webhookId> [--from-file <path>].",
+    );
   }
   const [webhookId, afterId] = splitFirstToken(actionRest);
   if (webhookId.length === 0 || webhookId.startsWith("-")) {
@@ -302,7 +306,11 @@ type CosmosHubMeta<K extends ValidCosmosCommand["kind"]> =
       readonly description?: string;
       readonly requiresCanSend?: boolean;
       readonly defaultParsed?: undefined;
-      readonly run: (env: CommandEnv, ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void> | void;
+      readonly run: (
+        env: CommandEnv,
+        ctx: CosmosCommandContextLike,
+        opSignal: AbortSignal,
+      ) => Promise<void> | void;
     }
   | {
       readonly section: "attached";
@@ -360,7 +368,10 @@ async function runAttachedOrTargetAction(
 ): Promise<void> {
   const targetId = parsed.agentId ?? env.runtime.getAttachment()?.agentId;
   if (!targetId) {
-    ctx.ui?.notify?.(`No Cosmos session specified or attached. Usage: /cosmos ${parsed.kind} [agentId]`, "warning");
+    ctx.ui?.notify?.(
+      `No Cosmos session specified or attached. Usage: /cosmos ${parsed.kind} [agentId]`,
+      "warning",
+    );
     return;
   }
   if (parsed.kind === "archive") {
@@ -377,7 +388,10 @@ async function runSubagentCommand(
   opSignal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Opening a Cosmos session as an OMP subagent requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Opening a Cosmos session as an OMP subagent requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   const validAgentId = validateRequiredId(parsed.agentId, "agentId");
@@ -396,11 +410,17 @@ async function runSendCommand(
 ): Promise<void> {
   const attached = env.runtime.getAttachment();
   if (!attached?.agentId) {
-    ctx.ui?.notify?.("No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.", "warning");
+    ctx.ui?.notify?.(
+      "No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.",
+      "warning",
+    );
     return;
   }
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Sending messages via /cosmos send requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Sending messages via /cosmos send requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
   await env.dispatchAttachedMessage(attached, parsed.message, ctx);
@@ -415,7 +435,14 @@ const COSMOS_COMMANDS = [
     kind: "spaces",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseSpaces(env.flowDeps, ctx, s),
-    hub: { section: "infra", order: 4, label: "Spaces", description: "[Infrastructure & Org] Browse, create, rename, delete, or select active Space filter", defaultParsed: { kind: "spaces" } },
+    hub: {
+      section: "infra",
+      order: 4,
+      label: "Spaces",
+      description:
+        "[Infrastructure & Org] Browse, create, rename, delete, or select active Space filter",
+      defaultParsed: { kind: "spaces" },
+    },
   }),
   defineCommand({
     name: "projects",
@@ -425,7 +452,14 @@ const COSMOS_COMMANDS = [
     kind: "projects",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseProjects(env.flowDeps, ctx, s),
-    hub: { section: "infra", order: 5, label: "Projects", description: "[Infrastructure & Org] Browse, create, manage agents, or delete Cosmos Projects", defaultParsed: { kind: "projects" } },
+    hub: {
+      section: "infra",
+      order: 5,
+      label: "Projects",
+      description:
+        "[Infrastructure & Org] Browse, create, manage agents, or delete Cosmos Projects",
+      defaultParsed: { kind: "projects" },
+    },
   }),
   defineCommand({
     name: "groups",
@@ -435,31 +469,68 @@ const COSMOS_COMMANDS = [
     kind: "groups",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseGroups(env.flowDeps, ctx, s),
-    hub: { section: "infra", order: 6, label: "Groups", description: "[Infrastructure & Org] Browse, create, edit, delete, or manage Cosmos Group members", defaultParsed: { kind: "groups" } },
+    hub: {
+      section: "infra",
+      order: 6,
+      label: "Groups",
+      description:
+        "[Infrastructure & Org] Browse, create, edit, delete, or manage Cosmos Group members",
+      defaultParsed: { kind: "groups" },
+    },
   }),
   defineCommand({
     name: "experts",
     usage: "experts [query]",
     description: "Browse or launch Cosmos Experts",
-    parse: (r) => r.length > 0 ? { kind: "experts", query: r } : { kind: "experts" },
+    parse: (r) => (r.length > 0 ? { kind: "experts", query: r } : { kind: "experts" }),
     kind: "experts",
     requiresUi: true,
     run: (p, env, ctx, s) => env.browseExperts(ctx, p.query, s),
-    hub: { section: "experts", order: 1, label: "Browse Experts", description: "[Experts & Residents] Inspect posture or launch a cloud Expert", defaultParsed: { kind: "experts" } },
+    hub: {
+      section: "experts",
+      order: 1,
+      label: "Browse Experts",
+      description: "[Experts & Residents] Inspect posture or launch a cloud Expert",
+      defaultParsed: { kind: "experts" },
+    },
   }),
   defineCommand({
     name: "sessions",
     usage: "sessions [filter]",
     description: "Browse, view, attach, or message cloud sessions",
-    parse: (r) => r.length > 0 ? { kind: "sessions", filter: r } : { kind: "sessions" },
+    parse: (r) => (r.length > 0 ? { kind: "sessions", filter: r } : { kind: "sessions" }),
     kind: "sessions",
     requiresUi: true,
     run: (p, env, ctx, s) => env.browseSessions(ctx, p.filter, s),
     hub: [
-      { section: "sessions", order: 1, label: "Browse Cloud Sessions", description: "[Sessions & Files] View transcript, attach, or send message", defaultParsed: { kind: "sessions" } },
-      { section: "sessions", order: 3, label: "Filter Cloud Sessions", description: "[Sessions & Files] Include archived sessions or filter by Expert", run: (env, c, s) => env.promptSessionFilters(c, s) },
-      { section: "attached", order: 1, label: "Attached: View transcript", description: (a) => cleanOneLine(a.agentName || a.agentId, a.agentId, 50), run: (env, c, s, a) => env.viewTranscript(c, a.agentId, s) },
-      { section: "attached", order: 2, label: "Attached: Refresh", description: "Fetch latest status from Cosmos", run: (env, c, s, a) => env.refreshAttachedSession(c, a, s) },
+      {
+        section: "sessions",
+        order: 1,
+        label: "Browse Cloud Sessions",
+        description: "[Sessions & Files] View transcript, attach, or send message",
+        defaultParsed: { kind: "sessions" },
+      },
+      {
+        section: "sessions",
+        order: 3,
+        label: "Filter Cloud Sessions",
+        description: "[Sessions & Files] Include archived sessions or filter by Expert",
+        run: (env, c, s) => env.promptSessionFilters(c, s),
+      },
+      {
+        section: "attached",
+        order: 1,
+        label: "Attached: View transcript",
+        description: (a) => cleanOneLine(a.agentName || a.agentId, a.agentId, 50),
+        run: (env, c, s, a) => env.viewTranscript(c, a.agentId, s),
+      },
+      {
+        section: "attached",
+        order: 2,
+        label: "Attached: Refresh",
+        description: "Fetch latest status from Cosmos",
+        run: (env, c, s, a) => env.refreshAttachedSession(c, a, s),
+      },
     ],
   }),
   defineCommand({
@@ -470,17 +541,29 @@ const COSMOS_COMMANDS = [
     kind: "residents",
     requiresUi: true,
     run: (_p, env, ctx, s) => env.browseResidents(ctx, s),
-    hub: { section: "experts", order: 2, label: "Browse Residents", description: "[Experts & Residents] Inspect Residents and sessions", defaultParsed: { kind: "residents" } },
+    hub: {
+      section: "experts",
+      order: 2,
+      label: "Browse Residents",
+      description: "[Experts & Residents] Inspect Residents and sessions",
+      defaultParsed: { kind: "residents" },
+    },
   }),
   defineCommand({
     name: "skills",
     usage: "skills [query]",
     description: "Browse, create, import, or update Cloud Skills",
-    parse: (r) => r.length > 0 ? { kind: "skills", query: r } : { kind: "skills" },
+    parse: (r) => (r.length > 0 ? { kind: "skills", query: r } : { kind: "skills" }),
     kind: "skills",
     requiresUi: true,
     run: (p, env, ctx, s) => browseSkills(ctx, env.flowDeps, p.query, s),
-    hub: { section: "automation", order: 1, label: "Cloud Skills", description: "[Automation] Browse, create, import, or propose versions for skills", defaultParsed: { kind: "skills" } },
+    hub: {
+      section: "automation",
+      order: 1,
+      label: "Cloud Skills",
+      description: "[Automation] Browse, create, import, or propose versions for skills",
+      defaultParsed: { kind: "skills" },
+    },
   }),
   defineCommand({
     name: "triggers",
@@ -490,17 +573,29 @@ const COSMOS_COMMANDS = [
     kind: "triggers",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseTriggers(ctx, env.flowDeps, s),
-    hub: { section: "automation", order: 2, label: "Cloud Triggers", description: "[Automation] Manage event sources (webhooks, schedules, integrations)", defaultParsed: { kind: "triggers" } },
+    hub: {
+      section: "automation",
+      order: 2,
+      label: "Cloud Triggers",
+      description: "[Automation] Manage event sources (webhooks, schedules, integrations)",
+      defaultParsed: { kind: "triggers" },
+    },
   }),
   defineCommand({
     name: "events",
     usage: "events [source]",
     description: "Inspect recent Cloud Events",
-    parse: (r) => r.length > 0 ? { kind: "events", source: r } : { kind: "events" },
+    parse: (r) => (r.length > 0 ? { kind: "events", source: r } : { kind: "events" }),
     kind: "events",
     requiresUi: true,
     run: (p, env, ctx, s) => browseEvents(ctx, env.flowDeps, p.source, s),
-    hub: { section: "automation", order: 3, label: "Cloud Events", description: "[Automation] Inspect recent redacted cloud events", defaultParsed: { kind: "events" } },
+    hub: {
+      section: "automation",
+      order: 3,
+      label: "Cloud Events",
+      description: "[Automation] Inspect recent redacted cloud events",
+      defaultParsed: { kind: "events" },
+    },
   }),
   defineCommand({
     name: "workflows",
@@ -510,7 +605,13 @@ const COSMOS_COMMANDS = [
     kind: "workflows",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseWorkflows(ctx, env.flowDeps, s),
-    hub: { section: "automation", order: 4, label: "Cloud Workflows", description: "[Automation] Browse, create, edit, or delete Cloud Workflows", defaultParsed: { kind: "workflows" } },
+    hub: {
+      section: "automation",
+      order: 4,
+      label: "Cloud Workflows",
+      description: "[Automation] Browse, create, edit, or delete Cloud Workflows",
+      defaultParsed: { kind: "workflows" },
+    },
   }),
   defineCommand({
     name: "webhooks",
@@ -525,11 +626,20 @@ const COSMOS_COMMANDS = [
         kind: "webhook_set_secret",
         requiresUi: false,
         run: async (p, env, ctx, s) => {
-          await runSetWebhookSecretFlow(p.webhookId, ctx, env.flowDeps, { fromFile: p.fromFile, opSignal: s });
+          await runSetWebhookSecretFlow(p.webhookId, ctx, env.flowDeps, {
+            fromFile: p.fromFile,
+            opSignal: s,
+          });
         },
       }),
     ],
-    hub: { section: "automation", order: 5, label: "Cloud Webhooks", description: "[Automation] Browse webhooks, setup instructions, or set secrets", defaultParsed: { kind: "webhooks" } },
+    hub: {
+      section: "automation",
+      order: 5,
+      label: "Cloud Webhooks",
+      description: "[Automation] Browse webhooks, setup instructions, or set secrets",
+      defaultParsed: { kind: "webhooks" },
+    },
   }),
   defineCommand({
     name: "integrations",
@@ -539,7 +649,13 @@ const COSMOS_COMMANDS = [
     kind: "integrations",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseIntegrations(ctx, env.flowDeps, s),
-    hub: { section: "automation", order: 6, label: "Cloud Integrations", description: "[Automation] Browse integrations, list Slack channels, or invoke actions", defaultParsed: { kind: "integrations" } },
+    hub: {
+      section: "automation",
+      order: 6,
+      label: "Cloud Integrations",
+      description: "[Automation] Browse integrations, list Slack channels, or invoke actions",
+      defaultParsed: { kind: "integrations" },
+    },
   }),
   defineCommand({
     name: "envs",
@@ -549,17 +665,31 @@ const COSMOS_COMMANDS = [
     kind: "envs",
     requiresUi: true,
     run: (_p, env, ctx, s) => browseEnvironments(env.flowDeps, ctx, s),
-    hub: { section: "infra", order: 1, label: "Cloud Environments", description: "[Infrastructure & Org] Browse base images, daemon pools, and async operations", defaultParsed: { kind: "envs" } },
+    hub: {
+      section: "infra",
+      order: 1,
+      label: "Cloud Environments",
+      description: "[Infrastructure & Org] Browse base images, daemon pools, and async operations",
+      defaultParsed: { kind: "envs" },
+    },
   }),
   defineCommand({
     name: "tunnels",
     usage: "tunnels [agentId]",
     description: "Browse, open, or close cloud tunnels for a session",
-    parse: parseOptionalSingleToken("tunnels", "agentId", (agentId) => agentId ? { kind: "tunnels", agentId } : { kind: "tunnels" }),
+    parse: parseOptionalSingleToken("tunnels", "agentId", (agentId) =>
+      agentId ? { kind: "tunnels", agentId } : { kind: "tunnels" },
+    ),
     kind: "tunnels",
     requiresUi: true,
     run: (p, env, ctx, s) => browseTunnels(env.flowDeps, ctx, s, p.agentId),
-    hub: { section: "infra", order: 2, label: "Cloud Tunnels", description: "[Infrastructure & Org] Browse, open, or close cloud tunnels", defaultParsed: { kind: "tunnels" } },
+    hub: {
+      section: "infra",
+      order: 2,
+      label: "Cloud Tunnels",
+      description: "[Infrastructure & Org] Browse, open, or close cloud tunnels",
+      defaultParsed: { kind: "tunnels" },
+    },
   }),
   defineCommand({
     name: "networks",
@@ -578,27 +708,45 @@ const COSMOS_COMMANDS = [
         },
       }),
     ],
-    hub: { section: "infra", order: 3, label: "Private Networks", description: "[Infrastructure & Org] Browse networks, CAs, routes, and install tokens", defaultParsed: { kind: "networks" } },
+    hub: {
+      section: "infra",
+      order: 3,
+      label: "Private Networks",
+      description: "[Infrastructure & Org] Browse networks, CAs, routes, and install tokens",
+      defaultParsed: { kind: "networks" },
+    },
   }),
   defineCommand({
     name: "vfs",
     usage: "vfs [scope]",
     description: "Browse, read, version, upload, comment, or delete VFS files",
-    parse: (r) => r.length > 0 ? { kind: "vfs", args: r } : { kind: "vfs" },
+    parse: (r) => (r.length > 0 ? { kind: "vfs", args: r } : { kind: "vfs" }),
     kind: "vfs",
     requiresUi: true,
     run: (p, env, ctx, s) => env.browseVfs(ctx, s, p.args),
-    hub: { section: "sessions", order: 4, label: "Files / VFS", description: "[Sessions & Files] Browse, read, version, upload, comment, or delete VFS files", defaultParsed: { kind: "vfs" } },
+    hub: {
+      section: "sessions",
+      order: 4,
+      label: "Files / VFS",
+      description: "[Sessions & Files] Browse, read, version, upload, comment, or delete VFS files",
+      defaultParsed: { kind: "vfs" },
+    },
   }),
   defineCommand({
     name: "kb",
     usage: "kb [action]",
     description: "Inspect KB manifest, preview snapshot, or sync locally",
-    parse: (r) => r.length > 0 ? { kind: "kb", args: r } : { kind: "kb" },
+    parse: (r) => (r.length > 0 ? { kind: "kb", args: r } : { kind: "kb" }),
     kind: "kb",
     requiresUi: true,
     run: (p, env, ctx, s) => env.browseKb(ctx, s, p.args),
-    hub: { section: "sessions", order: 5, label: "Knowledge Base", description: "[Sessions & Files] Inspect KB manifest, preview snapshot, or sync locally", defaultParsed: { kind: "kb" } },
+    hub: {
+      section: "sessions",
+      order: 5,
+      label: "Knowledge Base",
+      description: "[Sessions & Files] Inspect KB manifest, preview snapshot, or sync locally",
+      defaultParsed: { kind: "kb" },
+    },
   }),
   defineCommand({
     name: "launch",
@@ -608,13 +756,23 @@ const COSMOS_COMMANDS = [
     kind: "launch",
     requiresUi: false,
     run: (_p, env, ctx, s) => runStandaloneLaunch(env.flowDeps, ctx, s),
-    hub: { section: "sessions", order: 2, requiresCanSend: true, label: "Launch standalone session", description: "[Sessions & Files] Start a cloud session on the default Cosmos environment", defaultParsed: { kind: "launch" } },
+    hub: {
+      section: "sessions",
+      order: 2,
+      requiresCanSend: true,
+      label: "Launch standalone session",
+      description: "[Sessions & Files] Start a cloud session on the default Cosmos environment",
+      defaultParsed: { kind: "launch" },
+    },
   }),
   defineCommand({
     name: "attach",
     usage: "attach <agentId>",
     description: "Attach this OMP branch to a cloud session ID",
-    parse: parseRequiredSingleToken("attach", "agentId", (agentId) => ({ kind: "attach", agentId })),
+    parse: parseRequiredSingleToken("attach", "agentId", (agentId) => ({
+      kind: "attach",
+      agentId,
+    })),
     kind: "attach",
     requiresUi: false,
     run: (p, env, ctx, s) => env.attachSession(ctx, p.agentId, s),
@@ -623,7 +781,10 @@ const COSMOS_COMMANDS = [
     name: "subagent",
     usage: "subagent <agentId>",
     description: "Open a Cosmos session as a native OMP agent:// subagent",
-    parse: parseRequiredSingleToken("subagent", "agentId", (agentId) => ({ kind: "subagent", agentId })),
+    parse: parseRequiredSingleToken("subagent", "agentId", (agentId) => ({
+      kind: "subagent",
+      agentId,
+    })),
     kind: "subagent",
     requiresUi: false,
     run: runSubagentCommand,
@@ -632,7 +793,8 @@ const COSMOS_COMMANDS = [
     name: "send",
     usage: "send <message>",
     description: "Send a message to the attached Cosmos session",
-    parse: (r) => r.length > 0 ? { kind: "send", message: r } : invalid("send requires a <message>."),
+    parse: (r) =>
+      r.length > 0 ? { kind: "send", message: r } : invalid("send requires a <message>."),
     kind: "send",
     requiresUi: false,
     directNoSignal: true,
@@ -649,16 +811,27 @@ const COSMOS_COMMANDS = [
     name: "model",
     usage: "model [modelId]",
     description: "Change the model for the attached Cosmos session",
-    parse: parseOptionalSingleToken("model", "modelId", (modelId) => modelId ? { kind: "model", modelId } : { kind: "model" }),
+    parse: parseOptionalSingleToken("model", "modelId", (modelId) =>
+      modelId ? { kind: "model", modelId } : { kind: "model" },
+    ),
     kind: "model",
     requiresUi: false,
     run: async (p, env, ctx, s) => {
       const attached = env.runtime.getAttachment();
       if (!attached?.agentId) {
-        ctx.ui?.notify?.("No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.", "warning");
+        ctx.ui?.notify?.(
+          "No attached Cosmos session. Attach one via /cosmos sessions or launch an Expert first.",
+          "warning",
+        );
         return;
       }
-      await env.runChangeModel(ctx, attached.agentId, p.modelId, s, attached.agentName || attached.agentId);
+      await env.runChangeModel(
+        ctx,
+        attached.agentId,
+        p.modelId,
+        s,
+        attached.agentName || attached.agentId,
+      );
     },
     hub: {
       section: "attached",
@@ -673,13 +846,17 @@ const COSMOS_COMMANDS = [
     name: "rename",
     usage: "rename <newName>",
     description: "Rename the attached Cosmos session",
-    parse: (r) => r.length > 0 ? { kind: "rename", newName: r } : invalid("rename requires a <newName>."),
+    parse: (r) =>
+      r.length > 0 ? { kind: "rename", newName: r } : invalid("rename requires a <newName>."),
     kind: "rename",
     requiresUi: false,
     run: async (p, env, ctx, s) => {
       const attached = env.runtime.getAttachment();
       if (!attached?.agentId) {
-        ctx.ui?.notify?.("No attached Cosmos session to rename. Attach one via /cosmos sessions or pass /cosmos attach <agentId> first.", "warning");
+        ctx.ui?.notify?.(
+          "No attached Cosmos session to rename. Attach one via /cosmos sessions or pass /cosmos attach <agentId> first.",
+          "warning",
+        );
         return;
       }
       await runRenameSession(env.flowDeps, ctx, attached.agentId, p.newName, s, attached.agentName);
@@ -689,7 +866,9 @@ const COSMOS_COMMANDS = [
     name: "tags",
     usage: "tags [agentId]",
     description: "Set or delete tags on a Cosmos session (defaults to attached)",
-    parse: parseOptionalSingleToken("tags", "agentId", (agentId) => agentId ? { kind: "tags", agentId } : { kind: "tags" }),
+    parse: parseOptionalSingleToken("tags", "agentId", (agentId) =>
+      agentId ? { kind: "tags", agentId } : { kind: "tags" },
+    ),
     kind: "tags",
     requiresUi: false,
     run: (p, env, ctx, s) => env.runSessionTagsCommand(p.agentId, ctx, s),
@@ -709,7 +888,8 @@ const COSMOS_COMMANDS = [
     parse: parseMcpRequestArgs,
     kind: "mcp-request",
     requiresUi: false,
-    run: (p, env, ctx, s) => env.runRequestMcpCommand({ agentId: p.agentId, mcpConfigId: p.mcpConfigId }, ctx, s),
+    run: (p, env, ctx, s) =>
+      env.runRequestMcpCommand({ agentId: p.agentId, mcpConfigId: p.mcpConfigId }, ctx, s),
     hub: {
       section: "attached",
       order: 6,
@@ -723,7 +903,9 @@ const COSMOS_COMMANDS = [
     name: "refresh-git",
     usage: "refresh-git [agentId]",
     description: "Refresh github.com credentials for a session or daemon VM",
-    parse: parseOptionalSingleToken("refresh-git", "agentId", (agentId) => agentId ? { kind: "refresh-git", agentId } : { kind: "refresh-git" }),
+    parse: parseOptionalSingleToken("refresh-git", "agentId", (agentId) =>
+      agentId ? { kind: "refresh-git", agentId } : { kind: "refresh-git" },
+    ),
     kind: "refresh-git",
     requiresUi: false,
     run: (p, env, ctx, s) => env.runRefreshGitCommand(p.agentId, ctx, s),
@@ -740,7 +922,9 @@ const COSMOS_COMMANDS = [
     name: "archive",
     usage: "archive [agentId]",
     description: "Archive a Cosmos session (defaults to attached)",
-    parse: parseOptionalSingleToken("archive", "agentId", (agentId) => agentId ? { kind: "archive", agentId } : { kind: "archive" }),
+    parse: parseOptionalSingleToken("archive", "agentId", (agentId) =>
+      agentId ? { kind: "archive", agentId } : { kind: "archive" },
+    ),
     kind: "archive",
     requiresUi: false,
     run: runAttachedOrTargetAction,
@@ -749,7 +933,10 @@ const COSMOS_COMMANDS = [
     name: "unarchive",
     usage: "unarchive <agentId>",
     description: "Unarchive a Cosmos session by ID",
-    parse: parseRequiredSingleToken("unarchive", "agentId", (agentId) => ({ kind: "unarchive", agentId })),
+    parse: parseRequiredSingleToken("unarchive", "agentId", (agentId) => ({
+      kind: "unarchive",
+      agentId,
+    })),
     kind: "unarchive",
     requiresUi: false,
     run: (p, env, ctx, s) => runArchiveSession(env.flowDeps, ctx, p.agentId, false, s),
@@ -758,7 +945,10 @@ const COSMOS_COMMANDS = [
     name: "delete",
     usage: "delete <agentId>",
     description: "Permanently delete a Cosmos session (one-shot approval)",
-    parse: parseRequiredSingleToken("delete", "agentId", (agentId) => ({ kind: "delete", agentId })),
+    parse: parseRequiredSingleToken("delete", "agentId", (agentId) => ({
+      kind: "delete",
+      agentId,
+    })),
     kind: "delete",
     requiresUi: false,
     run: (p, env, ctx, s) => runDeleteSession(env.flowDeps, ctx, p.agentId, s),
@@ -767,7 +957,9 @@ const COSMOS_COMMANDS = [
     name: "pin",
     usage: "pin [agentId]",
     description: "Pin a Cosmos session (defaults to attached)",
-    parse: parseOptionalSingleToken("pin", "agentId", (agentId) => agentId ? { kind: "pin", agentId } : { kind: "pin" }),
+    parse: parseOptionalSingleToken("pin", "agentId", (agentId) =>
+      agentId ? { kind: "pin", agentId } : { kind: "pin" },
+    ),
     kind: "pin",
     requiresUi: false,
     run: runAttachedOrTargetAction,
@@ -776,7 +968,9 @@ const COSMOS_COMMANDS = [
     name: "unpin",
     usage: "unpin [agentId]",
     description: "Unpin a Cosmos session (defaults to attached)",
-    parse: parseOptionalSingleToken("unpin", "agentId", (agentId) => agentId ? { kind: "unpin", agentId } : { kind: "unpin" }),
+    parse: parseOptionalSingleToken("unpin", "agentId", (agentId) =>
+      agentId ? { kind: "unpin", agentId } : { kind: "unpin" },
+    ),
     kind: "unpin",
     requiresUi: false,
     run: runAttachedOrTargetAction,
@@ -787,7 +981,9 @@ const COSMOS_COMMANDS = [
     description: "Upload a local file (and send link if attached)",
     parse: (r) => {
       const filePath = stripMatchingQuotes(r);
-      return filePath.length > 0 ? { kind: "upload", filePath } : invalid("upload requires a <filePath>.");
+      return filePath.length > 0
+        ? { kind: "upload", filePath }
+        : invalid("upload requires a <filePath>.");
     },
     kind: "upload",
     requiresUi: false,
@@ -818,17 +1014,27 @@ const COSMOS_COMMANDS = [
     requiresUi: false,
     directNoSignal: true,
     run: (_p, env, ctx) => env.showStatus(ctx),
-    hub: { section: "status", order: 1, label: "Status", description: "Show attachment, Space filter, auth readiness, and settings", defaultParsed: { kind: "status" } },
+    hub: {
+      section: "status",
+      order: 1,
+      label: "Status",
+      description: "Show attachment, Space filter, auth readiness, and settings",
+      defaultParsed: { kind: "status" },
+    },
   }),
 ] as const;
 
 type AnyCommandSpec = (typeof COSMOS_COMMANDS)[number];
 type CoveredCommandKind =
   | AnyCommandSpec["kind"]
-  | (NonNullable<AnyCommandSpec["subActions"]>[number] extends { readonly kind: infer K } ? K : never);
+  | (NonNullable<AnyCommandSpec["subActions"]>[number] extends { readonly kind: infer K }
+      ? K
+      : never);
 type MissingCommandKinds = Exclude<ValidCosmosCommand["kind"], "hub" | CoveredCommandKind>;
 // Compile-time check: every non-hub/non-invalid command kind must be registered in COSMOS_COMMANDS.
-const _ALL_COMMAND_KINDS_COVERED: [MissingCommandKinds] extends [never] ? true : MissingCommandKinds = true;
+const _ALL_COMMAND_KINDS_COVERED: [MissingCommandKinds] extends [never]
+  ? true
+  : MissingCommandKinds = true;
 void _ALL_COMMAND_KINDS_COVERED;
 
 interface ErasedCommandAction {
@@ -878,7 +1084,9 @@ export const COSMOS_COMMAND_USAGE = `Usage: /cosmos [${COSMOS_COMMANDS.map((spec
  * Returns matching top-level `/cosmos` subcommand completions for `argumentPrefix`,
  * or `null` once a space is present or no command matches.
  */
-export function getCosmosCommandCompletions(argumentPrefix: string): CosmosAutocompleteItemLike[] | null {
+export function getCosmosCommandCompletions(
+  argumentPrefix: string,
+): CosmosAutocompleteItemLike[] | null {
   const trimmed = argumentPrefix.trimStart();
   if (trimmed.includes(" ")) return null;
   const lowered = trimmed.toLowerCase();
@@ -969,10 +1177,11 @@ function renderCosmosReplyRows(
   const out: string[] = [];
   for (const rawLine of sanitizeForDisplay(text).split("\n")) {
     const trimmed = rawLine.trimStart();
-    const muted = trimmed.startsWith("[tool:")
-      || trimmed.startsWith("[tool_result")
-      || trimmed.startsWith("[thinking")
-      || trimmed.startsWith("[event:");
+    const muted =
+      trimmed.startsWith("[tool:") ||
+      trimmed.startsWith("[tool_result") ||
+      trimmed.startsWith("[thinking") ||
+      trimmed.startsWith("[event:");
     for (const wrapped of wrapTextLine(rawLine, safeWidth)) {
       out.push(muted ? styleFg(theme, "muted", wrapped) : wrapped);
     }
@@ -994,14 +1203,23 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
 
   pi.registerMessageRenderer("cosmos-user", (message, _options, theme) => ({
     render: (width: number) =>
-      renderCosmosUserRows(typeof message.content === "string" ? message.content : "", width, theme),
+      renderCosmosUserRows(
+        typeof message.content === "string" ? message.content : "",
+        width,
+        theme,
+      ),
   }));
 
   pi.registerMessageRenderer("cosmos-reply", (message, _options, theme) => ({
     render: (width: number) => {
       const details = isRecord(message.details) ? message.details : undefined;
       const status = typeof details?.status === "string" ? details.status : undefined;
-      return renderCosmosReplyRows(typeof message.content === "string" ? message.content : "", status, width, theme);
+      return renderCosmosReplyRows(
+        typeof message.content === "string" ? message.content : "",
+        status,
+        width,
+        theme,
+      );
     },
   }));
 
@@ -1009,7 +1227,9 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
     render: (width: number) => {
       const safeWidth = Math.max(1, Math.floor(width));
       const raw = typeof message.content === "string" ? message.content : "";
-      return wrapTextLine(sanitizeForDisplay(raw), safeWidth).map((line) => styleFg(theme, "muted", line));
+      return wrapTextLine(sanitizeForDisplay(raw), safeWidth).map((line) =>
+        styleFg(theme, "muted", line),
+      );
     },
     isTranscriptBlockCompact: () => true,
   }));
@@ -1018,9 +1238,12 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
     render: (width: number) => {
       const safeWidth = Math.max(1, Math.floor(width));
       const details = isRecord(message.details) ? message.details : undefined;
-      const header = typeof details?.header === "string"
-        ? details.header
-        : (typeof message.content === "string" ? message.content : "");
+      const header =
+        typeof details?.header === "string"
+          ? details.header
+          : typeof message.content === "string"
+            ? message.content
+            : "";
       const rawItems = Array.isArray(details?.messages) ? details.messages : [];
       const out: string[] = [];
       if (header.length > 0) {
@@ -1031,7 +1254,10 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
       const items: Array<{ role: "user" | "assistant"; text: string }> = [];
       for (const rawItem of rawItems) {
         if (!isRecord(rawItem)) continue;
-        if ((rawItem.role === "user" || rawItem.role === "assistant") && typeof rawItem.text === "string") {
+        if (
+          (rawItem.role === "user" || rawItem.role === "assistant") &&
+          typeof rawItem.text === "string"
+        ) {
           items.push({ role: rawItem.role, text: rawItem.text });
         }
       }
@@ -1057,7 +1283,11 @@ export function createCosmosLinkInspectorsCore(
   defaultTransportFactory: CosmosDefaultTransportFactory,
 ): CosmosLinkInspectors {
   const { loadSettings, getTransport } = resolveRuntimeHelpers(
-    { sessionId: runtime.sessionId, loadSettings: runtime.loadSettings, transportFactory: runtime.transportFactory },
+    {
+      sessionId: runtime.sessionId,
+      loadSettings: runtime.loadSettings,
+      transportFactory: runtime.transportFactory,
+    },
     defaultTransportFactory,
   );
   const deps: CosmosLinkInspectorDeps = { loadSettings, getTransport };
@@ -1065,14 +1295,18 @@ export function createCosmosLinkInspectorsCore(
     inspectSession: (id, ctx) => inspectCosmosSession(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectExpert: (id, ctx) => inspectCosmosExpert(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectSkill: (id, ctx) => inspectCosmosSkill(deps, ctx, id, runtime.getLifecycleSignal()),
-    inspectEventSource: (id, ctx) => inspectCosmosEventSource(deps, ctx, id, runtime.getLifecycleSignal()),
-    inspectWorkflow: (id, ctx) => inspectCosmosWorkflow(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectEventSource: (id, ctx) =>
+      inspectCosmosEventSource(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectWorkflow: (id, ctx) =>
+      inspectCosmosWorkflow(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectWebhook: (id, ctx) => inspectCosmosWebhook(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectProject: (id, ctx) => inspectCosmosProject(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectGroup: (id, ctx) => inspectCosmosGroup(deps, ctx, id, runtime.getLifecycleSignal()),
     inspectNetwork: (id, ctx) => inspectCosmosNetwork(deps, ctx, id, runtime.getLifecycleSignal()),
-    inspectEnvironment: (id, ctx) => inspectCosmosEnvironment(deps, ctx, id, runtime.getLifecycleSignal()),
-    inspectVfsFile: (target, ctx) => inspectCosmosVfsFile(deps, ctx, target, runtime.getLifecycleSignal()),
+    inspectEnvironment: (id, ctx) =>
+      inspectCosmosEnvironment(deps, ctx, id, runtime.getLifecycleSignal()),
+    inspectVfsFile: (target, ctx) =>
+      inspectCosmosVfsFile(deps, ctx, target, runtime.getLifecycleSignal()),
   };
 }
 
@@ -1096,22 +1330,26 @@ async function showCosmosStatus(
   try {
     const override = runtime.getSelectedSpaceId?.();
     const resolved = resolveUiSpaceId(settings, runtime);
-    if (resolved) activeSpaceId = override !== undefined ? `${cleanOneLine(resolved)} (override)` : resolved;
+    if (resolved)
+      activeSpaceId = override !== undefined ? `${cleanOneLine(resolved)} (override)` : resolved;
     else if (override !== undefined) activeSpaceId = "all spaces (override)";
   } catch (err) {
     activeSpaceId = `invalid (${sanitizeCosmosErrorMessage(err)})`;
   }
   const shortcutCheck = checkCosmosShortcutConflict(
     pi,
-    runtime.registeredShortcut !== undefined ? { ...settings, hubShortcut: runtime.registeredShortcut } : settings,
+    runtime.registeredShortcut !== undefined
+      ? { ...settings, hubShortcut: runtime.registeredShortcut }
+      : settings,
   );
-  const shortcutStatus = shortcutCheck.shortcut.length === 0
-    ? "(disabled)"
-    : shortcutCheck.conflict
-      ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (conflict: ${cleanOneLine(shortcutCheck.warning ?? shortcutCheck.conflict.kind, "conflict", 240)})`
-      : shortcutCheck.warning
-        ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (invalid: ${cleanOneLine(shortcutCheck.warning, "invalid chord", 240)})`
-        : `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (OK)`;
+  const shortcutStatus =
+    shortcutCheck.shortcut.length === 0
+      ? "(disabled)"
+      : shortcutCheck.conflict
+        ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (conflict: ${cleanOneLine(shortcutCheck.warning ?? shortcutCheck.conflict.kind, "conflict", 240)})`
+        : shortcutCheck.warning
+          ? `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (invalid: ${cleanOneLine(shortcutCheck.warning, "invalid chord", 240)})`
+          : `${cleanOneLine(shortcutCheck.shortcut, "", 40)} (OK)`;
   const activeSubagents = runtime.subagentTracker
     ? runtime.subagentTracker.list().map((entry) => `agent://${cleanOneLine(entry.info.id)}`)
     : [];
@@ -1136,24 +1374,81 @@ interface HubEntry {
 interface CommandEnv {
   readonly runtime: CosmosUiRuntime;
   readonly loadSettings: (ctx?: CosmosCommandContextLike) => CosmosSettings;
-  readonly getTransport: (ctx: CosmosCommandContextLike, settings: CosmosSettings) => Promise<CosmosTransport>;
+  readonly getTransport: (
+    ctx: CosmosCommandContextLike,
+    settings: CosmosSettings,
+  ) => Promise<CosmosTransport>;
   readonly dispatchAttachedMessage: AttachedMessageDispatcher;
   readonly flowDeps: CosmosUiFlowDeps;
-  readonly attachSession: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
-  readonly viewTranscript: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal) => Promise<void>;
-  readonly refreshAttachedSession: (ctx: CosmosCommandContextLike, attached: CosmosAttachmentEntry, opSignal: AbortSignal) => Promise<void>;
+  readonly attachSession: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
+  readonly viewTranscript: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
+  readonly refreshAttachedSession: (
+    ctx: CosmosCommandContextLike,
+    attached: CosmosAttachmentEntry,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
   readonly detachSession: (ctx: CosmosCommandContextLike) => void;
-  readonly runSendFollowUp: (ctx: CosmosCommandContextLike, agentId: string, opSignal: AbortSignal, initialLabel?: string) => Promise<void>;
-  readonly runChangeModel: (ctx: CosmosCommandContextLike, agentId: string, modelId: string | undefined, opSignal: AbortSignal, label?: string) => Promise<void>;
-  readonly runSessionTagsCommand: (args: string | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) => Promise<void>;
-  readonly runRequestMcpCommand: (args: { readonly agentId?: string; readonly mcpConfigId?: string } | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) => Promise<void>;
-  readonly runRefreshGitCommand: (args: string | undefined, ctx: CosmosCommandContextLike, signal?: AbortSignal) => Promise<void>;
-  readonly browseSessions: (ctx: CosmosCommandContextLike, filter: string | undefined, opSignal: AbortSignal) => Promise<void>;
-  readonly promptSessionFilters: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void>;
-  readonly browseExperts: (ctx: CosmosCommandContextLike, query: string | undefined, opSignal: AbortSignal) => Promise<void>;
+  readonly runSendFollowUp: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    opSignal: AbortSignal,
+    initialLabel?: string,
+  ) => Promise<void>;
+  readonly runChangeModel: (
+    ctx: CosmosCommandContextLike,
+    agentId: string,
+    modelId: string | undefined,
+    opSignal: AbortSignal,
+    label?: string,
+  ) => Promise<void>;
+  readonly runSessionTagsCommand: (
+    args: string | undefined,
+    ctx: CosmosCommandContextLike,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  readonly runRequestMcpCommand: (
+    args: { readonly agentId?: string; readonly mcpConfigId?: string } | undefined,
+    ctx: CosmosCommandContextLike,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  readonly runRefreshGitCommand: (
+    args: string | undefined,
+    ctx: CosmosCommandContextLike,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  readonly browseSessions: (
+    ctx: CosmosCommandContextLike,
+    filter: string | undefined,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
+  readonly promptSessionFilters: (
+    ctx: CosmosCommandContextLike,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
+  readonly browseExperts: (
+    ctx: CosmosCommandContextLike,
+    query: string | undefined,
+    opSignal: AbortSignal,
+  ) => Promise<void>;
   readonly browseResidents: (ctx: CosmosCommandContextLike, opSignal: AbortSignal) => Promise<void>;
-  readonly browseVfs: (ctx: CosmosCommandContextLike, opSignal: AbortSignal, args?: string) => Promise<void>;
-  readonly browseKb: (ctx: CosmosCommandContextLike, opSignal: AbortSignal, args?: string) => Promise<void>;
+  readonly browseVfs: (
+    ctx: CosmosCommandContextLike,
+    opSignal: AbortSignal,
+    args?: string,
+  ) => Promise<void>;
+  readonly browseKb: (
+    ctx: CosmosCommandContextLike,
+    opSignal: AbortSignal,
+    args?: string,
+  ) => Promise<void>;
   readonly showStatus: (ctx: CosmosCommandContextLike) => Promise<void>;
 }
 
@@ -1178,7 +1473,8 @@ function materializeHubEntry(
 ): HubEntry | undefined {
   if (hub.section === "attached") {
     if (!attached) return undefined;
-    const description = typeof hub.description === "function" ? hub.description(attached) : hub.description;
+    const description =
+      typeof hub.description === "function" ? hub.description(attached) : hub.description;
     return {
       label: hub.label,
       ...(description ? { description } : {}),
@@ -1223,13 +1519,22 @@ function collectHubSection(
 function buildHubEntries(env: CommandEnv, ctx: CosmosCommandContextLike): HubEntry[] {
   const rawAttached = env.runtime.getAttachment();
   const attached: AttachedCosmosEntry | null = rawAttached?.agentId
-    ? { ...rawAttached, action: "sync", agentId: rawAttached.agentId, updatedAt: rawAttached.updatedAt ?? "" }
+    ? {
+        ...rawAttached,
+        action: "sync",
+        agentId: rawAttached.agentId,
+        updatedAt: rawAttached.updatedAt ?? "",
+      }
     : null;
   const canSend = isInteractiveTuiMainSession(ctx);
   return HUB_SECTION_ORDER.flatMap((section) => collectHubSection(section, env, canSend, attached));
 }
 
-async function openHub(env: CommandEnv, ctx: CosmosCommandContextLike, opSignal: AbortSignal): Promise<void> {
+async function openHub(
+  env: CommandEnv,
+  ctx: CosmosCommandContextLike,
+  opSignal: AbortSignal,
+): Promise<void> {
   const entries = buildHubEntries(env, ctx);
   const items: Array<CosmosListItem<HubEntry>> = entries.map((entry) => ({
     label: entry.label,
@@ -1262,7 +1567,10 @@ async function executeCosmosCommand(
   }
   const action = ACTION_BY_KIND.get(parsed.kind);
   if (!action) {
-    ctx.ui?.notify?.(`Unknown subcommand: ${cleanOneLine(parsed.kind, "unknown", 40)}.\n${COSMOS_COMMAND_USAGE}`, "warning");
+    ctx.ui?.notify?.(
+      `Unknown subcommand: ${cleanOneLine(parsed.kind, "unknown", 40)}.\n${COSMOS_COMMAND_USAGE}`,
+      "warning",
+    );
     return;
   }
   const opSignal = env.runtime.getLifecycleSignal();
@@ -1271,7 +1579,10 @@ async function executeCosmosCommand(
     return;
   }
   if (action.requiresUi && !ctx.hasUI) {
-    ctx.ui?.notify?.(`Interactive /cosmos ${parsed.kind} requires a UI. Use /cosmos status, attach, or detach.`, "warning");
+    ctx.ui?.notify?.(
+      `Interactive /cosmos ${parsed.kind} requires a UI. Use /cosmos status, attach, or detach.`,
+      "warning",
+    );
     return;
   }
   try {
@@ -1295,10 +1606,18 @@ export function createCosmosCommandHandlerCore(
   defaultTransportFactory: CosmosDefaultTransportFactory,
 ): (rawArgs: string, ctx: CosmosCommandContextLike) => Promise<void> {
   const { loadSettings, getTransport } = resolveRuntimeHelpers(
-    { sessionId: runtime.sessionId, loadSettings: runtime.loadSettings, transportFactory: runtime.transportFactory },
+    {
+      sessionId: runtime.sessionId,
+      loadSettings: runtime.loadSettings,
+      transportFactory: runtime.transportFactory,
+    },
     defaultTransportFactory,
   );
-  const dispatchAttachedMessage = createAttachedMessageDispatcher(pi, runtime, defaultTransportFactory);
+  const dispatchAttachedMessage = createAttachedMessageDispatcher(
+    pi,
+    runtime,
+    defaultTransportFactory,
+  );
   const runPoll = createPollRunner(pi, runtime);
   const startBackgroundPoll = createBackgroundPollStarter(runPoll);
   const sessionFlows = createSessionFlows({

@@ -239,12 +239,7 @@ export type CosmosSkillSource = "authored" | "github" | "skills_sh" | "unknown";
 
 /** Skill version lifecycle states matching vendor `pEs` enum. */
 export type CosmosSkillVersionState =
-  | "draft"
-  | "pending_review"
-  | "approved"
-  | "rejected"
-  | "superseded"
-  | "unknown";
+  "draft" | "pending_review" | "approved" | "rejected" | "superseded" | "unknown";
 
 export interface CosmosSkillCheck {
   name: string;

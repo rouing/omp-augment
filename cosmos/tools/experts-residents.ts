@@ -58,13 +58,16 @@ const EXPERT_OR_RESIDENT_SCOPES = ["TENANT", "USER"] as const;
 function summarizeResidentVersion(version: CosmosResidentVersion, maxTextChars: number) {
   const cfg = version.config;
   const name = cfg?.name !== undefined ? clipName(cfg.name, maxTextChars) : undefined;
-  const description = cfg?.description !== undefined
-    ? clipTextToBudget(neutralizeText(cfg.description), maxTextChars)
-    : undefined;
-  const initialMessage = cfg?.initialMessage !== undefined
-    ? clipTextToBudget(neutralizeText(cfg.initialMessage), maxTextChars)
-    : undefined;
-  const cappedTags = cfg && Object.keys(cfg.tags).length > 0 ? capRecordForOutput(cfg.tags) : undefined;
+  const description =
+    cfg?.description !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.description), maxTextChars)
+      : undefined;
+  const initialMessage =
+    cfg?.initialMessage !== undefined
+      ? clipTextToBudget(neutralizeText(cfg.initialMessage), maxTextChars)
+      : undefined;
+  const cappedTags =
+    cfg && Object.keys(cfg.tags).length > 0 ? capRecordForOutput(cfg.tags) : undefined;
   return {
     untrusted: true as const,
     untrustedContentLabel: UNTRUSTED_RESIDENT_VERSION_LABEL,
@@ -76,10 +79,15 @@ function summarizeResidentVersion(version: CosmosResidentVersion, maxTextChars: 
     ...(cfg
       ? {
           config: {
-            ...(name !== undefined ? { name: name.text, ...(name.truncated ? { nameTruncated: true } : {}) } : {}),
+            ...(name !== undefined
+              ? { name: name.text, ...(name.truncated ? { nameTruncated: true } : {}) }
+              : {}),
             ...(cfg.expertId !== undefined ? { expertId: cleanId(cfg.expertId) ?? "" } : {}),
             ...(description !== undefined
-              ? { description: description.text, ...(description.truncated ? { descriptionTruncated: true } : {}) }
+              ? {
+                  description: description.text,
+                  ...(description.truncated ? { descriptionTruncated: true } : {}),
+                }
               : {}),
             ...(initialMessage !== undefined
               ? {
@@ -94,9 +102,13 @@ function summarizeResidentVersion(version: CosmosResidentVersion, maxTextChars: 
               ? { presence: sanitizeResidentPresenceForOutput(cfg.presence) }
               : {}),
             ...(cappedTags !== undefined ? { tags: cappedTags.record } : {}),
-            ...(cappedTags && cappedTags.omittedCount > 0 ? { tagsOmittedCount: cappedTags.omittedCount } : {}),
+            ...(cappedTags && cappedTags.omittedCount > 0
+              ? { tagsOmittedCount: cappedTags.omittedCount }
+              : {}),
             ...(cappedTags && cappedTags.valuesClipped ? { tagsTruncated: true } : {}),
-            ...(cfg.runAsUserId !== undefined ? { runAsUserId: cleanId(cfg.runAsUserId) ?? "" } : {}),
+            ...(cfg.runAsUserId !== undefined
+              ? { runAsUserId: cleanId(cfg.runAsUserId) ?? "" }
+              : {}),
             ...(cfg.icon !== undefined ? { icon: cleanMetadata(cfg.icon) } : {}),
           },
         }
@@ -199,22 +211,38 @@ function buildExpertSchemas<TSchema, TObject extends TSchema>(
       baseImageId: Type.Optional(idSchema("Base image ID.")),
       snapshotId: Type.Optional(idSchema("Snapshot ID.")),
       imageSource: Type.Optional(idSchema("Image source identifier.")),
-      cpuCores: Type.Optional(Type.Number({ minimum: 1, description: "CPU cores (positive integer)." })),
-      memoryMib: Type.Optional(Type.Number({ minimum: 1, description: "Memory in MiB (positive integer)." })),
-      timeoutSeconds: Type.Optional(Type.Number({ minimum: 1, description: "Timeout seconds (positive integer)." })),
+      cpuCores: Type.Optional(
+        Type.Number({ minimum: 1, description: "CPU cores (positive integer)." }),
+      ),
+      memoryMib: Type.Optional(
+        Type.Number({ minimum: 1, description: "Memory in MiB (positive integer)." }),
+      ),
+      timeoutSeconds: Type.Optional(
+        Type.Number({ minimum: 1, description: "Timeout seconds (positive integer)." }),
+      ),
       idleTimeoutSeconds: Type.Optional(
         Type.Number({ minimum: 1, description: "Idle timeout seconds (positive integer)." }),
       ),
-      installGitCredentials: Type.Optional(Type.Boolean({ description: "Install git credentials in VM." })),
-      installUserSecrets: Type.Optional(Type.Boolean({ description: "Install user secrets in VM." })),
+      installGitCredentials: Type.Optional(
+        Type.Boolean({ description: "Install git credentials in VM." }),
+      ),
+      installUserSecrets: Type.Optional(
+        Type.Boolean({ description: "Install user secrets in VM." }),
+      ),
       cloneRepos: Type.Optional(cloneReposSchema),
     },
-    { additionalProperties: false, description: "Non-secret VM config fields only (env var values forbidden)." },
+    {
+      additionalProperties: false,
+      description: "Non-secret VM config fields only (env var values forbidden).",
+    },
   );
   const routingTargetSchema = Type.Union(
     [
       Type.Object({ poolId: idSchema("Target daemon pool ID.") }, { additionalProperties: false }),
-      Type.Object({ daemonVmId: idSchema("Target daemon VM ID.") }, { additionalProperties: false }),
+      Type.Object(
+        { daemonVmId: idSchema("Target daemon VM ID.") },
+        { additionalProperties: false },
+      ),
     ],
     { description: "Routing target (create only): exactly one of poolId or daemonVmId." },
   );
@@ -275,7 +303,9 @@ function buildResidentOverridesSchema<TSchema, TObject extends TSchema>(
             ],
             { description: "Mutually exclusive execution environment override." },
           ),
-          { description: "Execution environment override (update only: null clears; omit to keep)." },
+          {
+            description: "Execution environment override (update only: null clears; omit to keep).",
+          },
         ),
       ),
     },
@@ -294,7 +324,9 @@ function buildResidentPresenceSchema<TSchema, TObject extends TSchema>(
           Type.Object(
             {
               mentionable: Type.Optional(
-                Type.Boolean({ description: "Whether the resident is mentionable in Slack (required on create)." }),
+                Type.Boolean({
+                  description: "Whether the resident is mentionable in Slack (required on create).",
+                }),
               ),
               usergroupHandle: Type.Optional(
                 Type.Nullable(idSchema("Slack usergroup handle."), {
@@ -308,7 +340,8 @@ function buildResidentPresenceSchema<TSchema, TObject extends TSchema>(
               ),
               directMessagesEnabled: Type.Optional(
                 Type.Nullable(Type.Boolean({ description: "Enable Slack direct messages." }), {
-                  description: "Enable Slack direct messages (update only: null clears; omit to keep).",
+                  description:
+                    "Enable Slack direct messages (update only: null clears; omit to keep).",
                 }),
               ),
             },
@@ -345,12 +378,17 @@ function buildManageExpertParameters<TSchema, TObject extends TSchema>(
       spaceId: Type.Optional(schemas.idSchema("Target Space ID.")),
       capabilitySource: Type.Optional(schemas.capabilitySourceSchema),
       builtinCapabilities: Type.Optional(
-        Type.Array(Type.Union([Type.Number({ minimum: 0 }), schemas.idSchema("Capability name.")]), {
-          description: "Builtin capabilities (create only).",
-        }),
+        Type.Array(
+          Type.Union([Type.Number({ minimum: 0 }), schemas.idSchema("Capability name.")]),
+          {
+            description: "Builtin capabilities (create only).",
+          },
+        ),
       ),
       capabilityNames: Type.Optional(
-        Type.Array(schemas.idSchema("Capability name."), { description: "Capability names (create only)." }),
+        Type.Array(schemas.idSchema("Capability name."), {
+          description: "Capability names (create only).",
+        }),
       ),
       mcpConfigIds: Type.Optional(
         Type.Array(schemas.idSchema("MCP config ID."), { description: "Bound MCP config IDs." }),
@@ -367,11 +405,15 @@ function buildManageExpertParameters<TSchema, TObject extends TSchema>(
             pattern: "^[A-Za-z_][A-Za-z0-9_]*$",
             description: "Environment variable name to delete.",
           }),
-          { description: "Environment variable names to delete (patch only; values are forbidden)." },
+          {
+            description: "Environment variable names to delete (patch only; values are forbidden).",
+          },
         ),
       ),
       routingTarget: Type.Optional(schemas.routingTargetSchema),
-      hidden: Type.Optional(Type.Boolean({ description: "Whether to hide expert in picker (create only)." })),
+      hidden: Type.Optional(
+        Type.Boolean({ description: "Whether to hide expert in picker (create only)." }),
+      ),
     },
     { additionalProperties: false },
   );
@@ -383,12 +425,18 @@ function buildManageResidentParameters<TSchema, TObject extends TSchema>(
 ): TObject {
   return Type.Object(
     {
-      action: Type.Union([Type.Literal("create"), Type.Literal("update"), Type.Literal("restore")], {
-        description: "Resident management action.",
-      }),
+      action: Type.Union(
+        [Type.Literal("create"), Type.Literal("update"), Type.Literal("restore")],
+        {
+          description: "Resident management action.",
+        },
+      ),
       residentId: Type.Optional(schemas.idSchema("Resident ID (required for update/restore).")),
       expectedResourceVersion: Type.Optional(
-        Type.Number({ minimum: 0, description: "Expected resource version (required for update)." }),
+        Type.Number({
+          minimum: 0,
+          description: "Expected resource version (required for update).",
+        }),
       ),
       scope: Type.Optional(schemas.scopeSchema("Resident scope (required for create).")),
       name: Type.Optional(schemas.nameSchema("Resident display name (required for create).")),
@@ -422,7 +470,10 @@ function buildManageResidentParameters<TSchema, TObject extends TSchema>(
 }
 
 /** Registers Resident version inspection and approval-gated Expert/Resident management tools. */
-export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject extends TSchema = TSchema>(
+export function registerCosmosExpertsResidentsTools<
+  TSchema = unknown,
+  TObject extends TSchema = TSchema,
+>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: Pick<CosmosOpsToolsDeps<TSchema, TObject>, "registerReadTool" | "registerMutatingTool">,
 ): void {
@@ -438,10 +489,17 @@ export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject e
       {
         residentId: schemas.idSchema("Resident ID to inspect version history for."),
         resourceVersion: Type.Optional(
-          Type.Number({ minimum: 0, description: "Optional version number (>= 0) to inspect a single version." }),
+          Type.Number({
+            minimum: 0,
+            description: "Optional version number (>= 0) to inspect a single version.",
+          }),
         ),
         limit: Type.Optional(
-          Type.Number({ minimum: 1, maximum: MAX_LIST_LIMIT, description: "Max versions to return (1-100)." }),
+          Type.Number({
+            minimum: 1,
+            maximum: MAX_LIST_LIMIT,
+            description: "Max versions to return (1-100).",
+          }),
         ),
       },
       { additionalProperties: false },

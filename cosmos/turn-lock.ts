@@ -50,7 +50,11 @@ export class AttachedTurnLock {
 
   /** Acquires a turn lease when no live turn exists, `lifecycleSignal` is active, and `agentId` is still attached; else returns `null`. */
   tryAcquire(agentId: string, lifecycleSignal: AbortSignal): AttachedTurnLease | null {
-    if (this.#liveTurn() !== null || lifecycleSignal.aborted || this.#getAttachedAgentId() !== agentId) {
+    if (
+      this.#liveTurn() !== null ||
+      lifecycleSignal.aborted ||
+      this.#getAttachedAgentId() !== agentId
+    ) {
       return null;
     }
 
@@ -65,9 +69,7 @@ export class AttachedTurnLock {
       agentId,
       signal,
       isCurrent: () =>
-        this.#liveTurn() === active &&
-        this.#getAttachedAgentId() === agentId &&
-        !signal.aborted,
+        this.#liveTurn() === active && this.#getAttachedAgentId() === agentId && !signal.aborted,
       release: () => {
         if (this.#active !== active) {
           return;

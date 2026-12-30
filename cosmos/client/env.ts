@@ -93,13 +93,13 @@ import {
 const ENV_GET_ENDPOINT = "/cloud-environments/environments/get";
 const DEFAULT_VERSIONS_LIMIT = 50;
 const MAX_VERSION_STRING_CHARS = 128;
-const TUNNEL_STATUS_NAMES: ReadonlySet<CosmosTunnelStatus> = new Set(Object.values(COSMOS_TUNNEL_STATUS_BY_CODE));
+const TUNNEL_STATUS_NAMES: ReadonlySet<CosmosTunnelStatus> = new Set(
+  Object.values(COSMOS_TUNNEL_STATUS_BY_CODE),
+);
 
 /** Mutually exclusive reference to a base image, daemon pool, or unpooled daemon VM. */
 export type CosmosEnvironmentRef =
-  | { baseImageId: string }
-  | { daemonPoolId: string }
-  | { daemonVmId: string };
+  { baseImageId: string } | { daemonPoolId: string } | { daemonVmId: string };
 
 export interface ListCloudEnvironmentsParams {
   kinds?: number[];
@@ -138,7 +138,10 @@ function normalizeVisibility(raw: unknown): string | undefined {
 function validateResourceVersion(raw: unknown, field: string, endpoint: string): string | number {
   if (typeof raw === "number") {
     if (!Number.isSafeInteger(raw) || raw < 0) {
-      throw makeValidationError(`Invalid ${field}: must be a non-negative safe integer or non-empty string.`, endpoint);
+      throw makeValidationError(
+        `Invalid ${field}: must be a non-negative safe integer or non-empty string.`,
+        endpoint,
+      );
     }
     return raw;
   }
@@ -164,10 +167,18 @@ function parseVersionValue(raw: unknown, endpoint: string): string | number | un
   return str;
 }
 
-function optionalResponseSingleLine(raw: unknown, field: string, endpoint: string): string | undefined {
+function optionalResponseSingleLine(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+): string | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "string" || raw.trim().length === 0 || SINGLE_LINE_DISALLOWED_RE.test(raw)) {
-    throw makeInvalidResponseError(`Cosmos response omitted valid ${field} (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response omitted valid ${field} (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return raw;
 }
@@ -230,9 +241,18 @@ function extractVerifiedEnvironmentGet(
           ? data.daemon
           : undefined;
   if (expectedId !== undefined) {
-    if (rawSummary) assertPresentRefIdsMatch(rawSummary, ["id"], expectedId, "environment summary", endpoint);
-    if (rawBaseImage) assertPresentRefIdsMatch(rawBaseImage, ["image_id", "id"], expectedId, "base image", endpoint);
-    if (rawPool) assertPresentRefIdsMatch(rawPool, ["id", "pool_id"], expectedId, "daemon pool", endpoint);
+    if (rawSummary)
+      assertPresentRefIdsMatch(rawSummary, ["id"], expectedId, "environment summary", endpoint);
+    if (rawBaseImage)
+      assertPresentRefIdsMatch(
+        rawBaseImage,
+        ["image_id", "id"],
+        expectedId,
+        "base image",
+        endpoint,
+      );
+    if (rawPool)
+      assertPresentRefIdsMatch(rawPool, ["id", "pool_id"], expectedId, "daemon pool", endpoint);
   }
   return { rawSummary, rawBaseImage, rawPool, rawDaemon };
 }
@@ -242,7 +262,10 @@ function serializeRepos(raw: unknown, endpoint: string): JsonRecord[] {
     throw makeValidationError("Invalid repos: expected an array.", endpoint);
   }
   if (raw.length > MAX_ENVIRONMENT_REPOS) {
-    throw makeValidationError(`Invalid repos: exceeds maximum of ${MAX_ENVIRONMENT_REPOS} entries.`, endpoint);
+    throw makeValidationError(
+      `Invalid repos: exceeds maximum of ${MAX_ENVIRONMENT_REPOS} entries.`,
+      endpoint,
+    );
   }
   return raw.map((item, idx) => {
     if (!isPlainObject(item)) {
@@ -290,11 +313,18 @@ function parseRepos(raw: unknown): CosmosBaseImageRepo[] | undefined {
   return out;
 }
 
-function validateEnvironmentTags(raw: unknown, field: string, endpoint: string): Record<string, string> {
+function validateEnvironmentTags(
+  raw: unknown,
+  field: string,
+  endpoint: string,
+): Record<string, string> {
   const tags = validateTagRecord(raw, field, endpoint);
   const entries = Object.entries(tags);
   if (entries.length > MAX_ENVIRONMENT_TAGS) {
-    throw makeValidationError(`Invalid ${field}: exceeds maximum of ${MAX_ENVIRONMENT_TAGS} entries.`, endpoint);
+    throw makeValidationError(
+      `Invalid ${field}: exceeds maximum of ${MAX_ENVIRONMENT_TAGS} entries.`,
+      endpoint,
+    );
   }
   for (const [key] of entries) {
     if (PROTOTYPE_KEYS.has(key)) {
@@ -308,7 +338,8 @@ function parseTags(raw: unknown): Record<string, string> {
   if (!isRecord(raw)) return {};
   return Object.fromEntries(
     Object.entries(raw).filter(
-      (entry): entry is [string, string] => !PROTOTYPE_KEYS.has(entry[0]) && typeof entry[1] === "string",
+      (entry): entry is [string, string] =>
+        !PROTOTYPE_KEYS.has(entry[0]) && typeof entry[1] === "string",
     ),
   );
 }
@@ -355,7 +386,11 @@ async function mergeBaseImageEnvVars(
       { ref: { base_image_id: imageId } },
       { maxRetries: MAX_READ_RETRIES, signal },
     );
-    const { rawSummary, rawBaseImage: authoritativeBaseImage } = extractVerifiedEnvironmentGet(data, imageId, endpoint);
+    const { rawSummary, rawBaseImage: authoritativeBaseImage } = extractVerifiedEnvironmentGet(
+      data,
+      imageId,
+      endpoint,
+    );
     if (!authoritativeBaseImage) {
       throw makeInvalidResponseError(
         `Cosmos environment get response omitted base image details (${endpoint}).`,
@@ -370,7 +405,10 @@ async function mergeBaseImageEnvVars(
       endpoint,
     );
 
-    const readResourceVersion = parseVersionValue(authoritativeBaseImage.resource_version, endpoint);
+    const readResourceVersion = parseVersionValue(
+      authoritativeBaseImage.resource_version,
+      endpoint,
+    );
     if (
       expectedResourceVersion !== undefined &&
       readResourceVersion !== undefined &&
@@ -415,8 +453,7 @@ function parseSandboxProvider(raw: unknown, endpoint: string): CosmosSandboxProv
   if (!id && !slug) return undefined;
   const providerType = raw.provider_type;
   const isSystem =
-    providerType === 1 ||
-    providerType === "CLOUD_SANDBOX_PROVIDER_TYPE_SYSTEM_MANAGED";
+    providerType === 1 || providerType === "CLOUD_SANDBOX_PROVIDER_TYPE_SYSTEM_MANAGED";
   const rv = parseVersionValue(raw.resource_version, endpoint);
   return {
     id: id ?? "",
@@ -447,7 +484,8 @@ function parseBaseImage(raw: JsonRecord, endpoint: string): CosmosBaseImage {
         : undefined;
   return {
     imageId,
-    displayName: asString(raw.display_name) ?? asString(config?.display_name) ?? asString(raw.name) ?? imageId,
+    displayName:
+      asString(raw.display_name) ?? asString(config?.display_name) ?? asString(raw.name) ?? imageId,
     description: asRawString(raw.description) ?? asRawString(config?.description),
     visibility: normalizeVisibility(raw.visibility ?? config?.visibility),
     sandboxProviderId: asString(raw.sandbox_provider_id) ?? asString(config?.sandbox_provider_id),
@@ -484,7 +522,9 @@ function parseBaseImageConfig(raw: JsonRecord): CosmosBaseImageConfig {
 }
 
 function parseBaseImageVersion(raw: JsonRecord, endpoint: string): CosmosBaseImageVersion {
-  const rv = parseVersionValue(raw.resource_version, endpoint) ?? parseVersionField(raw.resource_version, endpoint);
+  const rv =
+    parseVersionValue(raw.resource_version, endpoint) ??
+    parseVersionField(raw.resource_version, endpoint);
   return {
     resourceVersion: rv,
     config: isRecord(raw.config) ? parseBaseImageConfig(raw.config) : undefined,
@@ -500,20 +540,32 @@ function serializeCreateBaseImage(params: CreateBaseImageParams, endpoint: strin
     params.sandboxProviderId !== undefined
       ? requireSingleLineText(params.sandboxProviderId, "sandboxProviderId", endpoint)
       : undefined;
-  const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
+  const visibility =
+    params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const repos = params.repos !== undefined ? serializeRepos(params.repos, endpoint) : undefined;
-  const envUpserts = params.envVarUpserts !== undefined ? validateEnvVarUpserts(params.envVarUpserts, endpoint) : undefined;
-  const tags = params.tags !== undefined ? validateEnvironmentTags(params.tags, "tags", endpoint) : {};
-  const spaceId = params.spaceId !== undefined ? validateSingleLineText(params.spaceId, "spaceId", endpoint) : undefined;
+  const envUpserts =
+    params.envVarUpserts !== undefined
+      ? validateEnvVarUpserts(params.envVarUpserts, endpoint)
+      : undefined;
+  const tags =
+    params.tags !== undefined ? validateEnvironmentTags(params.tags, "tags", endpoint) : {};
+  const spaceId =
+    params.spaceId !== undefined
+      ? validateSingleLineText(params.spaceId, "spaceId", endpoint)
+      : undefined;
   const baseImage =
-    params.baseImage !== undefined ? validateSingleLineText(params.baseImage, "baseImage", endpoint) : undefined;
+    params.baseImage !== undefined
+      ? validateSingleLineText(params.baseImage, "baseImage", endpoint)
+      : undefined;
   const config: JsonRecord = {
     ...(sandboxProviderId ? { sandbox_provider_id: sandboxProviderId } : {}),
     display_name: displayName,
     ...(params.description !== undefined ? { description: params.description } : {}),
     ...(visibility !== undefined ? { visibility } : {}),
     ...(repos !== undefined ? { repos } : {}),
-    ...(envUpserts && envUpserts.length > 0 ? { environment_variables: { variables: envUpserts } } : {}),
+    ...(envUpserts && envUpserts.length > 0
+      ? { environment_variables: { variables: envUpserts } }
+      : {}),
     ...(params.refreshEnabled !== undefined ? { refresh_enabled: params.refreshEnabled } : {}),
     tags,
     ...(spaceId ? { space_id: spaceId } : {}),
@@ -542,13 +594,22 @@ async function serializeUpdateBaseImage(
       ? requireSingleLineText(fields.sandboxProviderId, "sandboxProviderId", endpoint)
       : undefined;
   const displayName =
-    fields.displayName !== undefined ? validateDisplayName(fields.displayName, "displayName", endpoint) : undefined;
-  const visibility = fields.visibility !== undefined ? serializeVisibility(fields.visibility, endpoint) : undefined;
+    fields.displayName !== undefined
+      ? validateDisplayName(fields.displayName, "displayName", endpoint)
+      : undefined;
+  const visibility =
+    fields.visibility !== undefined ? serializeVisibility(fields.visibility, endpoint) : undefined;
   const baseImage =
-    fields.baseImage !== undefined ? validateSingleLineText(fields.baseImage, "baseImage", endpoint) : undefined;
+    fields.baseImage !== undefined
+      ? validateSingleLineText(fields.baseImage, "baseImage", endpoint)
+      : undefined;
   const repos = fields.repos !== undefined ? serializeRepos(fields.repos, endpoint) : undefined;
-  const tags = fields.tags !== undefined ? validateEnvironmentTags(fields.tags, "tags", endpoint) : undefined;
-  const spaceId = fields.spaceId !== undefined ? validateSingleLineText(fields.spaceId, "spaceId", endpoint) : undefined;
+  const tags =
+    fields.tags !== undefined ? validateEnvironmentTags(fields.tags, "tags", endpoint) : undefined;
+  const spaceId =
+    fields.spaceId !== undefined
+      ? validateSingleLineText(fields.spaceId, "spaceId", endpoint)
+      : undefined;
   if (fields.envVarUpserts !== undefined && !Array.isArray(fields.envVarUpserts)) {
     throw makeValidationError("Invalid envVarUpserts: expected an array.", endpoint);
   }
@@ -579,7 +640,9 @@ async function serializeUpdateBaseImage(
     ...(fields.refreshEnabled !== undefined ? { refresh_enabled: fields.refreshEnabled } : {}),
     ...(repos !== undefined ? { repos, has_repos: true } : {}),
     ...(rmw !== undefined ? { environment_variables: rmw.envVariables } : {}),
-    ...(resolvedExpectedVersion !== undefined ? { expected_resource_version: resolvedExpectedVersion } : {}),
+    ...(resolvedExpectedVersion !== undefined
+      ? { expected_resource_version: resolvedExpectedVersion }
+      : {}),
     ...(tags !== undefined ? { tags, has_tags: true } : {}),
     ...(spaceId !== undefined ? { space_id: spaceId } : {}),
   };
@@ -588,7 +651,8 @@ async function serializeUpdateBaseImage(
 function normalizeEnvironmentKind(raw: unknown): CosmosCloudEnvironmentKind {
   if (raw === 1 || raw === "base_image" || raw === "BASE_IMAGE") return "base_image";
   if (raw === 2 || raw === "daemon_pool" || raw === "DAEMON_POOL") return "daemon_pool";
-  if (raw === 3 || raw === "daemon" || raw === "unpooled_daemon" || raw === "DAEMON") return "daemon";
+  if (raw === 3 || raw === "daemon" || raw === "unpooled_daemon" || raw === "DAEMON")
+    return "daemon";
   return "unknown";
 }
 
@@ -598,7 +662,9 @@ function parseCloudEnvironment(
   opts?: { readonly format?: "summary" | "legacy" },
 ): CosmosCloudEnvironment {
   const isLegacy = opts?.format === "legacy";
-  const id = isLegacy ? (asString(raw.image_id) ?? asString(raw.id) ?? "") : (asString(raw.id) ?? "");
+  const id = isLegacy
+    ? (asString(raw.image_id) ?? asString(raw.id) ?? "")
+    : (asString(raw.id) ?? "");
   const status = isLegacy
     ? (asString(raw.lifecycle_status) ?? asString(raw.status))
     : (asString(raw.status) ?? asString(raw.lifecycle_status));
@@ -679,10 +745,17 @@ function serializePoolConnector(
       : undefined;
   const svcAccount =
     connector.connectorServiceAccount !== undefined
-      ? requireSingleLineText(connector.connectorServiceAccount, "connectorServiceAccount", endpoint)
+      ? requireSingleLineText(
+          connector.connectorServiceAccount,
+          "connectorServiceAccount",
+          endpoint,
+        )
       : undefined;
   if (userId !== undefined && svcAccount !== undefined) {
-    throw makeValidationError("Use only one of connectorUserId or connectorServiceAccount.", endpoint);
+    throw makeValidationError(
+      "Use only one of connectorUserId or connectorServiceAccount.",
+      endpoint,
+    );
   }
   if (userId !== undefined) return { user_id: userId };
   if (svcAccount !== undefined) return { service_account_name: svcAccount };
@@ -720,9 +793,12 @@ function parseDaemonPool(raw: JsonRecord, endpoint: string): CosmosDaemonPool {
     visibility: normalizeVisibility(raw.visibility),
     daemonConnectorUserId: asString(raw.daemon_connector_user_id) ?? asString(connector?.user_id),
     daemonConnectorServiceAccountName:
-      asString(raw.daemon_connector_service_account_name) ?? asString(connector?.service_account_name),
+      asString(raw.daemon_connector_service_account_name) ??
+      asString(connector?.service_account_name),
     spaceId: asString(raw.space_id),
-    workspaceIsolation: parseWorkspaceIsolation(raw.workspace_isolation_policy ?? raw.workspace_isolation),
+    workspaceIsolation: parseWorkspaceIsolation(
+      raw.workspace_isolation_policy ?? raw.workspace_isolation,
+    ),
     createdByUserId: asString(raw.created_by_user_id),
     createdByUserName: asString(raw.created_by_user_name),
     createdAt: asString(raw.created_at),
@@ -742,7 +818,8 @@ function parseOperationType(raw: unknown): CosmosEnvironmentOperationType {
       .trim()
       .toUpperCase()
       .replace(/^(?:CLOUD_)?ENVIRONMENT_OPERATION_TYPE_/, "");
-    if (upper === "BASE_IMAGE_REBUILD" || upper === "BASE_IMAGE_BUILD" || upper === "BUILD") return "build";
+    if (upper === "BASE_IMAGE_REBUILD" || upper === "BASE_IMAGE_BUILD" || upper === "BUILD")
+      return "build";
     if (upper === "REFRESH") return "refresh";
     if (upper === "REPOSITORY_RECONCILE" || upper === "RECONCILE") return "reconcile";
     if (upper === "UPDATE") return "update";
@@ -838,8 +915,18 @@ function parseOperationError(raw: unknown): CosmosEnvironmentOperationError | un
 }
 
 function parseEnvironmentOperation(raw: JsonRecord, endpoint: string): CosmosEnvironmentOperation {
-  const operationId = requireResponseId(raw.operation_id, undefined, "environment operation", endpoint);
-  const environmentId = requireResponseId(raw.environment_id, undefined, "environment operation target", endpoint);
+  const operationId = requireResponseId(
+    raw.operation_id,
+    undefined,
+    "environment operation",
+    endpoint,
+  );
+  const environmentId = requireResponseId(
+    raw.environment_id,
+    undefined,
+    "environment operation target",
+    endpoint,
+  );
   const state = parseOperationState(raw.state);
   const result = parseOperationResult(raw.result, {
     requirement: state === "succeeded" ? "required" : "optional",
@@ -860,7 +947,12 @@ function parseEnvironmentOperation(raw: JsonRecord, endpoint: string): CosmosEnv
 
 /** Accepts only `localhost`, `::1`/`[::1]`, or canonical decimal IPv4 within `127.0.0.0/8`. */
 export function validateLoopbackTunnelHost(host: string, endpoint: string): string {
-  if (typeof host !== "string" || host.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(host) || /\s/.test(host)) {
+  if (
+    typeof host !== "string" ||
+    host.length === 0 ||
+    SINGLE_LINE_DISALLOWED_RE.test(host) ||
+    /\s/.test(host)
+  ) {
     throw makeValidationError(
       "Invalid localHost: must be localhost, ::1, [::1], or a canonical IPv4 address in 127.0.0.0/8.",
       endpoint,
@@ -897,7 +989,8 @@ function parseTunnelStatus(raw: unknown): CosmosTunnelStatus {
   if (typeof raw === "number") return COSMOS_TUNNEL_STATUS_BY_CODE[raw] ?? "unspecified";
   if (typeof raw === "string") {
     const trimmed = raw.trim();
-    if (/^[0-9]+$/.test(trimmed)) return COSMOS_TUNNEL_STATUS_BY_CODE[Number(trimmed)] ?? "unspecified";
+    if (/^[0-9]+$/.test(trimmed))
+      return COSMOS_TUNNEL_STATUS_BY_CODE[Number(trimmed)] ?? "unspecified";
     const normalized = trimmed
       .toLowerCase()
       .replace(/^(?:cloud_)?tunnel_status_/, "") as CosmosTunnelStatus;
@@ -925,7 +1018,11 @@ function parseTunnel(raw: JsonRecord, endpoint: string): CosmosTunnel {
 
 function requireOperationRecord(data: JsonRecord, endpoint: string): CosmosEnvironmentOperation {
   if (!isRecord(data.operation)) {
-    throw makeInvalidResponseError(`Cosmos response omitted operation (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response omitted operation (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return parseEnvironmentOperation(data.operation, endpoint);
 }
@@ -943,11 +1040,10 @@ export async function listCloudEnvironments(
   if (params?.includeDeleted !== undefined) body.include_deleted = params.includeDeleted;
   if (params?.ownedOnly !== undefined) body.owned_only = params.ownedOnly;
   try {
-    const data = await transport.postJson(
-      "/cloud-environments/environments/list",
-      body,
-      { maxRetries: MAX_READ_RETRIES, signal: params?.signal },
-    );
+    const data = await transport.postJson("/cloud-environments/environments/list", body, {
+      maxRetries: MAX_READ_RETRIES,
+      signal: params?.signal,
+    });
     const environments: CosmosCloudEnvironment[] = [];
     if (Array.isArray(data.environment_summaries)) {
       for (const item of data.environment_summaries) {
@@ -959,7 +1055,9 @@ export async function listCloudEnvironments(
     if (environments.length === 0 && Array.isArray(data.environments)) {
       for (const item of data.environments) {
         if (!isRecord(item)) continue;
-        const parsed = parseCloudEnvironment(item, "/cloud-environments/environments/list", { format: "legacy" });
+        const parsed = parseCloudEnvironment(item, "/cloud-environments/environments/list", {
+          format: "legacy",
+        });
         if (parsed.id.length > 0) environments.push(parsed);
       }
     }
@@ -1054,7 +1152,9 @@ export async function getEnvironment(
     expectedSummaryId,
     ENV_GET_ENDPOINT,
   );
-  const parsedSummary = rawSummary ? parseCloudEnvironment(rawSummary, ENV_GET_ENDPOINT) : undefined;
+  const parsedSummary = rawSummary
+    ? parseCloudEnvironment(rawSummary, ENV_GET_ENDPOINT)
+    : undefined;
   if (parsedSummary && parsedSummary.id.length === 0) {
     throw makeInvalidResponseError(
       `Cosmos environment get response omitted summary.id (${ENV_GET_ENDPOINT}).`,
@@ -1112,7 +1212,11 @@ export async function createBaseImage(
   });
   return parsePostWriteResponse(() => {
     if (!isRecord(data.environment)) {
-      throw makeInvalidResponseError(`Cosmos response omitted environment (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos response omitted environment (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     return parseBaseImage(data.environment, endpoint);
   });
@@ -1137,7 +1241,11 @@ export async function startCreateBaseImage(
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
   return parsePostWriteResponse(() => {
     if (!isRecord(data.environment)) {
-      throw makeInvalidResponseError(`Cosmos response omitted environment (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos response omitted environment (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     return {
       environment: parseBaseImage(data.environment, endpoint),
@@ -1183,7 +1291,11 @@ export async function deleteBaseImage(
 ): Promise<void> {
   const endpoint = "/cloud-environments/base-images/delete";
   const id = requireSingleLineText(imageId, "imageId", endpoint);
-  await transport.postJson(endpoint, { image_id: id }, { maxRetries: 0, allowEmptyBody: true, signal });
+  await transport.postJson(
+    endpoint,
+    { image_id: id },
+    { maxRetries: 0, allowEmptyBody: true, signal },
+  );
 }
 
 /** Duplicates a base image under `newDisplayName`; zero automatic retries. */
@@ -1194,7 +1306,8 @@ export async function duplicateBaseImage(
   const endpoint = "/cloud-environments/base-images/duplicate";
   const sourceImageId = requireSingleLineText(params.sourceImageId, "sourceImageId", endpoint);
   const newDisplayName = validateDisplayName(params.newDisplayName, "newDisplayName", endpoint);
-  const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
+  const visibility =
+    params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const data = await transport.postJson(
     endpoint,
     {
@@ -1205,9 +1318,17 @@ export async function duplicateBaseImage(
     { maxRetries: 0, signal: params.signal },
   );
   return parsePostWriteResponse(() => {
-    const rawEnv = isRecord(data.environment) ? data.environment : isRecord(data.image) ? data.image : undefined;
+    const rawEnv = isRecord(data.environment)
+      ? data.environment
+      : isRecord(data.image)
+        ? data.image
+        : undefined;
     if (!rawEnv) {
-      throw makeInvalidResponseError(`Cosmos response omitted environment (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos response omitted environment (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     return parseBaseImage(rawEnv, endpoint);
   });
@@ -1224,7 +1345,11 @@ export async function restoreBaseImage(
   const data = await transport.postJson(endpoint, { image_id: id }, { maxRetries: 0, signal });
   return parsePostWriteResponse(() => {
     if (!isRecord(data.environment)) {
-      throw makeInvalidResponseError(`Cosmos response omitted environment (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos response omitted environment (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const parsed = parseBaseImage(data.environment, endpoint);
     requireResponseId(parsed.imageId, id, "base image", endpoint);
@@ -1248,7 +1373,9 @@ export async function rebuildBaseImage(
     ...(params.provisionScript !== undefined ? { provision_script: params.provisionScript } : {}),
     ...(params.vmStartupScript !== undefined ? { vm_startup_script: params.vmStartupScript } : {}),
     ...(baseImageRef ? { base_image_ref: baseImageRef } : {}),
-    ...(params.useDefaultScripts !== undefined ? { use_default_scripts: params.useDefaultScripts } : {}),
+    ...(params.useDefaultScripts !== undefined
+      ? { use_default_scripts: params.useDefaultScripts }
+      : {}),
   };
   const data = await transport.postJson(endpoint, body, {
     maxRetries: 0,
@@ -1256,7 +1383,11 @@ export async function rebuildBaseImage(
     signal: params.signal,
   });
   return parsePostWriteResponse(() => {
-    const modalImageId = optionalResponseSingleLine(data.modal_image_id, "modal_image_id", endpoint);
+    const modalImageId = optionalResponseSingleLine(
+      data.modal_image_id,
+      "modal_image_id",
+      endpoint,
+    );
     const updatedAt = asString(data.updated_at);
     return {
       ...(modalImageId !== undefined ? { modalImageId } : {}),
@@ -1290,7 +1421,10 @@ export async function startRebuildBaseImage(
     ...(registryCredentialName ? { registry_credential_name: registryCredentialName } : {}),
   };
   const data = await transport.postJson(endpoint, body, { maxRetries: 0, signal: params.signal });
-  return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
+  return {
+    operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)),
+    idempotencyKey,
+  };
 }
 
 /** Synchronously refreshes a base image; zero automatic retries. */
@@ -1301,7 +1435,11 @@ export async function refreshBaseImage(
 ): Promise<void> {
   const endpoint = "/cloud-environments/base-images/refresh";
   const id = requireSingleLineText(imageId, "imageId", endpoint);
-  await transport.postJson(endpoint, { image_id: id }, { maxRetries: 0, allowEmptyBody: true, signal });
+  await transport.postJson(
+    endpoint,
+    { image_id: id },
+    { maxRetries: 0, allowEmptyBody: true, signal },
+  );
 }
 
 /** Starts an async base-image refresh operation with `idempotencyKey`; zero automatic retries. */
@@ -1317,7 +1455,10 @@ export async function startRefreshBaseImage(
     { environment_id: environmentId, idempotency_key: idempotencyKey },
     { maxRetries: 0, signal: params.signal },
   );
-  return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
+  return {
+    operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)),
+    idempotencyKey,
+  };
 }
 
 /** Synchronously updates an environment snapshot guarded by `expectedCurrentVersion` and `idempotencyKey` (default 10 min timeout, zero retries). */
@@ -1351,9 +1492,15 @@ export async function updateEnvironmentSnapshot(
     },
   );
   return parsePostWriteResponse(() => {
-    const modalImageId = optionalResponseSingleLine(data.modal_image_id, "modal_image_id", endpoint);
+    const modalImageId = optionalResponseSingleLine(
+      data.modal_image_id,
+      "modal_image_id",
+      endpoint,
+    );
     const rawVersion =
-      typeof data.version === "number" && Number.isFinite(data.version) ? String(data.version) : data.version;
+      typeof data.version === "number" && Number.isFinite(data.version)
+        ? String(data.version)
+        : data.version;
     const version = optionalResponseSingleLine(rawVersion, "version", endpoint);
     return {
       ...(modalImageId !== undefined ? { modalImageId } : {}),
@@ -1389,7 +1536,10 @@ export async function startUpdateEnvironmentSnapshot(
     },
     { maxRetries: 0, signal: params.signal },
   );
-  return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
+  return {
+    operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)),
+    idempotencyKey,
+  };
 }
 
 /** Starts an async base-image repository reconcile with canonical env-var RMW and `idempotencyKey`; zero automatic retries. */
@@ -1420,11 +1570,16 @@ export async function startReconcileBaseImageRepositories(
     {
       update,
       idempotency_key: idempotencyKey,
-      ...(expectedCurrentVersion !== undefined ? { expected_current_version: expectedCurrentVersion } : {}),
+      ...(expectedCurrentVersion !== undefined
+        ? { expected_current_version: expectedCurrentVersion }
+        : {}),
     },
     { maxRetries: 0, signal: params.signal },
   );
-  return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
+  return {
+    operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)),
+    idempotencyKey,
+  };
 }
 
 /** Lists base-image builds capped at `MAX_ENVIRONMENT_BUILDS` (sets `truncated: true`), redacting error messages and optional update scripts. */
@@ -1459,7 +1614,9 @@ export async function listBaseImageBuilds(
     const rawErrorMessage = asString(item.error_message);
     const version =
       asString(item.version) ??
-      (typeof item.version === "number" && Number.isFinite(item.version) ? String(item.version) : "");
+      (typeof item.version === "number" && Number.isFinite(item.version)
+        ? String(item.version)
+        : "");
     builds.push({
       imageId: asString(item.image_id) ?? imageId,
       version,
@@ -1485,7 +1642,10 @@ export async function listBaseImageVersions(
   const imageId = requireSingleLineText(params.imageId, "imageId", endpoint);
   const limit =
     params.limit !== undefined
-      ? Math.min(requirePositiveSafeInt(params.limit, "limit", endpoint), MAX_ENVIRONMENT_VERSIONS_LIMIT)
+      ? Math.min(
+          requirePositiveSafeInt(params.limit, "limit", endpoint),
+          MAX_ENVIRONMENT_VERSIONS_LIMIT,
+        )
       : DEFAULT_VERSIONS_LIMIT;
   const data = await transport.postJson(
     endpoint,
@@ -1508,7 +1668,11 @@ export async function getBaseImageVersion(
 ): Promise<CosmosBaseImageVersion> {
   const endpoint = "/cloud-environments/base-images/versions/get";
   const imageId = requireSingleLineText(params.imageId, "imageId", endpoint);
-  const resourceVersion = validateResourceVersion(params.resourceVersion, "resourceVersion", endpoint);
+  const resourceVersion = validateResourceVersion(
+    params.resourceVersion,
+    "resourceVersion",
+    endpoint,
+  );
   const data = await transport.postJson(
     endpoint,
     { image_id: imageId, resource_version: resourceVersion },
@@ -1524,7 +1688,10 @@ export async function getBaseImageVersion(
     requireResponseId(rawVersion.image_id, imageId, "base image version", endpoint);
   }
   const parsed = parseBaseImageVersion(rawVersion, endpoint);
-  if (parsed.resourceVersion === undefined || String(parsed.resourceVersion) !== String(resourceVersion)) {
+  if (
+    parsed.resourceVersion === undefined ||
+    String(parsed.resourceVersion) !== String(resourceVersion)
+  ) {
     throw makeInvalidResponseError(
       `Cosmos base image version response returned mismatched resource_version (${endpoint}).`,
       502,
@@ -1563,13 +1730,17 @@ export async function createPool(
 ): Promise<CosmosDaemonPool> {
   const endpoint = "/cloud-environments/pools/create";
   const displayName = validateDisplayName(params.displayName, "displayName", endpoint);
-  const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
+  const visibility =
+    params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const connector = serializePoolConnector(params, endpoint);
   const isolation =
     params.workspaceIsolationPolicy !== undefined
       ? serializeWorkspaceIsolationPolicy(params.workspaceIsolationPolicy, endpoint)
       : undefined;
-  const spaceId = params.spaceId !== undefined ? validateSingleLineText(params.spaceId, "spaceId", endpoint) : undefined;
+  const spaceId =
+    params.spaceId !== undefined
+      ? validateSingleLineText(params.spaceId, "spaceId", endpoint)
+      : undefined;
   const body: JsonRecord = {
     display_name: displayName,
     ...(params.description !== undefined ? { description: params.description } : {}),
@@ -1600,14 +1771,20 @@ export async function updatePool(
     endpoint,
   );
   const displayName =
-    params.displayName !== undefined ? validateDisplayName(params.displayName, "displayName", endpoint) : undefined;
-  const visibility = params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
+    params.displayName !== undefined
+      ? validateDisplayName(params.displayName, "displayName", endpoint)
+      : undefined;
+  const visibility =
+    params.visibility !== undefined ? serializeVisibility(params.visibility, endpoint) : undefined;
   const connector = serializePoolConnector(params, endpoint);
   const isolation =
     params.workspaceIsolationPolicy !== undefined
       ? serializeWorkspaceIsolationPolicy(params.workspaceIsolationPolicy, endpoint)
       : undefined;
-  const spaceId = params.spaceId !== undefined ? validateSingleLineText(params.spaceId, "spaceId", endpoint) : undefined;
+  const spaceId =
+    params.spaceId !== undefined
+      ? validateSingleLineText(params.spaceId, "spaceId", endpoint)
+      : undefined;
   const body: JsonRecord = {
     id: poolId,
     expected_resource_version: expectedResourceVersion,
@@ -1646,7 +1823,11 @@ export async function getEnvironmentOperation(
 ): Promise<CosmosEnvironmentOperation> {
   const endpoint = "/cloud-environments/operations/get";
   const id = requireSingleLineText(operationId, "operationId", endpoint);
-  const data = await transport.postJson(endpoint, { operation_id: id }, { maxRetries: MAX_READ_RETRIES, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { operation_id: id },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
   const op = requireOperationRecord(data, endpoint);
   requireResponseId(op.operationId, id, "environment operation", endpoint);
   return op;
@@ -1660,10 +1841,18 @@ export async function getActiveEnvironmentOperation(
 ): Promise<CosmosEnvironmentOperation | undefined> {
   const endpoint = "/cloud-environments/operations/active/get";
   const id = requireSingleLineText(environmentId, "environmentId", endpoint);
-  const data = await transport.postJson(endpoint, { environment_id: id }, { maxRetries: MAX_READ_RETRIES, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { environment_id: id },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
   if (data.operation === undefined || data.operation === null) return undefined;
   if (!isRecord(data.operation)) {
-    throw makeInvalidResponseError(`Cosmos response returned malformed operation (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response returned malformed operation (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   return parseEnvironmentOperation(data.operation, endpoint);
 }
@@ -1697,11 +1886,19 @@ export async function openTunnel(
     params.localPort < 1 ||
     params.localPort > 65535
   ) {
-    throw makeValidationError("Invalid localPort: must be an integer between 1 and 65535.", endpoint);
+    throw makeValidationError(
+      "Invalid localPort: must be an integer between 1 and 65535.",
+      endpoint,
+    );
   }
   const localHost =
-    params.localHost !== undefined ? validateLoopbackTunnelHost(params.localHost, endpoint) : "127.0.0.1";
-  const label = params.label !== undefined ? validateSingleLineText(params.label, "label", endpoint) : undefined;
+    params.localHost !== undefined
+      ? validateLoopbackTunnelHost(params.localHost, endpoint)
+      : "127.0.0.1";
+  const label =
+    params.label !== undefined
+      ? validateSingleLineText(params.label, "label", endpoint)
+      : undefined;
   const data = await transport.postJson(
     endpoint,
     {
@@ -1715,7 +1912,11 @@ export async function openTunnel(
   );
   return parsePostWriteResponse(() => {
     if (!isRecord(data.tunnel)) {
-      throw makeInvalidResponseError(`Cosmos response omitted tunnel (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos response omitted tunnel (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     return parseTunnel(data.tunnel, endpoint);
   });
@@ -1728,7 +1929,10 @@ export async function closeTunnel(
 ): Promise<{ tunnel?: CosmosTunnel }> {
   const endpoint = "/cloud-tunnels/tunnels/close";
   const tunnelId = requireSingleLineText(params.tunnelId, "tunnelId", endpoint);
-  const reason = params.reason !== undefined ? validateSingleLineText(params.reason, "reason", endpoint) : undefined;
+  const reason =
+    params.reason !== undefined
+      ? validateSingleLineText(params.reason, "reason", endpoint)
+      : undefined;
   const data = await transport.postJson(
     endpoint,
     {
@@ -1753,7 +1957,11 @@ export async function listTunnels(
 ): Promise<{ tunnels: CosmosTunnel[] }> {
   const endpoint = "/cloud-tunnels/tunnels/list";
   const id = requireSingleLineText(agentId, "agentId", endpoint);
-  const data = await transport.postJson(endpoint, { agent_id: id }, { maxRetries: MAX_READ_RETRIES, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { agent_id: id },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
   const rawTunnels = Array.isArray(data.tunnels) ? data.tunnels : [];
   const tunnels: CosmosTunnel[] = [];
   for (const item of rawTunnels) {

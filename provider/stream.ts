@@ -33,9 +33,11 @@ const MAX_ERROR_BODY_CHARS = 500;
 const AUGMENT_CONTEXT_TOO_LARGE_CODE = 7;
 const NON_RETRIABLE_AUGMENT_CODES = new Set([12, 13, 14]);
 const REQUEST_TOO_LARGE_RE = /request_too_large/i;
-const CONTEXT_WINDOW_OVERFLOW_RE = /\b(?:context window|context length|context too large|too many tokens|token limit)\b/i;
+const CONTEXT_WINDOW_OVERFLOW_RE =
+  /\b(?:context window|context length|context too large|too many tokens|token limit)\b/i;
 const REAUTH_HINT = "Run `omp login augment` to re-authenticate.";
-const RETRIABLE_ERROR_MASK = OMP_ERROR_FLAG.Transient | OMP_ERROR_FLAG.UsageLimit | OMP_ERROR_FLAG.Timeout;
+const RETRIABLE_ERROR_MASK =
+  OMP_ERROR_FLAG.Transient | OMP_ERROR_FLAG.UsageLimit | OMP_ERROR_FLAG.Timeout;
 
 const RESULT_NODE = {
   RAW_RESPONSE: 0,
@@ -209,7 +211,9 @@ class StreamError extends Error {
   }
 }
 
-function formatErrorDetailsMessage(details: Record<string, unknown> | undefined): string | undefined {
+function formatErrorDetailsMessage(
+  details: Record<string, unknown> | undefined,
+): string | undefined {
   if (!details) {
     return undefined;
   }
@@ -268,11 +272,9 @@ async function readChunkWithGuards(
   signal?: AbortSignal,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
   if (signal?.aborted) {
-    throw new StreamError(
-      "Augment stream aborted",
-      createErrorId(OMP_ERROR_FLAG.Abort),
-      { kind: "abort" },
-    );
+    throw new StreamError("Augment stream aborted", createErrorId(OMP_ERROR_FLAG.Abort), {
+      kind: "abort",
+    });
   }
 
   const readPromise = reader.read();
@@ -293,11 +295,9 @@ async function readChunkWithGuards(
 
   const onAbort = () => {
     reject(
-      new StreamError(
-        "Augment stream aborted",
-        createErrorId(OMP_ERROR_FLAG.Abort),
-        { kind: "abort" },
-      ),
+      new StreamError("Augment stream aborted", createErrorId(OMP_ERROR_FLAG.Abort), {
+        kind: "abort",
+      }),
     );
   };
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -376,11 +376,11 @@ export async function* parseNdjsonStream(
 export function mapStopReason(raw: number | string | null | undefined): MappedStopReason {
   const normalized = typeof raw === "string" ? raw.trim() : raw;
   if (
-    normalized === null
-    || normalized === undefined
-    || normalized === 0
-    || normalized === "REASON_UNSPECIFIED"
-    || normalized === "CHAT_STOP_REASON_UNSPECIFIED"
+    normalized === null ||
+    normalized === undefined ||
+    normalized === 0 ||
+    normalized === "REASON_UNSPECIFIED" ||
+    normalized === "CHAT_STOP_REASON_UNSPECIFIED"
   ) {
     return { terminal: false };
   }
@@ -452,19 +452,22 @@ export function classifyHttpFailure(
     }
   }
 
-  const errorDetails = parsed && isPlainObject(parsed.error_details) ? parsed.error_details : undefined;
-  const errorCode = errorDetails && typeof errorDetails.code === "number" ? errorDetails.code : undefined;
+  const errorDetails =
+    parsed && isPlainObject(parsed.error_details) ? parsed.error_details : undefined;
+  const errorCode =
+    errorDetails && typeof errorDetails.code === "number" ? errorDetails.code : undefined;
   const errorReason = nonEmptyString(parsed?.error_reason) ?? nonEmptyString(parsed?.errorReason);
   const errorObj = parsed && isPlainObject(parsed.error) ? parsed.error : undefined;
 
-  const rawMessage = formatErrorDetailsMessage(errorDetails)
-    ?? nonEmptyString(parsed?.error)
-    ?? nonEmptyString(errorObj?.display_error_message)
-    ?? nonEmptyString(parsed?.message)
-    ?? errorReason
-    ?? (errorCode !== undefined ? defaultCodeMessage(errorCode) : undefined)
-    ?? (trimmedBody.length > 0 ? trimmedBody.slice(0, MAX_ERROR_BODY_CHARS) : undefined)
-    ?? `HTTP ${status}`;
+  const rawMessage =
+    formatErrorDetailsMessage(errorDetails) ??
+    nonEmptyString(parsed?.error) ??
+    nonEmptyString(errorObj?.display_error_message) ??
+    nonEmptyString(parsed?.message) ??
+    errorReason ??
+    (errorCode !== undefined ? defaultCodeMessage(errorCode) : undefined) ??
+    (trimmedBody.length > 0 ? trimmedBody.slice(0, MAX_ERROR_BODY_CHARS) : undefined) ??
+    `HTTP ${status}`;
   const message = appendCodeIfMissing(rawMessage, errorCode);
   const retryAfterMs = parseRetryAfterMs(retryAfterHeader, Date.now());
   const retryAfterProp = retryAfterMs !== undefined ? { retryAfterMs } : {};
@@ -481,7 +484,10 @@ export function classifyHttpFailure(
   }
   // Augment returns HTTP 413 with error_details.code=7 for model token context-window overflow (verified 2026-12-22);
   // emit ContextOverflow without PayloadRejected so OMP compacts in place instead of falling back.
-  if (errorCode === AUGMENT_CONTEXT_TOO_LARGE_CODE || (status === 413 && CONTEXT_WINDOW_OVERFLOW_RE.test(message))) {
+  if (
+    errorCode === AUGMENT_CONTEXT_TOO_LARGE_CODE ||
+    (status === 413 && CONTEXT_WINDOW_OVERFLOW_RE.test(message))
+  ) {
     return {
       message,
       errorId: createErrorId(OMP_ERROR_FLAG.ContextOverflow),
@@ -499,7 +505,11 @@ export function classifyHttpFailure(
       ...retryAfterProp,
     };
   }
-  if ((errorCode !== undefined && NON_RETRIABLE_AUGMENT_CODES.has(errorCode)) || status === 402 || status === 403) {
+  if (
+    (errorCode !== undefined && NON_RETRIABLE_AUGMENT_CODES.has(errorCode)) ||
+    status === 402 ||
+    status === 403
+  ) {
     return {
       message,
       errorId: createErrorId(),
@@ -542,14 +552,18 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   }
   if (signal?.aborted) {
     return Promise.reject(
-      new StreamError("Augment request aborted", createErrorId(OMP_ERROR_FLAG.Abort), { kind: "abort" }),
+      new StreamError("Augment request aborted", createErrorId(OMP_ERROR_FLAG.Abort), {
+        kind: "abort",
+      }),
     );
   }
   const { promise, resolve, reject } = Promise.withResolvers<void>();
   const onAbort = () => {
     clearTimeout(timer);
     reject(
-      new StreamError("Augment request aborted", createErrorId(OMP_ERROR_FLAG.Abort), { kind: "abort" }),
+      new StreamError("Augment request aborted", createErrorId(OMP_ERROR_FLAG.Abort), {
+        kind: "abort",
+      }),
     );
   };
   const timer = setTimeout(() => {
@@ -561,7 +575,10 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return promise;
 }
 
-function parseToolArguments(inputJson: string | null | undefined, toolName: string): Record<string, unknown> {
+function parseToolArguments(
+  inputJson: string | null | undefined,
+  toolName: string,
+): Record<string, unknown> {
   if (inputJson === undefined || inputJson === null || inputJson.trim().length === 0) {
     return {};
   }
@@ -583,17 +600,26 @@ function parseToolArguments(inputJson: string | null | undefined, toolName: stri
   return parsed;
 }
 
-function applyTokenUsage(usage: TokenUsage, raw: NonNullable<AugmentResultNode["token_usage"]>): void {
+function applyTokenUsage(
+  usage: TokenUsage,
+  raw: NonNullable<AugmentResultNode["token_usage"]>,
+): void {
   if (typeof raw.input_tokens === "number" && Number.isFinite(raw.input_tokens)) {
     usage.input = raw.input_tokens;
   }
   if (typeof raw.output_tokens === "number" && Number.isFinite(raw.output_tokens)) {
     usage.output = raw.output_tokens;
   }
-  if (typeof raw.cache_read_input_tokens === "number" && Number.isFinite(raw.cache_read_input_tokens)) {
+  if (
+    typeof raw.cache_read_input_tokens === "number" &&
+    Number.isFinite(raw.cache_read_input_tokens)
+  ) {
     usage.cacheRead = raw.cache_read_input_tokens;
   }
-  if (typeof raw.cache_creation_input_tokens === "number" && Number.isFinite(raw.cache_creation_input_tokens)) {
+  if (
+    typeof raw.cache_creation_input_tokens === "number" &&
+    Number.isFinite(raw.cache_creation_input_tokens)
+  ) {
     usage.cacheWrite = raw.cache_creation_input_tokens;
   }
   usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
@@ -616,27 +642,32 @@ function applyBillingMetadata(
   }
 }
 
-function describeChunkError(
-  chunk: AugmentStreamChunk,
-): { message: string; retryable: boolean; contextOverflow: boolean } {
+function describeChunkError(chunk: AugmentStreamChunk): {
+  message: string;
+  retryable: boolean;
+  contextOverflow: boolean;
+} {
   const details = isPlainObject(chunk.error_details) ? chunk.error_details : undefined;
   const code = details && typeof details.code === "number" ? details.code : undefined;
   const contextOverflow = code === AUGMENT_CONTEXT_TOO_LARGE_CODE;
 
   if (typeof chunk.error === "string") {
-    const base = nonEmptyString(chunk.error)
-      ?? formatErrorDetailsMessage(details)
-      ?? (code !== undefined ? defaultCodeMessage(code) : undefined)
-      ?? "Augment stream returned an error.";
+    const base =
+      nonEmptyString(chunk.error) ??
+      formatErrorDetailsMessage(details) ??
+      (code !== undefined ? defaultCodeMessage(code) : undefined) ??
+      "Augment stream returned an error.";
     return { message: appendCodeIfMissing(base, code), retryable: false, contextOverflow };
   }
 
   const errorObj = isPlainObject(chunk.error) ? chunk.error : undefined;
-  const base = nonEmptyString(errorObj?.display_error_message)
-    ?? formatErrorDetailsMessage(details)
-    ?? (code !== undefined ? defaultCodeMessage(code) : undefined)
-    ?? "Augment stream returned an error.";
-  const retryable = !contextOverflow && (errorObj?.is_retriable === true || errorObj?.should_backoff === true);
+  const base =
+    nonEmptyString(errorObj?.display_error_message) ??
+    formatErrorDetailsMessage(details) ??
+    (code !== undefined ? defaultCodeMessage(code) : undefined) ??
+    "Augment stream returned an error.";
+  const retryable =
+    !contextOverflow && (errorObj?.is_retriable === true || errorObj?.should_backoff === true);
   return { message: appendCodeIfMissing(base, code), retryable, contextOverflow };
 }
 
@@ -758,11 +789,20 @@ function appendTextDelta(ctx: StreamRunContext, state: AttemptState, delta: stri
     const block: TextContentBlock = { type: "text", text: "" };
     state.openTextIndex = ctx.output.content.push(block) - 1;
     state.emittedContent = true;
-    ctx.params.sink.push({ type: "text_start", contentIndex: state.openTextIndex, partial: ctx.output });
+    ctx.params.sink.push({
+      type: "text_start",
+      contentIndex: state.openTextIndex,
+      partial: ctx.output,
+    });
   }
   const block = ctx.output.content[state.openTextIndex] as TextContentBlock;
   block.text += delta;
-  ctx.params.sink.push({ type: "text_delta", contentIndex: state.openTextIndex, delta, partial: ctx.output });
+  ctx.params.sink.push({
+    type: "text_delta",
+    contentIndex: state.openTextIndex,
+    delta,
+    partial: ctx.output,
+  });
 }
 
 function finalizeErrorId(
@@ -772,10 +812,10 @@ function finalizeErrorId(
   opts?: { retryAfterExceeded?: boolean },
 ): number {
   if (
-    !ctx.preFirstByteRetryUsed
-    || state.emittedContent
-    || opts?.retryAfterExceeded
-    || (errorId & RETRIABLE_ERROR_MASK) === 0
+    !ctx.preFirstByteRetryUsed ||
+    state.emittedContent ||
+    opts?.retryAfterExceeded ||
+    (errorId & RETRIABLE_ERROR_MASK) === 0
   ) {
     return errorId;
   }
@@ -800,7 +840,10 @@ async function tryRetryPreFirstByte(
 }
 
 // Executes one POST /chat-stream fetch with idle header timeout, HTTP error classification, and pre-first-byte retry.
-async function executeChatRequest(ctx: StreamRunContext, state: AttemptState): Promise<AttemptOutcome> {
+async function executeChatRequest(
+  ctx: StreamRunContext,
+  state: AttemptState,
+): Promise<AttemptOutcome> {
   const idleController = new AbortController();
   let idleTimedOut = false;
   const idleTimer = setTimeout(() => {
@@ -836,11 +879,16 @@ async function executeChatRequest(ctx: StreamRunContext, state: AttemptState): P
     }
     const errMessage = idleTimedOut
       ? `Augment request timed out after ${ctx.idleTimeoutMs}ms waiting for response headers.`
-      : (err instanceof Error ? err.message : "Augment network request failed.");
+      : err instanceof Error
+        ? err.message
+        : "Augment network request failed.";
     const baseErrorId = idleTimedOut
       ? createErrorId(OMP_ERROR_FLAG.Timeout, OMP_ERROR_FLAG.Transient)
       : createErrorId(OMP_ERROR_FLAG.Transient);
-    return { kind: "done", result: ctx.finishError("error", errMessage, finalizeErrorId(ctx, state, baseErrorId)) };
+    return {
+      kind: "done",
+      result: ctx.finishError("error", errMessage, finalizeErrorId(ctx, state, baseErrorId)),
+    };
   }
 
   if (!response.ok) {
@@ -859,21 +907,26 @@ async function executeChatRequest(ctx: StreamRunContext, state: AttemptState): P
       bodyText,
       response.headers?.get("retry-after"),
     );
-    const withinRetryAfterCap = failure.retryAfterMs === undefined || failure.retryAfterMs <= MAX_RETRY_AFTER_MS;
+    const withinRetryAfterCap =
+      failure.retryAfterMs === undefined || failure.retryAfterMs <= MAX_RETRY_AFTER_MS;
     if (
-      failure.retryable
-      && withinRetryAfterCap
-      && (await tryRetryPreFirstByte(ctx, state, failure.retryAfterMs ?? EMPTY_RETRY_DELAY_MS))
+      failure.retryable &&
+      withinRetryAfterCap &&
+      (await tryRetryPreFirstByte(ctx, state, failure.retryAfterMs ?? EMPTY_RETRY_DELAY_MS))
     ) {
       return { kind: "retry" };
     }
-    const finalMessage = failure.retryable && failure.retryAfterMs !== undefined
-      ? `${failure.message} retry-after-ms=${failure.retryAfterMs}`
-      : failure.message;
+    const finalMessage =
+      failure.retryable && failure.retryAfterMs !== undefined
+        ? `${failure.message} retry-after-ms=${failure.retryAfterMs}`
+        : failure.message;
     const finalErrorId = failure.retryable
       ? finalizeErrorId(ctx, state, failure.errorId, { retryAfterExceeded: !withinRetryAfterCap })
       : failure.errorId;
-    return { kind: "done", result: ctx.finishError("error", finalMessage, finalErrorId, failure.errorStatus) };
+    return {
+      kind: "done",
+      result: ctx.finishError("error", finalMessage, finalErrorId, failure.errorStatus),
+    };
   }
 
   clearTimeout(idleTimer);
@@ -897,7 +950,11 @@ async function executeChatRequest(ctx: StreamRunContext, state: AttemptState): P
   return { kind: "ok", body: response.body };
 }
 
-function handleThinkingNode(ctx: StreamRunContext, state: AttemptState, node: AugmentResultNode): void {
+function handleThinkingNode(
+  ctx: StreamRunContext,
+  state: AttemptState,
+  node: AugmentResultNode,
+): void {
   const thinking = node.thinking;
   if (!thinking) {
     return;
@@ -913,7 +970,11 @@ function handleThinkingNode(ctx: StreamRunContext, state: AttemptState, node: Au
     const block: ThinkingContentBlock = { type: "thinking", thinking: "" };
     state.openThinkingIndex = ctx.output.content.push(block) - 1;
     state.emittedContent = true;
-    ctx.params.sink.push({ type: "thinking_start", contentIndex: state.openThinkingIndex, partial: ctx.output });
+    ctx.params.sink.push({
+      type: "thinking_start",
+      contentIndex: state.openThinkingIndex,
+      partial: ctx.output,
+    });
   }
   const block = ctx.output.content[state.openThinkingIndex] as ThinkingContentBlock;
   if (text) {
@@ -967,11 +1028,12 @@ function handleToolUseNode(
   closeOpenBlocks(ctx, state);
   state.toolCallsEmitted.add(toolUseId);
   const rawGoogleTs = node.metadata?.google_ts;
-  const thoughtSignature = typeof rawGoogleTs === "string"
-    && rawGoogleTs.length > 0
-    && rawGoogleTs !== SKIP_THOUGHT_SIGNATURE
-    ? rawGoogleTs
-    : undefined;
+  const thoughtSignature =
+    typeof rawGoogleTs === "string" &&
+    rawGoogleTs.length > 0 &&
+    rawGoogleTs !== SKIP_THOUGHT_SIGNATURE
+      ? rawGoogleTs
+      : undefined;
   const toolCall: ToolCallContentBlock = {
     type: "toolCall",
     id: toolUseId,
@@ -1033,7 +1095,9 @@ async function processNdjsonChunk(
   ctx: StreamRunContext,
   state: AttemptState,
   chunk: AugmentStreamChunk,
-): Promise<{ kind: "continue" } | { kind: "retry" } | { kind: "done"; result: AugmentStreamResult }> {
+): Promise<
+  { kind: "continue" } | { kind: "retry" } | { kind: "done"; result: AugmentStreamResult }
+> {
   const effectiveModel = nonEmptyString(chunk.effective_model_name);
   if (effectiveModel) {
     ctx.output.upstreamModel = effectiveModel;
@@ -1057,7 +1121,11 @@ async function processNdjsonChunk(
       closeOpenBlocks(ctx, state);
       return {
         kind: "done",
-        result: ctx.finishError("error", chunkError.message, createErrorId(OMP_ERROR_FLAG.ContextOverflow)),
+        result: ctx.finishError(
+          "error",
+          chunkError.message,
+          createErrorId(OMP_ERROR_FLAG.ContextOverflow),
+        ),
       };
     }
     if (chunkError.retryable) {
@@ -1078,7 +1146,8 @@ async function processNdjsonChunk(
     return { kind: "done", result: ctx.finishError("error", chunkError.message, createErrorId()) };
   }
 
-  let pendingChunkText = typeof chunk.text === "string" && chunk.text.length > 0 ? chunk.text : undefined;
+  let pendingChunkText =
+    typeof chunk.text === "string" && chunk.text.length > 0 ? chunk.text : undefined;
   const flushPendingChunkText = () => {
     if (pendingChunkText === undefined) {
       return;
@@ -1101,7 +1170,11 @@ async function processNdjsonChunk(
 
   if (chunk.stop_reason !== undefined) {
     const mapped = mapStopReason(chunk.stop_reason);
-    if (mapped.terminal && (!state.terminalStop || (state.terminalStop.stopReason !== "error" && mapped.stopReason !== "stop"))) {
+    if (
+      mapped.terminal &&
+      (!state.terminalStop ||
+        (state.terminalStop.stopReason !== "error" && mapped.stopReason !== "stop"))
+    ) {
       state.terminalStop = mapped;
     }
   }
@@ -1139,14 +1212,24 @@ async function consumeAttemptStream(
     const baseErrorId = isStreamError ? err.errorId : createErrorId(OMP_ERROR_FLAG.Transient);
     const errMessage = isStreamError
       ? err.message
-      : (err instanceof Error ? err.message : "Augment stream read failed.");
+      : err instanceof Error
+        ? err.message
+        : "Augment stream read failed.";
     const errStatus = isStreamError ? err.errorStatus : undefined;
 
     if (!state.firstByte && (await tryRetryPreFirstByte(ctx, state, EMPTY_RETRY_DELAY_MS))) {
       return { kind: "retry" };
     }
     closeOpenBlocks(ctx, state);
-    return { kind: "done", result: ctx.finishError("error", errMessage, finalizeErrorId(ctx, state, baseErrorId), errStatus) };
+    return {
+      kind: "done",
+      result: ctx.finishError(
+        "error",
+        errMessage,
+        finalizeErrorId(ctx, state, baseErrorId),
+        errStatus,
+      ),
+    };
   }
   return { kind: "eof" };
 }
@@ -1161,9 +1244,10 @@ async function finalizeAttempt(
   }
 
   if (!state.streamedText) {
-    const fallback = state.mainTextFinished !== undefined && nonEmptyString(state.mainTextFinished) !== undefined
-      ? state.mainTextFinished
-      : state.rawResponseFallback;
+    const fallback =
+      state.mainTextFinished !== undefined && nonEmptyString(state.mainTextFinished) !== undefined
+        ? state.mainTextFinished
+        : state.rawResponseFallback;
     if (fallback.length > 0) {
       appendTextDelta(ctx, state, fallback);
     }
@@ -1231,7 +1315,9 @@ async function finalizeAttempt(
  * Streams `POST <tenantURL>/chat-stream` over strict NDJSON with idle/total timeouts, bounded retries,
  * and OMP event sink emission. Resolves with a terminal {@link AugmentStreamResult} and always ends `params.sink`.
  */
-export async function streamAugmentChat(params: StreamAugmentChatParams): Promise<AugmentStreamResult> {
+export async function streamAugmentChat(
+  params: StreamAugmentChatParams,
+): Promise<AugmentStreamResult> {
   const origin = validateTenantUrl(params.creds.tenantURL);
   const endpoint = new URL("chat-stream", origin).toString();
   const now = params.now ?? Date.now;

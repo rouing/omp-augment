@@ -39,11 +39,7 @@ import {
   type CosmosTransport,
   type JsonRecord,
 } from "../client-core.ts";
-import {
-  MAX_TRANSCRIPT_TOTAL_CHARS,
-  cleanOneLine,
-  neutralizeUntrustedMarkers,
-} from "../format.ts";
+import { MAX_TRANSCRIPT_TOTAL_CHARS, cleanOneLine, neutralizeUntrustedMarkers } from "../format.ts";
 import {
   CREATABLE_COSMOS_WEBHOOK_TYPES,
   COSMOS_WEBHOOK_TYPE_FROM_NUMERIC,
@@ -125,18 +121,28 @@ const SECRET_DETAIL_WORD_RE = /(?:^|[^a-z0-9])(?:auth|certs?)(?:$|[^a-z0-9])|cer
 
 function isSecretDetailKeyOrLabel(raw: string): boolean {
   if (isRedactedOutputKey(raw)) return true;
-  const words = sanitizeForDisplay(raw).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  const words = sanitizeForDisplay(raw)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase();
   return SECRET_DETAIL_WORD_RE.test(words);
 }
 
 function parseJsonString(raw: unknown, field: string, endpoint: string): unknown {
   if (typeof raw !== "string") {
-    throw makeInvalidResponseError(`Cosmos response ${field} was not a JSON string (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response ${field} was not a JSON string (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   try {
     return JSON.parse(raw);
   } catch {
-    throw makeInvalidResponseError(`Cosmos response ${field} contained invalid JSON (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response ${field} contained invalid JSON (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
 }
 
@@ -158,7 +164,11 @@ function assertNoPrototypeKeys(value: unknown, field: string, endpoint: string):
 }
 
 function requireWebhookProto(type: unknown, endpoint: string, mode: "creatable" | "any"): string {
-  if (typeof type !== "string" || type === "unknown" || !Object.hasOwn(COSMOS_WEBHOOK_TYPE_TO_PROTO, type)) {
+  if (
+    typeof type !== "string" ||
+    type === "unknown" ||
+    !Object.hasOwn(COSMOS_WEBHOOK_TYPE_TO_PROTO, type)
+  ) {
     throw makeValidationError("Invalid webhook type.", endpoint);
   }
   if (mode === "creatable" && !CREATABLE_WEBHOOK_TYPE_SET.has(type)) {
@@ -169,7 +179,10 @@ function requireWebhookProto(type: unknown, endpoint: string, mode: "creatable" 
 
 function validateCapturedHeaders(headers: unknown, endpoint: string): string[] {
   if (!Array.isArray(headers)) {
-    throw makeValidationError("Invalid capturedHeaders: expected an array of header names.", endpoint);
+    throw makeValidationError(
+      "Invalid capturedHeaders: expected an array of header names.",
+      endpoint,
+    );
   }
   if (headers.length > MAX_WEBHOOK_CAPTURED_HEADERS) {
     throw makeValidationError(
@@ -178,7 +191,12 @@ function validateCapturedHeaders(headers: unknown, endpoint: string): string[] {
     );
   }
   return headers.map((header, idx) =>
-    requireSingleLineText(header, `capturedHeaders[${idx}]`, endpoint, MAX_WEBHOOK_HEADER_NAME_CHARS),
+    requireSingleLineText(
+      header,
+      `capturedHeaders[${idx}]`,
+      endpoint,
+      MAX_WEBHOOK_HEADER_NAME_CHARS,
+    ),
   );
 }
 
@@ -257,7 +275,7 @@ function walkDecodedBytes(
   onByte: (byte: number, start: number) => boolean,
 ): void {
   const plusAsSpace = encoding === "form";
-  for (let i = 0; i < text.length; ) {
+  for (let i = 0; i < text.length;) {
     const code = text.charCodeAt(i);
     if (code === 0x25 && i + 2 < text.length) {
       const hi = hexVal(text.charCodeAt(i + 1));
@@ -377,7 +395,10 @@ function matchesPercentSuffixes(
   pattern: SecretPattern,
   encoding: DecodedByteEncoding,
 ): boolean {
-  if (pattern.suffix2 && matchesSuffixAfterPercent(text, pattern.bytes, 2, pattern.suffix2, encoding)) {
+  if (
+    pattern.suffix2 &&
+    matchesSuffixAfterPercent(text, pattern.bytes, 2, pattern.suffix2, encoding)
+  ) {
     return true;
   }
   return Boolean(
@@ -392,7 +413,9 @@ function matchesDecodedStreaming(
   scanPercentSuffixes: "check-suffixes" | "bytes-only",
 ): boolean {
   if (matchesBytesStreaming(text, pattern.bytes, pattern.lps, encoding)) return true;
-  return scanPercentSuffixes === "check-suffixes" && matchesPercentSuffixes(text, pattern, encoding);
+  return (
+    scanPercentSuffixes === "check-suffixes" && matchesPercentSuffixes(text, pattern, encoding)
+  );
 }
 
 // Compiles secret entries (already deduplicated by callers) and their 5 normalized forms once per response.
@@ -443,8 +466,16 @@ function matchesPatternStreaming(text: string, pattern: SecretPattern): boolean 
   if (!text) return false;
   if (text.includes(pattern.literal)) return true;
   const pctMode = text.includes("%") ? "check-suffixes" : "bytes-only";
-  if (pctMode === "check-suffixes" && matchesDecodedStreaming(text, pattern, "percent", "check-suffixes")) return true;
-  if (pattern.hasSpace && text.includes("+") && matchesDecodedStreaming(text, pattern, "form", pctMode)) {
+  if (
+    pctMode === "check-suffixes" &&
+    matchesDecodedStreaming(text, pattern, "percent", "check-suffixes")
+  )
+    return true;
+  if (
+    pattern.hasSpace &&
+    text.includes("+") &&
+    matchesDecodedStreaming(text, pattern, "form", pctMode)
+  ) {
     return true;
   }
   return false;
@@ -507,12 +538,20 @@ function makeSetupLimitsError(endpoint: string): CosmosApiError {
 }
 
 // Returns undefined when item or distinct secret caps are exceeded; callers must fail closed without truncating.
-function collectKnownSecrets(issuedSecret: string, rawSetup: unknown): PreparedSecretScrubber | undefined {
+function collectKnownSecrets(
+  issuedSecret: string,
+  rawSetup: unknown,
+): PreparedSecretScrubber | undefined {
   const seen = new Set<string>();
   if (issuedSecret) seen.add(issuedSecret);
   const collectCandidate = (candidate: string | undefined): void => {
     if (!candidate || candidate.length < 4) return;
-    if (candidate === "{{secret}}" || candidate === "{{webhook_url}}" || candidate === REDACTED_VALUE) return;
+    if (
+      candidate === "{{secret}}" ||
+      candidate === "{{webhook_url}}" ||
+      candidate === REDACTED_VALUE
+    )
+      return;
     seen.add(candidate);
   };
   if (isRecord(rawSetup) && !Array.isArray(rawSetup)) {
@@ -540,12 +579,17 @@ export function validateIntegrationHttpsUrl(raw: unknown, field: string, endpoin
 
 function parseWorkflow(raw: unknown, endpoint: string): CosmosWorkflow {
   if (!isRecord(raw) || Array.isArray(raw)) {
-    throw makeInvalidResponseError(`Cosmos workflow entry was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos workflow entry was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const rawVersion = raw.resource_version ?? raw.resourceVersion;
-  const resourceVersion = rawVersion !== undefined && rawVersion !== null
-    ? parseVersionField(rawVersion, endpoint)
-    : undefined;
+  const resourceVersion =
+    rawVersion !== undefined && rawVersion !== null
+      ? parseVersionField(rawVersion, endpoint)
+      : undefined;
   const slug = asString(raw.slug);
   const description = asRawString(raw.description);
   const overrideAutoCleanup = raw.override_auto_cleanup_on_idle ?? raw.overrideAutoCleanupOnIdle;
@@ -558,9 +602,14 @@ function parseWorkflow(raw: unknown, endpoint: string): CosmosWorkflow {
     if (PROTOTYPE_KEYS.has(key) || RESERVED_WORKFLOW_KEYS.has(canonicalizeKey(key))) continue;
     derivedFilter[key] = value;
   }
-  const eventFilter = Object.keys(derivedFilter).length > 0
-    ? (redactCosmosSecretObject(derivedFilter, MAX_REDACT_DEPTH, isRedactedOutputKey) as JsonRecord)
-    : undefined;
+  const eventFilter =
+    Object.keys(derivedFilter).length > 0
+      ? (redactCosmosSecretObject(
+          derivedFilter,
+          MAX_REDACT_DEPTH,
+          isRedactedOutputKey,
+        ) as JsonRecord)
+      : undefined;
   const createdAt = asString(raw.created_at ?? raw.createdAt);
   const updatedAt = asString(raw.updated_at ?? raw.updatedAt);
 
@@ -571,10 +620,14 @@ function parseWorkflow(raw: unknown, endpoint: string): CosmosWorkflow {
     name: asRawString(raw.name) ?? "",
     ...(description !== undefined ? { description } : {}),
     enabled: typeof raw.enabled === "boolean" ? raw.enabled : true,
-    ...(typeof overrideAutoCleanup === "boolean" ? { overrideAutoCleanupOnIdle: overrideAutoCleanup } : {}),
+    ...(typeof overrideAutoCleanup === "boolean"
+      ? { overrideAutoCleanupOnIdle: overrideAutoCleanup }
+      : {}),
     ...(typeof initialInstructions === "string" ? { initialInstructions } : {}),
     ...(typeof actorUserId === "string" ? { actorUserId } : {}),
-    ...(typeof rawLimit === "number" && Number.isFinite(rawLimit) ? { perMinuteCreateAgentLimit: rawLimit } : {}),
+    ...(typeof rawLimit === "number" && Number.isFinite(rawLimit)
+      ? { perMinuteCreateAgentLimit: rawLimit }
+      : {}),
     expertId: asRawString(raw.expert_id ?? raw.expertId) ?? "",
     ...(eventFilter !== undefined ? { eventFilter } : {}),
     ...(resourceVersion !== undefined ? { resourceVersion } : {}),
@@ -590,12 +643,20 @@ function parseWorkflowObjectResponse(
 ): CosmosWorkflow {
   if (rawJson === undefined || rawJson === null || rawJson === "") {
     if (expectedId !== undefined) throw makeNotFoundError("workflow", expectedId, endpoint);
-    throw makeInvalidResponseError(`Cosmos response omitted workflow_json (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response omitted workflow_json (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const parsed = parseJsonString(rawJson, "workflow_json", endpoint);
   if (parsed === null) {
     if (expectedId !== undefined) throw makeNotFoundError("workflow", expectedId, endpoint);
-    throw makeInvalidResponseError(`Cosmos response workflow_json was null (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos response workflow_json was null (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const workflow = parseWorkflow(parsed, endpoint);
   requireResponseId(workflow.workflowId, expectedId, "workflow", endpoint);
@@ -616,13 +677,21 @@ export async function listWorkflows(
     body.expert_id = requireSingleLineText(params.expertId, "expertId", endpoint);
   }
   try {
-    const data = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+    const data = await transport.postJson(endpoint, body, {
+      maxRetries: MAX_READ_RETRIES,
+      signal: params.signal,
+    });
     const rawJson = data.workflows_json;
-    const parsed = rawJson === undefined || rawJson === null || rawJson === ""
-      ? []
-      : parseJsonString(rawJson, "workflows_json", endpoint);
+    const parsed =
+      rawJson === undefined || rawJson === null || rawJson === ""
+        ? []
+        : parseJsonString(rawJson, "workflows_json", endpoint);
     if (!Array.isArray(parsed)) {
-      throw makeInvalidResponseError(`Cosmos workflows_json was not an array (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos workflows_json was not an array (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     return { workflows: parsed.map((item) => parseWorkflow(item, endpoint)) };
   } catch (err) {
@@ -639,7 +708,11 @@ export async function getWorkflow(
 ): Promise<CosmosWorkflow> {
   const endpoint = "/cloud-triggers/workflows/get";
   const validId = requireSingleLineText(workflowId, "workflowId", endpoint);
-  const data = await transport.postJson(endpoint, { workflow_id: validId }, { maxRetries: MAX_READ_RETRIES, signal });
+  const data = await transport.postJson(
+    endpoint,
+    { workflow_id: validId },
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
   return parseWorkflowObjectResponse(data.workflow_json, endpoint, validId);
 }
 
@@ -652,22 +725,32 @@ export async function createWorkflow(
   const name = validateSingleLineName(params.name, "name", endpoint);
   const eventSourceId = requireSingleLineText(params.eventSourceId, "eventSourceId", endpoint);
   const expertId = requireSingleLineText(params.expertId, "expertId", endpoint);
-  const desiredSlug = params.desiredSlug !== undefined
-    ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint)
-    : undefined;
-  const perMinuteLimit = params.perMinuteCreateAgentLimit !== undefined
-    ? requireNonNegativeSafeInt(params.perMinuteCreateAgentLimit, "perMinuteCreateAgentLimit", endpoint)
-    : undefined;
-  const actorUserId = params.actorUserId !== undefined
-    ? requireSingleLineText(params.actorUserId, "actorUserId", endpoint)
-    : undefined;
+  const desiredSlug =
+    params.desiredSlug !== undefined
+      ? requireSingleLineText(params.desiredSlug, "desiredSlug", endpoint)
+      : undefined;
+  const perMinuteLimit =
+    params.perMinuteCreateAgentLimit !== undefined
+      ? requireNonNegativeSafeInt(
+          params.perMinuteCreateAgentLimit,
+          "perMinuteCreateAgentLimit",
+          endpoint,
+        )
+      : undefined;
+  const actorUserId =
+    params.actorUserId !== undefined
+      ? requireSingleLineText(params.actorUserId, "actorUserId", endpoint)
+      : undefined;
   if (params.description !== undefined && typeof params.description !== "string") {
     throw makeValidationError("Invalid description: expected a string.", endpoint);
   }
   if (params.initialInstructions !== undefined && typeof params.initialInstructions !== "string") {
     throw makeValidationError("Invalid initialInstructions: expected a string.", endpoint);
   }
-  if (params.overrideAutoCleanupOnIdle !== undefined && typeof params.overrideAutoCleanupOnIdle !== "boolean") {
+  if (
+    params.overrideAutoCleanupOnIdle !== undefined &&
+    typeof params.overrideAutoCleanupOnIdle !== "boolean"
+  ) {
     throw makeValidationError("Invalid overrideAutoCleanupOnIdle: expected a boolean.", endpoint);
   }
   if (params.enabled !== undefined && typeof params.enabled !== "boolean") {
@@ -681,7 +764,10 @@ export async function createWorkflow(
     }
     for (const key of Object.keys(params.eventFilter)) {
       if (PROTOTYPE_KEYS.has(key) || RESERVED_WORKFLOW_KEYS.has(canonicalizeKey(key))) {
-        throw makeValidationError(`Invalid eventFilter: forbidden top-level key "${key}".`, endpoint);
+        throw makeValidationError(
+          `Invalid eventFilter: forbidden top-level key "${key}".`,
+          endpoint,
+        );
       }
       assertNoPrototypeKeys(params.eventFilter[key], `eventFilter.${key}`, endpoint);
     }
@@ -698,7 +784,9 @@ export async function createWorkflow(
     ...(params.overrideAutoCleanupOnIdle !== undefined
       ? { override_auto_cleanup_on_idle: params.overrideAutoCleanupOnIdle }
       : {}),
-    ...(params.initialInstructions !== undefined ? { initial_instructions: params.initialInstructions } : {}),
+    ...(params.initialInstructions !== undefined
+      ? { initial_instructions: params.initialInstructions }
+      : {}),
     ...(actorUserId !== undefined ? { actor_user_id: actorUserId } : {}),
     ...(perMinuteLimit !== undefined ? { per_minute_create_agent_limit: perMinuteLimit } : {}),
   };
@@ -791,7 +879,11 @@ export async function deleteWorkflows(
     if (!isRecord(entry)) {
       throw makeValidationError(`Invalid workflows[${i}]: expected an object.`, endpoint);
     }
-    const workflowId = requireSingleLineText(entry.workflowId, `workflows[${i}].workflowId`, endpoint);
+    const workflowId = requireSingleLineText(
+      entry.workflowId,
+      `workflows[${i}].workflowId`,
+      endpoint,
+    );
     const version = requireNonNegativeSafeInt(
       entry.expectedResourceVersion,
       `workflows[${i}].expectedResourceVersion`,
@@ -807,10 +899,12 @@ export async function deleteWorkflows(
     seen.set(workflowId, version);
   }
   const workflowIds = [...seen.keys()];
-  const expectedResourceVersions = [...seen.entries()].map(([workflow_id, expected_resource_version]) => ({
-    workflow_id,
-    expected_resource_version,
-  }));
+  const expectedResourceVersions = [...seen.entries()].map(
+    ([workflow_id, expected_resource_version]) => ({
+      workflow_id,
+      expected_resource_version,
+    }),
+  );
   const data = await transport.postJson(
     endpoint,
     { workflow_ids: workflowIds, expected_resource_versions: expectedResourceVersions },
@@ -818,7 +912,9 @@ export async function deleteWorkflows(
   );
   const deletedWorkflowIds = asStringArray(data.deleted_workflow_ids ?? data.deletedWorkflowIds);
   const failedWorkflowIds = asStringArray(data.failed_workflow_ids ?? data.failedWorkflowIds);
-  const notFoundWorkflowIds = asStringArray(data.not_found_workflow_ids ?? data.notFoundWorkflowIds);
+  const notFoundWorkflowIds = asStringArray(
+    data.not_found_workflow_ids ?? data.notFoundWorkflowIds,
+  );
   return { deletedWorkflowIds, failedWorkflowIds, notFoundWorkflowIds };
 }
 
@@ -848,7 +944,11 @@ function parseWebhook(
   scrubber: PreparedSecretScrubber = EMPTY_SCRUBBER,
 ): CosmosWebhook {
   if (!isRecord(raw) || Array.isArray(raw)) {
-    throw makeInvalidResponseError(`Cosmos webhook entry was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos webhook entry was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const scrub = (val: string): string => scrubPrepared(val, scrubber);
   const description = asRawString(raw.description);
@@ -876,8 +976,10 @@ function normalizeSecretSource(raw: unknown): CosmosWebhookSecretSource {
   if (raw === 2 || raw === "2") return "service_provided";
   if (typeof raw === "string") {
     const upper = raw.toUpperCase();
-    if (upper === "SECRET_SOURCE_AUGMENT_GENERATED" || upper === "AUGMENT_GENERATED") return "augment_generated";
-    if (upper === "SECRET_SOURCE_SERVICE_PROVIDED" || upper === "SERVICE_PROVIDED") return "service_provided";
+    if (upper === "SECRET_SOURCE_AUGMENT_GENERATED" || upper === "AUGMENT_GENERATED")
+      return "augment_generated";
+    if (upper === "SECRET_SOURCE_SERVICE_PROVIDED" || upper === "SERVICE_PROVIDED")
+      return "service_provided";
   }
   return "unknown";
 }
@@ -888,7 +990,8 @@ function normalizeSetupFieldValueKind(raw: unknown): CosmosWebhookSetupFieldValu
   if (raw === 3 || raw === "3") return "literal";
   if (typeof raw === "string") {
     const upper = raw.toUpperCase();
-    if (upper === "SETUP_FIELD_VALUE_KIND_WEBHOOK_URL" || upper === "WEBHOOK_URL") return "webhook_url";
+    if (upper === "SETUP_FIELD_VALUE_KIND_WEBHOOK_URL" || upper === "WEBHOOK_URL")
+      return "webhook_url";
     if (upper === "SETUP_FIELD_VALUE_KIND_SECRET" || upper === "SECRET") return "secret";
     if (upper === "SETUP_FIELD_VALUE_KIND_LITERAL" || upper === "LITERAL") return "literal";
   }
@@ -924,16 +1027,25 @@ function parseSetupFields(
     const valueKind = normalizeSetupFieldValueKind(item.valueKind ?? item.value_kind);
     const label = scrub(asRawString(item.label) ?? "");
     if (item.secret === true || valueKind === "secret") {
-      fields.push({ label, value: REDACTED_VALUE, valueKind, literalValue: REDACTED_VALUE, secret: true });
+      fields.push({
+        label,
+        value: REDACTED_VALUE,
+        valueKind,
+        literalValue: REDACTED_VALUE,
+        secret: true,
+      });
       continue;
     }
     const scrubbedValue = scrub(asRawString(item.value) ?? "");
     const scrubbedLiteral = scrub(asRawString(item.literalValue ?? item.literal_value) ?? "");
-    const value = valueKind === "webhook_url"
-      ? (resolvedWebhookUrl === REDACTED_VALUE ? REDACTED_VALUE : scrub(consumeExpansionUrl(resolvedWebhookUrl, "")))
-      : valueKind === "literal"
-        ? (scrubbedLiteral || scrubbedValue)
-        : (scrubbedValue || scrubbedLiteral);
+    const value =
+      valueKind === "webhook_url"
+        ? resolvedWebhookUrl === REDACTED_VALUE
+          ? REDACTED_VALUE
+          : scrub(consumeExpansionUrl(resolvedWebhookUrl, ""))
+        : valueKind === "literal"
+          ? scrubbedLiteral || scrubbedValue
+          : scrubbedValue || scrubbedLiteral;
     fields.push({ label, value, valueKind, literalValue: scrubbedLiteral, secret: false });
   }
   return fields;
@@ -946,14 +1058,21 @@ function parseSetupInstructions(
   preferredWebhookUrl?: string,
 ): CosmosWebhookSetupInstructions {
   if (!isRecord(raw) || Array.isArray(raw)) {
-    throw makeInvalidResponseError(`Cosmos webhook setup instructions were not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos webhook setup instructions were not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const scrub = (text: string): string => scrubPrepared(text, scrubber);
   const rawSetupUrl = asRawString(raw.webhookUrl ?? raw.webhook_url) ?? "";
   const preferredWasRedacted = preferredWebhookUrl === REDACTED_VALUE;
   // Prefer raw setup.webhook_url when caller only has a redacted URL; otherwise fail closed on {{webhook_url}} expansion.
-  const rawWebhookUrlInput = preferredWasRedacted ? rawSetupUrl : (preferredWebhookUrl || rawSetupUrl);
-  const resolvedWebhookUrl = preferredWasRedacted && rawSetupUrl.length === 0 ? REDACTED_VALUE : scrub(rawWebhookUrlInput);
+  const rawWebhookUrlInput = preferredWasRedacted
+    ? rawSetupUrl
+    : preferredWebhookUrl || rawSetupUrl;
+  const resolvedWebhookUrl =
+    preferredWasRedacted && rawSetupUrl.length === 0 ? REDACTED_VALUE : scrub(rawWebhookUrlInput);
   const urlBudgetCost = Math.max(rawWebhookUrlInput.length, resolvedWebhookUrl.length);
   let expansionBudget = MAX_TRANSCRIPT_TOTAL_CHARS;
   const consumeExpansionUrl = (rawText: string, emptyFallback: string): string => {
@@ -1046,11 +1165,10 @@ async function fetchRawSetupInstructionsJson(
   body: JsonRecord,
   signal?: AbortSignal,
 ): Promise<string> {
-  const data = await transport.postJson(
-    WEBHOOK_SETUP_ENDPOINT,
-    body,
-    { maxRetries: MAX_READ_RETRIES, signal },
-  );
+  const data = await transport.postJson(WEBHOOK_SETUP_ENDPOINT, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal,
+  });
   return extractSetupJson(data);
 }
 
@@ -1066,12 +1184,20 @@ export async function listWebhooks(
     if (rawJson === undefined || rawJson === null || rawJson === "") return { webhooks: [] };
     const parsed = parseJsonString(rawJson, "webhooks_json", endpoint);
     if (!Array.isArray(parsed)) {
-      throw makeInvalidResponseError(`Cosmos webhooks_json was not an array (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos webhooks_json was not an array (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const webhooks: CosmosWebhook[] = [];
     for (const item of parsed) {
       if (!isRecord(item)) {
-        throw makeInvalidResponseError(`Cosmos webhook entry was not an object (${endpoint}).`, 502, endpoint);
+        throw makeInvalidResponseError(
+          `Cosmos webhook entry was not an object (${endpoint}).`,
+          502,
+          endpoint,
+        );
       }
       if (asString(item.webhookId ?? item.webhook_id)) {
         webhooks.push(parseWebhook(item, endpoint));
@@ -1128,9 +1254,8 @@ export async function getWebhookWithSetup(
   if (exceedsCapturedHeadersLimit(rawWebhook)) {
     throw makeSetupLimitsError(WEBHOOK_GET_ENDPOINT);
   }
-  const rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook)
-    ? asRawString(rawWebhook.url)
-    : undefined;
+  const rawWebhookUrl =
+    isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
   const webhook = parseWebhook(rawWebhook, WEBHOOK_GET_ENDPOINT, scrubber);
   requireResponseId(webhook.webhookId, validId, "webhook", WEBHOOK_GET_ENDPOINT);
   const setupInstructions = parseSetupInstructions(
@@ -1164,7 +1289,8 @@ function parseCreatedWebhookWithSecret(
   try {
     const parsed = parseWebhook(rawWebhook, endpoint, scrubber);
     if (!isUsableCreatedWebhookId(parsed.webhookId, scrubber)) return {};
-    const rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
+    const rawWebhookUrl =
+      isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
     return { webhook: parsed, rawWebhookUrl };
   } catch {
     return {};
@@ -1177,7 +1303,11 @@ function parseCreatedWebhookStrict(
   scrubber: PreparedSecretScrubber,
 ): ParsedCreatedWebhook {
   if (rawWebhookJson === undefined || rawWebhookJson === null || rawWebhookJson === "") {
-    throw makeInvalidResponseError(`Cosmos create webhook response omitted webhook_json (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos create webhook response omitted webhook_json (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const rawWebhook = parseJsonString(rawWebhookJson, "webhook_json", endpoint);
   if (exceedsCapturedHeadersLimit(rawWebhook)) {
@@ -1186,9 +1316,14 @@ function parseCreatedWebhookStrict(
   const parsed = parseWebhook(rawWebhook, endpoint, scrubber);
   requireResponseId(parsed.webhookId, undefined, "webhook", endpoint);
   if (!isUsableCreatedWebhookId(parsed.webhookId, scrubber)) {
-    throw makeInvalidResponseError(`Cosmos create webhook response returned an unusable webhook ID (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos create webhook response returned an unusable webhook ID (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
-  const rawWebhookUrl = isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
+  const rawWebhookUrl =
+    isRecord(rawWebhook) && !Array.isArray(rawWebhook) ? asRawString(rawWebhook.url) : undefined;
   return { webhook: parsed, rawWebhookUrl };
 }
 
@@ -1202,9 +1337,10 @@ export async function createWebhook(
   if (params.description !== undefined && typeof params.description !== "string") {
     throw makeValidationError("Invalid description: expected a string.", endpoint);
   }
-  const capturedHeaders = params.capturedHeaders !== undefined
-    ? validateCapturedHeaders(params.capturedHeaders, endpoint)
-    : [];
+  const capturedHeaders =
+    params.capturedHeaders !== undefined
+      ? validateCapturedHeaders(params.capturedHeaders, endpoint)
+      : [];
   assertCapturedHeadersAllowed(params.type, capturedHeaders, endpoint);
   const data = await transport.postJson(
     endpoint,
@@ -1237,16 +1373,22 @@ export async function createWebhook(
       if (secret.length > 0) return { url: "", secret };
       throw makeSetupLimitsError(endpoint);
     }
-    const parsedResult = secret.length > 0
-      ? parseCreatedWebhookWithSecret(rawWebhookJson, endpoint, scrubber)
-      : parseCreatedWebhookStrict(rawWebhookJson, endpoint, scrubber);
+    const parsedResult =
+      secret.length > 0
+        ? parseCreatedWebhookWithSecret(rawWebhookJson, endpoint, scrubber)
+        : parseCreatedWebhookStrict(rawWebhookJson, endpoint, scrubber);
     if (parsedResult.limitExceeded) return { url: "", secret };
     const rawEffectiveUrl = rawUrl || parsedResult.rawWebhookUrl || "";
     const url = scrubPrepared(rawEffectiveUrl, scrubber);
     let setupInstructions: CosmosWebhookSetupInstructions | undefined;
     if (rawSetup !== undefined) {
       try {
-        setupInstructions = parseSetupInstructions(rawSetup, endpoint, scrubber, rawEffectiveUrl || undefined);
+        setupInstructions = parseSetupInstructions(
+          rawSetup,
+          endpoint,
+          scrubber,
+          rawEffectiveUrl || undefined,
+        );
       } catch (err) {
         if (secret.length === 0) throw err;
         setupInstructions = undefined;
@@ -1294,7 +1436,11 @@ export async function updateWebhook(
   return parsePostWriteResponse(() => {
     const rawJson = extractWebhookJson(data, "webhook");
     if (rawJson === undefined || rawJson === null || rawJson === "") {
-      throw makeInvalidResponseError(`Cosmos update webhook response omitted webhook_json (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos update webhook response omitted webhook_json (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const webhook = parseWebhook(parseJsonString(rawJson, "webhook_json", endpoint), endpoint);
     requireResponseId(webhook.webhookId, webhookId, "webhook", endpoint);
@@ -1311,8 +1457,16 @@ export async function deleteWebhooks(
   if (!Array.isArray(params.webhookIds) || params.webhookIds.length === 0) {
     throw makeValidationError("Invalid webhookIds: must be a non-empty array.", endpoint);
   }
-  const deduped = [...new Set(params.webhookIds.map((id, i) => requireSingleLineText(id, `webhookIds[${i}]`, endpoint)))];
-  const data = await transport.postJson(endpoint, { webhook_ids: deduped }, { maxRetries: 0, signal: params.signal });
+  const deduped = [
+    ...new Set(
+      params.webhookIds.map((id, i) => requireSingleLineText(id, `webhookIds[${i}]`, endpoint)),
+    ),
+  ];
+  const data = await transport.postJson(
+    endpoint,
+    { webhook_ids: deduped },
+    { maxRetries: 0, signal: params.signal },
+  );
   const failedWebhookIds = asStringArray(data.failedWebhookIds ?? data.failed_webhook_ids);
   const deletedWebhookIds = asStringArray(data.deletedWebhookIds ?? data.deleted_webhook_ids);
   return { deletedWebhookIds, failedWebhookIds };
@@ -1361,7 +1515,10 @@ export async function getWebhookSetupInstructions(
   params: GetWebhookSetupInstructionsParams,
 ): Promise<CosmosWebhookSetupInstructions> {
   if (params.webhookId === undefined && params.type === undefined) {
-    throw makeValidationError("Invalid request: webhookId or type is required.", WEBHOOK_SETUP_ENDPOINT);
+    throw makeValidationError(
+      "Invalid request: webhookId or type is required.",
+      WEBHOOK_SETUP_ENDPOINT,
+    );
   }
   const body: JsonRecord = {};
   if (params.webhookId !== undefined) {
@@ -1371,7 +1528,10 @@ export async function getWebhookSetupInstructions(
     body.type = requireWebhookProto(params.type, WEBHOOK_SETUP_ENDPOINT, "any");
   }
   const rawSetupJson = await fetchRawSetupInstructionsJson(transport, body, params.signal);
-  if (rawSetupJson.length + (params.creationContext?.webhookUrl.length ?? 0) > MAX_SCRUBBED_RESPONSE_CHARS) {
+  if (
+    rawSetupJson.length + (params.creationContext?.webhookUrl.length ?? 0) >
+    MAX_SCRUBBED_RESPONSE_CHARS
+  ) {
     throw makeSetupLimitsError(WEBHOOK_SETUP_ENDPOINT);
   }
   let parsedRaw: unknown = {};
@@ -1384,12 +1544,21 @@ export async function getWebhookSetupInstructions(
   if (scrubber === undefined) {
     throw makeSetupLimitsError(WEBHOOK_SETUP_ENDPOINT);
   }
-  return parseSetupInstructions(parsedRaw, WEBHOOK_SETUP_ENDPOINT, scrubber, params.creationContext?.webhookUrl);
+  return parseSetupInstructions(
+    parsedRaw,
+    WEBHOOK_SETUP_ENDPOINT,
+    scrubber,
+    params.creationContext?.webhookUrl,
+  );
 }
 
 function parseIntegration(raw: unknown, endpoint: string): CosmosIntegration {
   if (!isRecord(raw) || Array.isArray(raw)) {
-    throw makeInvalidResponseError(`Cosmos integration entry was not an object (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos integration entry was not an object (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const details: CosmosIntegrationDetail[] = [];
   if (Array.isArray(raw.details)) {
@@ -1401,7 +1570,10 @@ function parseIntegration(raw: unknown, endpoint: string): CosmosIntegration {
       details.push({
         key,
         label,
-        value: isSecretDetailKeyOrLabel(key) || isSecretDetailKeyOrLabel(label) ? REDACTED_VALUE : sanitizeErrorSnippet(rawValue),
+        value:
+          isSecretDetailKeyOrLabel(key) || isSecretDetailKeyOrLabel(label)
+            ? REDACTED_VALUE
+            : sanitizeErrorSnippet(rawValue),
       });
     }
   }
@@ -1469,7 +1641,11 @@ export async function listIntegrations(
   try {
     const data = await transport.postJson(endpoint, {}, { maxRetries: MAX_READ_RETRIES, signal });
     if (data.integrations !== undefined && !Array.isArray(data.integrations)) {
-      throw makeInvalidResponseError(`Cosmos integrations response was not an array (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos integrations response was not an array (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const items = Array.isArray(data.integrations) ? data.integrations : [];
     return { integrations: items.map((item) => parseIntegration(item, endpoint)) };
@@ -1505,11 +1681,16 @@ export async function invokeIntegrationAction(
     { maxRetries: 0, signal: params.signal },
   );
   return parsePostWriteResponse(() => {
-    const urlToOpen = validateIntegrationHttpsUrl(data.url_to_open ?? data.urlToOpen, "url_to_open", endpoint);
+    const urlToOpen = validateIntegrationHttpsUrl(
+      data.url_to_open ?? data.urlToOpen,
+      "url_to_open",
+      endpoint,
+    );
     const message = asRawString(data.message) ?? "";
-    const integration = data.integration !== undefined && data.integration !== null
-      ? parseIntegration(data.integration, endpoint)
-      : undefined;
+    const integration =
+      data.integration !== undefined && data.integration !== null
+        ? parseIntegration(data.integration, endpoint)
+        : undefined;
     return {
       urlToOpen,
       message,
@@ -1531,15 +1712,26 @@ export async function listSlackChannels(
   if (params.limit !== undefined) {
     body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
   }
-  const data = await transport.postJson(endpoint, body, { maxRetries: MAX_READ_RETRIES, signal: params.signal });
+  const data = await transport.postJson(endpoint, body, {
+    maxRetries: MAX_READ_RETRIES,
+    signal: params.signal,
+  });
   if (data.channels !== undefined && !Array.isArray(data.channels)) {
-    throw makeInvalidResponseError(`Cosmos Slack channels response was not an array (${endpoint}).`, 502, endpoint);
+    throw makeInvalidResponseError(
+      `Cosmos Slack channels response was not an array (${endpoint}).`,
+      502,
+      endpoint,
+    );
   }
   const channels: CosmosSlackChannel[] = [];
   if (Array.isArray(data.channels)) {
     for (const item of data.channels) {
       if (!isRecord(item) || Array.isArray(item)) {
-        throw makeInvalidResponseError(`Cosmos Slack channel entry was not an object (${endpoint}).`, 502, endpoint);
+        throw makeInvalidResponseError(
+          `Cosmos Slack channel entry was not an object (${endpoint}).`,
+          502,
+          endpoint,
+        );
       }
       channels.push({
         id: asRawString(item.id) ?? "",

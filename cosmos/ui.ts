@@ -43,9 +43,7 @@ export function createCosmosInputHandler(
 }
 
 /** Creates `cosmos:` link inspectors bound to {@link defaultCosmosTransportFactory}. */
-export function createCosmosLinkInspectors(
-  runtime: CosmosUiRuntime,
-): CosmosLinkInspectors {
+export function createCosmosLinkInspectors(runtime: CosmosUiRuntime): CosmosLinkInspectors {
   return createCosmosLinkInspectorsCore(runtime, defaultCosmosTransportFactory);
 }
 

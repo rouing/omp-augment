@@ -217,7 +217,14 @@ test("AttachedTurnLock prompt queue preserves images copy and clears atomically"
   });
   assert.equal(lock.takeQueuedPrompt("agent-a"), undefined);
 
-  assert.equal(lock.queuePrompt({ agentId: "agent-a", text: "discard", images: [{ type: "image", data: "eA==" }] }), true);
+  assert.equal(
+    lock.queuePrompt({
+      agentId: "agent-a",
+      text: "discard",
+      images: [{ type: "image", data: "eA==" }],
+    }),
+    true,
+  );
   lock.clearQueuedPrompt();
   assert.equal(lock.takeQueuedPrompt("agent-a"), undefined);
 });

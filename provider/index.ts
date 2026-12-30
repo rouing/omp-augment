@@ -89,7 +89,9 @@ export default function augmentProviderExtension(pi: ExtensionAPI): void {
       }
       const creds = parseAugmentAuth(rawAuth);
       if (!creds) {
-        throw new Error("Invalid Augment credential format. Run `omp login augment` or fix AUGMENT_SESSION_AUTH.");
+        throw new Error(
+          "Invalid Augment credential format. Run `omp login augment` or fix AUGMENT_SESSION_AUTH.",
+        );
       }
       const { models } = await fetchAugmentModels(creds, { requestSessionId });
       return models;
@@ -104,7 +106,9 @@ export default function augmentProviderExtension(pi: ExtensionAPI): void {
         return stream;
       };
 
-      const rawAuth = (typeof options?.apiKey === "string" ? options.apiKey : undefined) ?? process.env.AUGMENT_SESSION_AUTH;
+      const rawAuth =
+        (typeof options?.apiKey === "string" ? options.apiKey : undefined) ??
+        process.env.AUGMENT_SESSION_AUTH;
       const creds = rawAuth ? parseAugmentAuth(rawAuth) : null;
       if (!creds) {
         return emitImmediateError(

@@ -232,7 +232,11 @@ export async function renameAgent(
   );
   return parsePostWriteResponse(() => {
     if (!isRecord(data.agent)) {
-      throw makeInvalidResponseError(`Cosmos rename response omitted agent (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos rename response omitted agent (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const agent = parseAgent(data.agent);
     if (agent.agentId.length === 0 || agent.agentId !== id) {
@@ -384,7 +388,11 @@ export async function createStandaloneAgent(
   });
   return parsePostWriteResponse(() => {
     if (!isRecord(data.agent)) {
-      throw makeInvalidResponseError(`Cosmos create-agent response omitted agent (${endpoint}).`, 502, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos create-agent response omitted agent (${endpoint}).`,
+        502,
+        endpoint,
+      );
     }
     const agent = parseAgent(data.agent);
     if (agent.agentId.length === 0) {
@@ -399,15 +407,24 @@ export async function createStandaloneAgent(
 }
 
 function normalizeHostedArtifactVisibility(raw: unknown): CosmosHostedArtifactVisibility {
-  if (raw === 1 || raw === "secret-url" || raw === "SECRET_URL" || raw === "HOSTED_ARTIFACT_VISIBILITY_SECRET_URL") {
+  if (
+    raw === 1 ||
+    raw === "secret-url" ||
+    raw === "SECRET_URL" ||
+    raw === "HOSTED_ARTIFACT_VISIBILITY_SECRET_URL"
+  ) {
     return "secret-url";
   }
-  if (raw === 2 || raw === "tenant" || raw === "TENANT" || raw === "HOSTED_ARTIFACT_VISIBILITY_TENANT") {
+  if (
+    raw === 2 ||
+    raw === "tenant" ||
+    raw === "TENANT" ||
+    raw === "HOSTED_ARTIFACT_VISIBILITY_TENANT"
+  ) {
     return "tenant";
   }
   return "unknown";
 }
-
 
 function parseRequiredHeaders(raw: unknown, endpoint: string): Record<string, string> {
   if (raw === undefined || raw === null) return {};
@@ -442,7 +459,10 @@ export async function createArtifactUpload(
   const mediaType = requireSingleLineText(params.mediaType, "mediaType", endpoint);
   const sizeBytes = requirePositiveSafeInt(params.sizeBytes, "sizeBytes", endpoint);
   if (typeof params.sha256Hex !== "string" || !SHA256_HEX_RE.test(params.sha256Hex)) {
-    throw makeInputError("Invalid sha256Hex: must be a 64-character hexadecimal SHA-256 digest.", endpoint);
+    throw makeInputError(
+      "Invalid sha256Hex: must be a 64-character hexadecimal SHA-256 digest.",
+      endpoint,
+    );
   }
   const body: JsonRecord = {
     visibility: HOSTED_ARTIFACT_VISIBILITY_SECRET_URL,
@@ -483,7 +503,11 @@ export async function finalizeHostedArtifact(
   params: FinalizeHostedArtifactParams,
 ): Promise<CosmosHostedArtifact> {
   const endpoint = "/cloud-agents/artifacts/finalize";
-  const hostedArtifactId = requireSingleLineText(params.hostedArtifactId, "hostedArtifactId", endpoint);
+  const hostedArtifactId = requireSingleLineText(
+    params.hostedArtifactId,
+    "hostedArtifactId",
+    endpoint,
+  );
   const body: JsonRecord = {
     hosted_artifact_id: hostedArtifactId,
     ...(params.filename ? { filename: params.filename } : {}),
@@ -624,13 +648,14 @@ export async function refreshGitCredentials(
   const hasAgentId = params.agentId !== undefined;
   const hasDaemonVmId = params.daemonVmId !== undefined;
   if (hasAgentId === hasDaemonVmId) {
-    throw makeInputError(
-      "Invalid target: provide exactly one of agentId or daemonVmId.",
-      endpoint,
-    );
+    throw makeInputError("Invalid target: provide exactly one of agentId or daemonVmId.", endpoint);
   }
-  const agentId = hasAgentId ? requireSingleLineText(params.agentId, "agentId", endpoint) : undefined;
-  const daemonVmId = hasDaemonVmId ? requireSingleLineText(params.daemonVmId, "daemonVmId", endpoint) : undefined;
+  const agentId = hasAgentId
+    ? requireSingleLineText(params.agentId, "agentId", endpoint)
+    : undefined;
+  const daemonVmId = hasDaemonVmId
+    ? requireSingleLineText(params.daemonVmId, "daemonVmId", endpoint)
+    : undefined;
   const requestId = resolveRequestId(params.requestId, endpoint);
   let owner: string | undefined;
   if (params.owner !== undefined) {
@@ -697,11 +722,7 @@ export async function createAgentFromExpert(
   const agent = isRecord(data.agent) ? data.agent : undefined;
   const agentId = agent ? asString(agent.agent_id) : undefined;
   if (!agentId) {
-    throw makeInvalidResponseError(
-      "Cosmos create-agent response omitted agent_id.",
-      502,
-      endpoint,
-    );
+    throw makeInvalidResponseError("Cosmos create-agent response omitted agent_id.", 502, endpoint);
   }
   return {
     agentId,
@@ -716,13 +737,16 @@ export async function listAgents(
 ): Promise<CosmosAgentsListResult> {
   const endpoint = "/cloud-agents/agents/list";
   const body: JsonRecord = {};
-  if (params.limit !== undefined) body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
-  if (params.parentAgentId) body.parent_agent_id = requireSingleLineText(params.parentAgentId, "parentAgentId", endpoint);
+  if (params.limit !== undefined)
+    body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
+  if (params.parentAgentId)
+    body.parent_agent_id = requireSingleLineText(params.parentAgentId, "parentAgentId", endpoint);
   if (params.includeOlacShared !== undefined) body.include_olac_shared = params.includeOlacShared;
   if (params.spaceId) body.space_id = requireSingleLineText(params.spaceId, "spaceId", endpoint);
   if (params.searchQuery) body.search_query = params.searchQuery;
   if (params.includeArchived !== undefined) body.include_archived = params.includeArchived;
-  if (params.expertId) body.expert_id = requireSingleLineText(params.expertId, "expertId", endpoint);
+  if (params.expertId)
+    body.expert_id = requireSingleLineText(params.expertId, "expertId", endpoint);
   if (params.createdAfter) body.created_after = params.createdAfter;
   if (params.createdBefore) body.created_before = params.createdBefore;
   if (params.includeShared !== undefined) body.include_shared = params.includeShared;
@@ -765,7 +789,8 @@ export async function getMessages(
     agent_id: agentId,
     include_replay_fidelity: true,
   };
-  if (params.limit !== undefined) body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
+  if (params.limit !== undefined)
+    body.limit = requirePositiveSafeInt(params.limit, "limit", endpoint);
   const data = await transport.postJson(endpoint, body, {
     maxRetries: MAX_READ_RETRIES,
     signal: params.signal,
@@ -776,7 +801,8 @@ export async function getMessages(
     hasNewer: data.has_newer === true,
     firstMessageId: asString(data.first_message_id),
     lastMessageId: asString(data.last_message_id),
-    agentStatus: data.agent_status === undefined ? undefined : normalizeAgentStatus(data.agent_status),
+    agentStatus:
+      data.agent_status === undefined ? undefined : normalizeAgentStatus(data.agent_status),
     queuePaused: typeof data.queue_paused === "boolean" ? data.queue_paused : undefined,
     oldestTimestamp: asString(data.oldest_timestamp),
     newestTimestamp: asString(data.newest_timestamp),
@@ -822,7 +848,11 @@ export async function getModels(
   transport: CosmosTransport,
   signal?: AbortSignal,
 ): Promise<CosmosListModelsResult> {
-  const data = await transport.postJson("/get-models", {}, { maxRetries: MAX_READ_RETRIES, signal });
+  const data = await transport.postJson(
+    "/get-models",
+    {},
+    { maxRetries: MAX_READ_RETRIES, signal },
+  );
   const defaultModel = asString(data.default_model) ?? "";
   const byId = new Map<string, CosmosModelInfo>();
 

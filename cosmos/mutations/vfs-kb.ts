@@ -21,16 +21,8 @@ import {
   validateVfsScope,
 } from "../client/vfs-kb.ts";
 import { formatExactIdentifier, type ApprovalPromptField } from "../format.ts";
-import {
-  applyKbSnapshotToDir,
-  planKbLocalChanges,
-  validateKbTargetDir,
-} from "../kb-sync.ts";
-import {
-  readOptionalString,
-  validateOptionalId,
-  validateRequiredId,
-} from "../tools-shared.ts";
+import { applyKbSnapshotToDir, planKbLocalChanges, validateKbTargetDir } from "../kb-sync.ts";
+import { readOptionalString, validateOptionalId, validateRequiredId } from "../tools-shared.ts";
 import type { CosmosTransport } from "../client-core.ts";
 import { isRecord, type CosmosHostedArtifact } from "../types.ts";
 import {
@@ -120,8 +112,7 @@ export type VfsWriteMutationResult =
 
 /** Filesystem confinement policy for local KB sync destinations (`confined` for LLM calls, `interactive` for TUI). */
 export type KbSyncRootPolicy =
-  | { readonly kind: "confined"; readonly allowedRoot: string }
-  | { readonly kind: "interactive" };
+  { readonly kind: "confined"; readonly allowedRoot: string } | { readonly kind: "interactive" };
 
 /** Input for `syncKbMutationSpec`: target local directory and confinement policy. */
 export interface SyncKbMutationInput {
@@ -148,8 +139,7 @@ export type VfsUploadSource =
 
 /** Concurrency precondition for VFS uploads: explicit `baseSeq` (`-1` or `> 0`) or preflight `lookup`. */
 export type VfsUploadBaseSeq =
-  | { readonly kind: "explicit"; readonly value: number }
-  | { readonly kind: "lookup" };
+  { readonly kind: "explicit"; readonly value: number } | { readonly kind: "lookup" };
 
 /** Input union for uploading a local file either as a hosted artifact or into a VFS scope. */
 export type UploadLocalFileMutationInput =
@@ -193,7 +183,9 @@ export type UploadLocalFileMutationResult =
 function parseVfsBaseSeq(raw: unknown, defaultValue: number): number {
   if (raw === undefined) return defaultValue;
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || (raw !== -1 && raw <= 0)) {
-    throw new Error("Invalid baseSeq: expected -1 (new file) or a positive safe integer (0 is rejected).");
+    throw new Error(
+      "Invalid baseSeq: expected -1 (new file) or a positive safe integer (0 is rejected).",
+    );
   }
   return raw;
 }
@@ -238,7 +230,10 @@ function describeNonDeleteCommentAction(
   }
 }
 
-function formatPlanEntriesSummary(entries: readonly CosmosKbLocalEntry[], includeHash: boolean): string {
+function formatPlanEntriesSummary(
+  entries: readonly CosmosKbLocalEntry[],
+  includeHash: boolean,
+): string {
   const shown = entries.slice(0, MAX_KB_PLAN_DISCLOSED_PATHS).map((entry) => {
     if (!includeHash) return entry.path;
     return entry.kind === "file"
@@ -277,8 +272,14 @@ function parseAppendCommentInput(
   const reactionEmoji = validateOptionalId(params.reactionEmoji, "reactionEmoji");
   const rawReactionOp = params.reactionOp;
 
-  if ((kind === VFS_COMMENT_KIND.CREATED || kind === VFS_COMMENT_KIND.EDITED) && (body === undefined || body.length === 0)) {
-    const label = kind === VFS_COMMENT_KIND.CREATED ? "CREATED comment event (kind 1)" : "EDITED comment event (kind 2)";
+  if (
+    (kind === VFS_COMMENT_KIND.CREATED || kind === VFS_COMMENT_KIND.EDITED) &&
+    (body === undefined || body.length === 0)
+  ) {
+    const label =
+      kind === VFS_COMMENT_KIND.CREATED
+        ? "CREATED comment event (kind 1)"
+        : "EDITED comment event (kind 2)";
     throw new Error(`Invalid body: non-empty body is required for ${label}.`);
   }
   if (kind !== VFS_COMMENT_KIND.CREATED && !commentId) {
@@ -290,9 +291,12 @@ function parseAppendCommentInput(
 
   let reactionOp: CosmosVfsReactionOp | undefined;
   if (kind === VFS_COMMENT_KIND.REACTION) {
-    if (!reactionEmoji) throw new Error("Invalid reactionEmoji: required for REACTION event (kind 7).");
+    if (!reactionEmoji)
+      throw new Error("Invalid reactionEmoji: required for REACTION event (kind 7).");
     if (rawReactionOp !== VFS_REACTION_OP.ADD && rawReactionOp !== VFS_REACTION_OP.REMOVE) {
-      throw new Error("Invalid reactionOp: expected 1 (ADD) or 2 (REMOVE) for REACTION event (kind 7).");
+      throw new Error(
+        "Invalid reactionOp: expected 1 (ADD) or 2 (REMOVE) for REACTION event (kind 7).",
+      );
     }
     reactionOp = rawReactionOp;
   } else if (reactionEmoji !== undefined || rawReactionOp !== undefined) {
@@ -384,14 +388,20 @@ function prepareAppendComment(
     { label: "Wire Kind", value: String(input.kind) },
   ];
   if (input.target.path) fields.push({ label: "Path", value: input.target.path, exact: true });
-  if (input.target.fileId) fields.push({ label: "File ID", value: input.target.fileId, exact: true });
+  if (input.target.fileId)
+    fields.push({ label: "File ID", value: input.target.fileId, exact: true });
   if (input.commentId) fields.push({ label: "Comment ID", value: input.commentId, exact: true });
   if (input.parentId) fields.push({ label: "Parent ID", value: input.parentId, exact: true });
-  if (input.reactionEmoji) fields.push({ label: "Reaction Emoji", value: input.reactionEmoji, exact: true });
+  if (input.reactionEmoji)
+    fields.push({ label: "Reaction Emoji", value: input.reactionEmoji, exact: true });
   if (input.reactionOp !== undefined) {
-    fields.push({ label: "Reaction Op", value: input.reactionOp === VFS_REACTION_OP.ADD ? "1 (add)" : "2 (remove)" });
+    fields.push({
+      label: "Reaction Op",
+      value: input.reactionOp === VFS_REACTION_OP.ADD ? "1 (add)" : "2 (remove)",
+    });
   }
-  if (input.anchor) fields.push({ label: "Anchor", value: JSON.stringify(input.anchor), kind: "payload" });
+  if (input.anchor)
+    fields.push({ label: "Anchor", value: JSON.stringify(input.anchor), kind: "payload" });
   if (input.body !== undefined) fields.push({ label: "Body", value: input.body, kind: "payload" });
 
   return preparedMutation({
@@ -463,7 +473,12 @@ function prepareVfsWrite(
           path: input.path,
           signal: opSignal,
         });
-        return { action: "ensure_identity", scopeLabel: input.scopeLabel, path: input.path, identity };
+        return {
+          action: "ensure_identity",
+          scopeLabel: input.scopeLabel,
+          path: input.path,
+          identity,
+        };
       },
     });
   }
@@ -471,7 +486,10 @@ function prepareVfsWrite(
 }
 
 /** Shared mutation spec for VFS text commits, file identity creation, and non-delete comment events. */
-export const vfsWriteMutationSpec: CosmosMutationSpec<VfsWriteMutationInput, VfsWriteMutationResult> = {
+export const vfsWriteMutationSpec: CosmosMutationSpec<
+  VfsWriteMutationInput,
+  VfsWriteMutationResult
+> = {
   channel: "shared",
   actionLabel: "Cosmos VFS write",
   prepare({ input, transport }) {
@@ -484,60 +502,77 @@ export const vfsWriteMutationSpec: CosmosMutationSpec<VfsWriteMutationInput, Vfs
  * Enforces {@link KbSyncRootPolicy} confinement during preflight and aborts if the remote
  * snapshot contains zero non-deleted files so local copies are never wiped.
  */
-export const syncKbMutationSpec: CosmosMutationSpec<SyncKbMutationInput, CosmosKbLocalSyncResult> = {
-  channel: "shared",
-  actionLabel: "Cosmos KB sync",
-  async prepare({ input, transport, signal }) {
-    const rootOptions =
-      input.rootPolicy.kind === "confined"
-        ? { allowedRoot: input.rootPolicy.allowedRoot, restrictToRoot: true as const }
-        : {};
-    const validatedTargetDir = await validateKbTargetDir(input.candidateDir, {
-      ...rootOptions,
-      signal,
-    });
-    const snapshot = await fetchKbSyncSnapshot(transport, { signal });
-    if (snapshot.nonDeletedCount === 0) {
-      throw new Error("remote snapshot has no files; local copy left unchanged");
-    }
-    const plan = await planKbLocalChanges(validatedTargetDir, snapshot, { signal });
-    const fields: ApprovalPromptField[] = [
-      { label: "Target Directory", value: validatedTargetDir, exact: true },
-      { label: "Snapshot Version", value: snapshot.version, exact: true },
-      { label: "Files To Write", value: String(snapshot.nonDeletedCount) },
-      { label: "Total Bytes", value: String(snapshot.totalBytes) },
-      { label: "Local Files To Be Removed", value: String(plan.removals.length) },
-      { label: "Local Files To Be Modified", value: String(plan.modified.length) },
-    ];
-    if (plan.removals.length > 0) {
-      fields.push({ label: "Removals", value: formatPlanEntriesSummary(plan.removals, false), exact: true });
-    }
-    if (plan.modified.length > 0) {
-      fields.push({ label: "Modified (Hash-Bound)", value: formatPlanEntriesSummary(plan.modified, true), exact: true });
-    }
-    if (plan.restoreBackupPath) {
-      fields.push({ label: "Restore From Backup", value: plan.restoreBackupPath, exact: true });
-    }
-    if (plan.leftoverBackups.length > 0) {
-      fields.push({ label: "Leftover Backups (Preserved)", value: plan.leftoverBackups.join(", "), exact: true });
-    }
-    if (plan.legacyUnscopedDirs.length > 0) {
-      fields.push({ label: "Legacy Unscoped Dirs (Preserved)", value: plan.legacyUnscopedDirs.join(", "), exact: true });
-    }
-    return preparedMutation({
-      prompt: { actionLabel: "Sync Cosmos Knowledge Base", fields },
-      ambiguousNote: "local files may already have been swapped",
-      dispatch: (_freshSettings, opSignal) =>
-        applyKbSnapshotToDir({
-          targetDir: validatedTargetDir,
-          snapshot,
-          approvedPlan: plan,
-          ...rootOptions,
-          signal: opSignal,
-        }),
-    });
-  },
-};
+export const syncKbMutationSpec: CosmosMutationSpec<SyncKbMutationInput, CosmosKbLocalSyncResult> =
+  {
+    channel: "shared",
+    actionLabel: "Cosmos KB sync",
+    async prepare({ input, transport, signal }) {
+      const rootOptions =
+        input.rootPolicy.kind === "confined"
+          ? { allowedRoot: input.rootPolicy.allowedRoot, restrictToRoot: true as const }
+          : {};
+      const validatedTargetDir = await validateKbTargetDir(input.candidateDir, {
+        ...rootOptions,
+        signal,
+      });
+      const snapshot = await fetchKbSyncSnapshot(transport, { signal });
+      if (snapshot.nonDeletedCount === 0) {
+        throw new Error("remote snapshot has no files; local copy left unchanged");
+      }
+      const plan = await planKbLocalChanges(validatedTargetDir, snapshot, { signal });
+      const fields: ApprovalPromptField[] = [
+        { label: "Target Directory", value: validatedTargetDir, exact: true },
+        { label: "Snapshot Version", value: snapshot.version, exact: true },
+        { label: "Files To Write", value: String(snapshot.nonDeletedCount) },
+        { label: "Total Bytes", value: String(snapshot.totalBytes) },
+        { label: "Local Files To Be Removed", value: String(plan.removals.length) },
+        { label: "Local Files To Be Modified", value: String(plan.modified.length) },
+      ];
+      if (plan.removals.length > 0) {
+        fields.push({
+          label: "Removals",
+          value: formatPlanEntriesSummary(plan.removals, false),
+          exact: true,
+        });
+      }
+      if (plan.modified.length > 0) {
+        fields.push({
+          label: "Modified (Hash-Bound)",
+          value: formatPlanEntriesSummary(plan.modified, true),
+          exact: true,
+        });
+      }
+      if (plan.restoreBackupPath) {
+        fields.push({ label: "Restore From Backup", value: plan.restoreBackupPath, exact: true });
+      }
+      if (plan.leftoverBackups.length > 0) {
+        fields.push({
+          label: "Leftover Backups (Preserved)",
+          value: plan.leftoverBackups.join(", "),
+          exact: true,
+        });
+      }
+      if (plan.legacyUnscopedDirs.length > 0) {
+        fields.push({
+          label: "Legacy Unscoped Dirs (Preserved)",
+          value: plan.legacyUnscopedDirs.join(", "),
+          exact: true,
+        });
+      }
+      return preparedMutation({
+        prompt: { actionLabel: "Sync Cosmos Knowledge Base", fields },
+        ambiguousNote: "local files may already have been swapped",
+        dispatch: (_freshSettings, opSignal) =>
+          applyKbSnapshotToDir({
+            targetDir: validatedTargetDir,
+            snapshot,
+            approvedPlan: plan,
+            ...rootOptions,
+            signal: opSignal,
+          }),
+      });
+    },
+  };
 
 /** Validates raw `cosmos_upload_local_file` parameters for hosted artifact or VFS uploads. */
 export function parseUploadLocalFileMutationInput(
@@ -610,7 +645,11 @@ async function prepareVfsUpload(
 ): Promise<MutationPrepareOutcome<PreparedCosmosMutation<UploadLocalFileMutationResult>>> {
   const file =
     input.source.kind === "llm_path"
-      ? await readLocalFileForLlmUpload(input.source.filePath, input.source.cwd, MAX_VFS_BINARY_READ_BYTES)
+      ? await readLocalFileForLlmUpload(
+          input.source.filePath,
+          input.source.cwd,
+          MAX_VFS_BINARY_READ_BYTES,
+        )
       : (() => {
           if (input.source.prepared.sizeBytes > MAX_VFS_BINARY_READ_BYTES) {
             throw new Error(
@@ -696,7 +735,8 @@ export const uploadLocalFileMutationSpec: CosmosMutationSpec<
       { label: "SHA-256", value: file.sha256Hex, exact: true },
       { label: "Destination", value: "hosted_artifact" },
     ];
-    if (input.agentId) fields.push({ label: "Target Session ID", value: input.agentId, exact: true });
+    if (input.agentId)
+      fields.push({ label: "Target Session ID", value: input.agentId, exact: true });
     fields.push({ label: "Disclosure", value: UPLOAD_VISIBILITY_DISCLOSURE });
     const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
     return preparedMutation({

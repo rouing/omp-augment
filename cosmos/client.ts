@@ -123,7 +123,10 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
     const maxRetries = opts.maxRetries;
     const callerSignal = opts.signal;
     if (body instanceof ReadableStream && maxRetries > 0) {
-      throw makeInputError("Cosmos request blocked: ReadableStream body cannot be retried.", endpoint);
+      throw makeInputError(
+        "Cosmos request blocked: ReadableStream body cannot be retried.",
+        endpoint,
+      );
     }
     let parsedUrl: URL | undefined;
     if (endpoint.startsWith("/")) {
@@ -133,7 +136,13 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
         parsedUrl = undefined;
       }
     }
-    if (!parsedUrl || parsedUrl.origin !== tenantOrigin || parsedUrl.pathname !== endpoint || parsedUrl.search || parsedUrl.hash) {
+    if (
+      !parsedUrl ||
+      parsedUrl.origin !== tenantOrigin ||
+      parsedUrl.pathname !== endpoint ||
+      parsedUrl.search ||
+      parsedUrl.hash
+    ) {
       throw new CosmosApiError({
         message: "Cosmos request blocked: invalid request endpoint.",
         status: 0,
@@ -188,15 +197,21 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
       try {
         response = await fetchImpl(url, init);
         if (!response.ok) {
-          const retryAfter = response.status === 429
-            ? nonEmptyString(response.headers.get("retry-after"))
-            : undefined;
-          const retryAfterMs = retryAfter !== undefined ? parseRetryAfterMs(retryAfter, Date.now()) : undefined;
-          if (retryAfter !== undefined && (retryAfterMs === undefined || retryAfterMs > MAX_RETRY_AFTER_MS)) {
+          const retryAfter =
+            response.status === 429
+              ? nonEmptyString(response.headers.get("retry-after"))
+              : undefined;
+          const retryAfterMs =
+            retryAfter !== undefined ? parseRetryAfterMs(retryAfter, Date.now()) : undefined;
+          if (
+            retryAfter !== undefined &&
+            (retryAfterMs === undefined || retryAfterMs > MAX_RETRY_AFTER_MS)
+          ) {
             await cancelBody(response);
-            const reason = retryAfterMs === undefined
-              ? "invalid Retry-After header"
-              : `Retry-After exceeds ${MAX_RETRY_AFTER_MS}ms cap`;
+            const reason =
+              retryAfterMs === undefined
+                ? "invalid Retry-After header"
+                : `Retry-After exceeds ${MAX_RETRY_AFTER_MS}ms cap`;
             throw new CosmosApiError({
               message: `Cosmos HTTP 429 (${endpoint}): ${reason}.`,
               status: 429,
@@ -211,16 +226,28 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
             pendingRetryDelayMs = retryAfterMs;
             continue;
           }
-          rawErrorText = await readErrorText(response, endpoint, suppressErrorBody, rewrite, callerSignal);
+          rawErrorText = await readErrorText(
+            response,
+            endpoint,
+            suppressErrorBody,
+            rewrite,
+            callerSignal,
+          );
         } else if (opts.discardResponseBody) {
           await cancelBody(response);
         } else {
-          responseBytes = await readResponseBytesCapped(response, maxResponseBytes, endpoint, callerSignal);
+          responseBytes = await readResponseBytesCapped(
+            response,
+            maxResponseBytes,
+            endpoint,
+            callerSignal,
+          );
         }
       } catch (err) {
         if (err instanceof CosmosApiError) throw err;
         if (callerSignal?.aborted) throw makeAbortedError(endpoint);
-        const detail = err instanceof Error ? sanitizeErrorSnippet(err.message, accessToken) : "network error";
+        const detail =
+          err instanceof Error ? sanitizeErrorSnippet(err.message, accessToken) : "network error";
         const isTimeout = timeoutSignal.aborted;
         const transportErr = new CosmosApiError({
           message: isTimeout
@@ -242,9 +269,7 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
         if (rewrite && response.status === rewrite.status && rewrite.pattern.test(rawErrorText)) {
           message = rewrite.message;
         } else {
-          const snippet = suppressErrorBody
-            ? ""
-            : sanitizeErrorSnippet(rawErrorText, accessToken);
+          const snippet = suppressErrorBody ? "" : sanitizeErrorSnippet(rawErrorText, accessToken);
           message = `Cosmos HTTP ${response.status} (${endpoint}): ${info.hint}`;
           remoteDetail = snippet || undefined;
         }
@@ -279,7 +304,11 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
     const rawText = utf8Decoder.decode(raw.bytes);
     if (rawText.trim().length === 0) {
       if (opts.allowEmptyBody) return { status: raw.status, value: {} };
-      throw makeInvalidResponseError(`Cosmos returned an empty response (${endpoint}).`, raw.status, endpoint);
+      throw makeInvalidResponseError(
+        `Cosmos returned an empty response (${endpoint}).`,
+        raw.status,
+        endpoint,
+      );
     }
     try {
       return { status: raw.status, value: JSON.parse(rawText) as unknown };

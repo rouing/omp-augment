@@ -43,7 +43,8 @@ const MAX_TOOL_CALL_ID_LEN = 64;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const SYNTHETIC_TOOL_RESULT_TEXT = "[Tool execution was interrupted or unavailable]";
-const TOOL_CHOICE_NONE_INSTRUCTION = "Do not call any tools in this response; answer with plain text only.";
+const TOOL_CHOICE_NONE_INSTRUCTION =
+  "Do not call any tools in this response; answer with plain text only.";
 const TOOL_CHOICE_REQUIRED_INSTRUCTION = "You must invoke at least one tool in this response.";
 
 const OPENAI_RESPONSES_APIS: Record<string, true> = {
@@ -66,8 +67,7 @@ export interface AugmentImage {
 }
 
 export type AugmentToolResultContent =
-  | { type: 1; text_content: string }
-  | { type: 2; image_content: AugmentImage };
+  { type: 1; text_content: string } | { type: 2; image_content: AugmentImage };
 
 export type AugmentRequestNode =
   | { id: number; type: 0; text_node: { content: string } }
@@ -319,12 +319,17 @@ export function toUuidV5(input: string): string {
 }
 
 /** Packs an Augment thinking `encrypted_content` blob with its optional provider tag in a v1 JSON envelope. */
-export function packThinkingSignature(provider: string | undefined, encryptedContent: string): string {
+export function packThinkingSignature(
+  provider: string | undefined,
+  encryptedContent: string,
+): string {
   return JSON.stringify({ v: 1, p: provider ?? "", s: encryptedContent });
 }
 
 /** Unpacks a v1 Augment thinking signature envelope; returns `null` for foreign, empty, or malformed values. */
-export function unpackThinkingSignature(raw: string | undefined): { provider?: string; encryptedContent: string } | null {
+export function unpackThinkingSignature(
+  raw: string | undefined,
+): { provider?: string; encryptedContent: string } | null {
   if (typeof raw !== "string" || raw.length === 0) {
     return null;
   }
@@ -338,7 +343,12 @@ export function unpackThinkingSignature(raw: string | undefined): { provider?: s
     return null;
   }
   const record = parsed;
-  if (record.v !== 1 || typeof record.p !== "string" || typeof record.s !== "string" || record.s.length === 0) {
+  if (
+    record.v !== 1 ||
+    typeof record.p !== "string" ||
+    typeof record.s !== "string" ||
+    record.s.length === 0
+  ) {
     return null;
   }
   return record.p.length > 0
@@ -359,7 +369,10 @@ function readAscii(bytes: Uint8Array, offset: number, len: number): string {
 }
 
 // Parses PNG dimensions from the IHDR chunk header.
-function inspectPngDimensions(bytes: Uint8Array, view: DataView): { width: number; height: number } | null {
+function inspectPngDimensions(
+  bytes: Uint8Array,
+  view: DataView,
+): { width: number; height: number } | null {
   if (bytes.length < 24) {
     return null;
   }
@@ -377,7 +390,10 @@ function inspectPngDimensions(bytes: Uint8Array, view: DataView): { width: numbe
 }
 
 // Parses GIF87a/GIF89a logical screen dimensions.
-function inspectGifDimensions(bytes: Uint8Array, view: DataView): { width: number; height: number } | null {
+function inspectGifDimensions(
+  bytes: Uint8Array,
+  view: DataView,
+): { width: number; height: number } | null {
   if (bytes.length < 10) {
     return null;
   }
@@ -391,7 +407,10 @@ function inspectGifDimensions(bytes: Uint8Array, view: DataView): { width: numbe
 }
 
 // Scans JPEG markers for SOF0..SOF15 while skipping standalone RST/TEM markers and stopping at 0x00/EOI/SOS.
-function inspectJpegDimensions(bytes: Uint8Array, view: DataView): { width: number; height: number } | null {
+function inspectJpegDimensions(
+  bytes: Uint8Array,
+  view: DataView,
+): { width: number; height: number } | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
     return null;
   }
@@ -421,7 +440,8 @@ function inspectJpegDimensions(bytes: Uint8Array, view: DataView): { width: numb
     if (segmentLength < 2 || offset + segmentLength > bytes.length) {
       return null;
     }
-    const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    const isSof =
+      marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
     if (isSof) {
       if (segmentLength < 7 || offset + 7 > bytes.length) {
         return null;
@@ -436,7 +456,10 @@ function inspectJpegDimensions(bytes: Uint8Array, view: DataView): { width: numb
 }
 
 // Parses WebP container dimensions from VP8X, VP8L, or lossy VP8 chunks.
-function inspectWebpDimensions(bytes: Uint8Array, view: DataView): { width: number; height: number } | null {
+function inspectWebpDimensions(
+  bytes: Uint8Array,
+  view: DataView,
+): { width: number; height: number } | null {
   if (bytes.length < 12 || readAscii(bytes, 0, 4) !== "RIFF" || readAscii(bytes, 8, 4) !== "WEBP") {
     return null;
   }
@@ -452,8 +475,16 @@ function inspectWebpDimensions(bytes: Uint8Array, view: DataView): { width: numb
       if (chunkSize < 10) {
         return null;
       }
-      const width = 1 + (view.getUint8(start + 4) | (view.getUint8(start + 5) << 8) | (view.getUint8(start + 6) << 16));
-      const height = 1 + (view.getUint8(start + 7) | (view.getUint8(start + 8) << 8) | (view.getUint8(start + 9) << 16));
+      const width =
+        1 +
+        (view.getUint8(start + 4) |
+          (view.getUint8(start + 5) << 8) |
+          (view.getUint8(start + 6) << 16));
+      const height =
+        1 +
+        (view.getUint8(start + 7) |
+          (view.getUint8(start + 8) << 8) |
+          (view.getUint8(start + 9) << 16));
       return { width, height };
     }
     if (fourcc === "VP8L") {
@@ -469,7 +500,12 @@ function inspectWebpDimensions(bytes: Uint8Array, view: DataView): { width: numb
       if (chunkSize < 10) {
         return null;
       }
-      if ((view.getUint8(start) & 1) !== 0 || bytes[start + 3] !== 0x9d || bytes[start + 4] !== 0x01 || bytes[start + 5] !== 0x2a) {
+      if (
+        (view.getUint8(start) & 1) !== 0 ||
+        bytes[start + 3] !== 0x9d ||
+        bytes[start + 4] !== 0x01 ||
+        bytes[start + 5] !== 0x2a
+      ) {
         return null;
       }
       const width = view.getUint16(start + 6, true) & 0x3fff;
@@ -633,7 +669,11 @@ export function getImageValidationCacheSnapshot(): {
   };
 }
 
-function computeImageValidationOutcome(cleaned: string, mime: string, format: 1 | 2 | 3 | 4): ImageValidationOutcome {
+function computeImageValidationOutcome(
+  cleaned: string,
+  mime: string,
+  format: 1 | 2 | 3 | 4,
+): ImageValidationOutcome {
   if (cleaned.length === 0 || cleaned.length % 4 === 1 || !BASE64_RE.test(cleaned)) {
     return { ok: false, reason: "invalid base64 image data" };
   }
@@ -649,7 +689,10 @@ function computeImageValidationOutcome(cleaned: string, mime: string, format: 1 
     return { ok: false, reason: "corrupt or unsupported image header" };
   }
   if (dims.width > MAX_IMAGE_DIM || dims.height > MAX_IMAGE_DIM) {
-    return { ok: false, reason: `image dimensions ${dims.width}x${dims.height} exceed ${MAX_IMAGE_DIM}x${MAX_IMAGE_DIM}` };
+    return {
+      ok: false,
+      reason: `image dimensions ${dims.width}x${dims.height} exceed ${MAX_IMAGE_DIM}x${MAX_IMAGE_DIM}`,
+    };
   }
   return { ok: true, format };
 }
@@ -658,7 +701,10 @@ function computeImageValidationOutcome(cleaned: string, mime: string, format: 1 
 export function validateImageBlock(
   block: ImageBlockLike,
 ): { ok: true; image: AugmentImage } | { readonly ok: false; readonly reason: string } {
-  const mime = typeof block.mimeType === "string" ? block.mimeType.toLowerCase().split(";")[0]?.trim() ?? "" : "";
+  const mime =
+    typeof block.mimeType === "string"
+      ? (block.mimeType.toLowerCase().split(";")[0]?.trim() ?? "")
+      : "";
   const format = Object.hasOwn(IMAGE_FORMAT_BY_MIME, mime) ? IMAGE_FORMAT_BY_MIME[mime] : undefined;
   if (!format) {
     return { ok: false, reason: `unsupported MIME type "${mime || "unknown"}"` };
@@ -695,7 +741,10 @@ function findStrictImageMessageIndex(messages: readonly MessageLike[]): number {
 }
 
 // Resolves reasoning_effort from model.thinking.efforts and stream options.
-function resolveReasoningEffort(model: ModelLike, options: BuildRequestOptions): string | undefined {
+function resolveReasoningEffort(
+  model: ModelLike,
+  options: BuildRequestOptions,
+): string | undefined {
   const efforts = model.thinking?.efforts ?? [];
   if (efforts.length === 0) {
     return undefined;
@@ -721,10 +770,19 @@ function extractForcedToolName(toolChoice: unknown): string | null {
     return null;
   }
   const choice = toolChoice as Record<string, unknown>;
-  if ((choice.type === "function" || choice.type === "tool") && typeof choice.name === "string" && choice.name.length > 0) {
+  if (
+    (choice.type === "function" || choice.type === "tool") &&
+    typeof choice.name === "string" &&
+    choice.name.length > 0
+  ) {
     return choice.name;
   }
-  if (choice.type === "function" && typeof choice.function === "object" && choice.function !== null && !Array.isArray(choice.function)) {
+  if (
+    choice.type === "function" &&
+    typeof choice.function === "object" &&
+    choice.function !== null &&
+    !Array.isArray(choice.function)
+  ) {
     const fn = choice.function as Record<string, unknown>;
     if (typeof fn.name === "string" && fn.name.length > 0) {
       return fn.name;
@@ -750,7 +808,11 @@ function applyToolChoice(
   allDefs: AugmentToolDefinition[],
   historicalToolNames: Set<string>,
   guidelines: string | undefined,
-): { toolDefinitions: AugmentToolDefinition[]; userGuidelines: string | undefined; forbidToolCalls: boolean } {
+): {
+  toolDefinitions: AugmentToolDefinition[];
+  userGuidelines: string | undefined;
+  forbidToolCalls: boolean;
+} {
   if (toolChoice === undefined || toolChoice === "auto") {
     return { toolDefinitions: allDefs, userGuidelines: guidelines, forbidToolCalls: false };
   }
@@ -770,15 +832,26 @@ function applyToolChoice(
   }
   const forcedName = extractForcedToolName(toolChoice);
   if (!forcedName) {
-    throw new AugmentRequestError(`Unsupported toolChoice: ${describeToolChoice(toolChoice)}`, createErrorId());
+    throw new AugmentRequestError(
+      `Unsupported toolChoice: ${describeToolChoice(toolChoice)}`,
+      createErrorId(),
+    );
   }
   if (!allDefs.some((def) => def.name === forcedName)) {
-    throw new AugmentRequestError(`Forced tool "${forcedName}" is not available in context.tools`, createErrorId());
+    throw new AugmentRequestError(
+      `Forced tool "${forcedName}" is not available in context.tools`,
+      createErrorId(),
+    );
   }
-  const filtered = allDefs.filter((def) => def.name === forcedName || historicalToolNames.has(def.name));
+  const filtered = allDefs.filter(
+    (def) => def.name === forcedName || historicalToolNames.has(def.name),
+  );
   return {
     toolDefinitions: filtered,
-    userGuidelines: appendInstruction(guidelines, `You must call the tool "${forcedName}" in this response.`),
+    userGuidelines: appendInstruction(
+      guidelines,
+      `You must call the tool "${forcedName}" in this response.`,
+    ),
     forbidToolCalls: false,
   };
 }
@@ -817,9 +890,16 @@ function appendUserLikeMessage(
         continue;
       }
       if (strictImages) {
-        throw new AugmentRequestError(`Invalid image: ${result.reason}`, createErrorId(OMP_ERROR_FLAG.PayloadRejected));
+        throw new AugmentRequestError(
+          `Invalid image: ${result.reason}`,
+          createErrorId(OMP_ERROR_FLAG.PayloadRejected),
+        );
       }
-      pendingNodes.push({ id: 0, type: 0, text_node: { content: `[Image omitted: ${result.reason}]` } });
+      pendingNodes.push({
+        id: 0,
+        type: 0,
+        text_node: { content: `[Image omitted: ${result.reason}]` },
+      });
     }
   }
 }
@@ -904,11 +984,15 @@ function buildAssistantReplay(
     if (block.type === "thinking") {
       const thinkingBlock = block as ThinkingBlockLike;
       const text = typeof thinkingBlock.thinking === "string" ? thinkingBlock.thinking : "";
-      const unpacked = isAugmentTurn ? unpackThinkingSignature(thinkingBlock.thinkingSignature) : null;
+      const unpacked = isAugmentTurn
+        ? unpackThinkingSignature(thinkingBlock.thinkingSignature)
+        : null;
       if (text.length === 0 && !unpacked) {
         continue;
       }
-      const thinking: { content: string; summary?: string; encrypted_content?: string } = { content: text };
+      const thinking: { content: string; summary?: string; encrypted_content?: string } = {
+        content: text,
+      };
       if (text !== "") {
         thinking.summary = text;
       }
@@ -930,9 +1014,12 @@ function buildAssistantReplay(
         continue;
       }
       const normalizedId = normalizer.registerToolCall(toolCall.id, msg.api);
-      const googleTs = isAugmentTurn && typeof toolCall.thoughtSignature === "string" && toolCall.thoughtSignature.length > 0
-        ? toolCall.thoughtSignature
-        : SKIP_THOUGHT_SIGNATURE;
+      const googleTs =
+        isAugmentTurn &&
+        typeof toolCall.thoughtSignature === "string" &&
+        toolCall.thoughtSignature.length > 0
+          ? toolCall.thoughtSignature
+          : SKIP_THOUGHT_SIGNATURE;
       const inputJson = stringifySanitized(toolCall.arguments ?? {});
       historicalToolNames.add(toolCall.name);
       responseNodes.push({
@@ -1049,9 +1136,8 @@ export function buildChatStreamRequest<TTool extends ToolLike = ToolLike>(
     }
   }
 
-  let topLevelNodes = chatHistory.length === 0
-    ? reconcileToolPairing(pendingNodes, [])
-    : pendingNodes;
+  let topLevelNodes =
+    chatHistory.length === 0 ? reconcileToolPairing(pendingNodes, []) : pendingNodes;
   const firstExchange = chatHistory[0];
   if (firstExchange) {
     firstExchange.request_nodes = reconcileToolPairing(firstExchange.request_nodes, []);

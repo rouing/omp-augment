@@ -135,12 +135,15 @@ function extractRuntimeImports(fromRelFile, src) {
     const text = String(match.text ?? "").trim();
     if (match.ruleId === "import-stmt" && isTypeOnlyImportStatement(text)) continue;
     if (match.ruleId === "export-stmt" && isTypeOnlyExportStatement(text)) continue;
-    const rawSpec = match.ruleId === "dyn-import"
-      ? match.metaVariables?.single?.ARG?.text
-      : match.metaVariables?.single?.SRC?.text;
+    const rawSpec =
+      match.ruleId === "dyn-import"
+        ? match.metaVariables?.single?.ARG?.text
+        : match.metaVariables?.single?.SRC?.text;
     const spec = extractQuotedSpecifier(rawSpec);
     if (!spec) {
-      assert.fail(`${fromRelFile}: unable to extract static module specifier from ${match.ruleId}: ${text}`);
+      assert.fail(
+        `${fromRelFile}: unable to extract static module specifier from ${match.ruleId}: ${text}`,
+      );
     }
     if (spec.startsWith("./") || spec.startsWith("../")) {
       const resolved = resolveCosmosRelative(fromRelFile, spec);
@@ -221,7 +224,11 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
 
     if (relFile === "redaction.ts") {
       assert.deepEqual(localDeps, [], "cosmos/redaction.ts must have 0 local runtime imports");
-      assert.deepEqual(externalRuntimeDeps, [], "cosmos/redaction.ts must have 0 external/escaping runtime imports");
+      assert.deepEqual(
+        externalRuntimeDeps,
+        [],
+        "cosmos/redaction.ts must have 0 external/escaping runtime imports",
+      );
     }
 
     // Zero runtime @oh-my-pi/* imports inside cosmos/.
@@ -236,10 +243,7 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
     // Leaf & domain modules must never runtime-import any top-level facade.
     const allowedForFile = allowedFacadeImporters.get(relFile) ?? new Set();
     for (const dep of localDeps) {
-      assert.ok(
-        fileSet.has(dep),
-        `${relFile} imports missing local cosmos module ${dep}`,
-      );
+      assert.ok(fileSet.has(dep), `${relFile} imports missing local cosmos module ${dep}`);
       if (facades.has(dep) && !allowedForFile.has(dep)) {
         assert.fail(`${relFile} must not runtime-import facade ${dep}`);
       }
@@ -282,7 +286,11 @@ test("cosmos/architecture: zero explicit any, enum, non-null assertion (!), or l
   const cosmosFiles = listTsFilesRecursive(COSMOS_DIR);
   const removedLegacy = ["types-ops.ts", "client-ops.ts", "tools-ops.ts", "ui-flows.ts"];
   for (const legacy of removedLegacy) {
-    assert.equal(cosmosFiles.includes(legacy), false, `Legacy flat file cosmos/${legacy} must be deleted`);
+    assert.equal(
+      cosmosFiles.includes(legacy),
+      false,
+      `Legacy flat file cosmos/${legacy} must be deleted`,
+    );
   }
 
   const violations = [];
@@ -293,7 +301,9 @@ test("cosmos/architecture: zero explicit any, enum, non-null assertion (!), or l
       const matches = runAstGrepScan(AST_DISALLOWED_RULES, src);
       for (const match of matches) {
         const line = (match.range?.start?.line ?? 0) + 1;
-        violations.push(`${root}/${relFile}:${line} matched disallowed AST rule ${match.ruleId}: ${match.text}`);
+        violations.push(
+          `${root}/${relFile}:${line} matched disallowed AST rule ${match.ruleId}: ${match.text}`,
+        );
       }
     }
   }
@@ -302,7 +312,7 @@ test("cosmos/architecture: zero explicit any, enum, non-null assertion (!), or l
 
 test("cosmos/architecture: ast-grep runtime import extraction handles Node stripTypeScriptTypes edges, regex/template syntax, and synthetic cycles", () => {
   const sample = [
-    'export type Foo = { a: string; b: number }',
+    "export type Foo = { a: string; b: number }",
     'export { c } from "./c.ts";',
     'import type { Baz } from "./baz.ts";',
     'import { type OnlyType } from "./only-type.ts";',
@@ -311,9 +321,9 @@ test("cosmos/architecture: ast-grep runtime import extraction handles Node strip
     'import "./d.ts" /* a */;',
     'import data from "./e.json" with { type: "json" };',
     'const re = /"/g; export { b } from "./b.ts";',
-    'const tpl = `',
+    "const tpl = `",
     'import { fake } from "./fake.ts";',
-    '`;',
+    "`;",
     'const dyn = () => import("./dynamic.ts");',
     'const dynComment = () => import(/* local */ "./dyn-comment.ts");',
     'const dynComma = () => import("./dyn-comma.ts",);',

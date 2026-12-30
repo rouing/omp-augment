@@ -42,14 +42,16 @@ const SETTLED_STATUS_MAP: Partial<Record<CosmosAgentStatus, true>> = {
 
 function hasRetryableNetworkCode(err: unknown, depth = 0): boolean {
   if (depth > 3 || typeof err !== "object" || err === null) return false;
-  if ("code" in err && typeof err.code === "string" && RETRYABLE_NETWORK_CODES[err.code]) return true;
+  if ("code" in err && typeof err.code === "string" && RETRYABLE_NETWORK_CODES[err.code])
+    return true;
   if ("cause" in err && err.cause !== err) return hasRetryableNetworkCode(err.cause, depth + 1);
   return false;
 }
 
 function isRetryablePollError(err: unknown): boolean {
   if (err instanceof CosmosApiError) return err.retryable;
-  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) return true;
+  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"))
+    return true;
   if (err instanceof TypeError) return true;
   return hasRetryableNetworkCode(err);
 }
@@ -94,9 +96,10 @@ interface DeadlinePollLoopOptions<S, T> {
 // Runs a polling loop with optional finite deadline timer; retries wrap only fetchSnapshot.
 async function runDeadlinePollLoop<S, T>(opts: DeadlinePollLoopOptions<S, T>): Promise<T> {
   const intervalMs = Math.max(1, opts.pollIntervalMs);
-  const deadline = opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs)
-    ? Date.now() + Math.max(0, opts.timeoutMs)
-    : undefined;
+  const deadline =
+    opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs)
+      ? Date.now() + Math.max(0, opts.timeoutMs)
+      : undefined;
   const maxRetryable = normalizeFiniteInt(opts.maxConsecutiveRetryableErrors, 0, 0);
 
   const pollController = new AbortController();
@@ -112,15 +115,20 @@ async function runDeadlinePollLoop<S, T>(opts: DeadlinePollLoopOptions<S, T>): P
   // Skip allocating a deadline timer in explicit unbounded-deadline mode (undefined / Infinity).
   let deadlineTimer: NodeJS.Timeout | undefined;
   if (deadline !== undefined) {
-    deadlineTimer = setTimeout(() => {
-      deadlineHit = true;
-      pollController.abort(new Error(opts.timeoutErrorMessage));
-    }, Math.max(0, deadline - Date.now()));
+    deadlineTimer = setTimeout(
+      () => {
+        deadlineHit = true;
+        pollController.abort(new Error(opts.timeoutErrorMessage));
+      },
+      Math.max(0, deadline - Date.now()),
+    );
     deadlineTimer.unref?.();
   }
 
-  const isTimedOut = (): boolean => deadlineHit || (deadline !== undefined && Date.now() >= deadline);
-  const remainingMs = (): number | undefined => (deadline === undefined ? undefined : deadline - Date.now());
+  const isTimedOut = (): boolean =>
+    deadlineHit || (deadline !== undefined && Date.now() >= deadline);
+  const remainingMs = (): number | undefined =>
+    deadline === undefined ? undefined : deadline - Date.now();
   let consecutiveRetryableErrors = 0;
 
   const waitOrStop = async (delayMs: number): Promise<T | undefined> => {
@@ -140,13 +148,19 @@ async function runDeadlinePollLoop<S, T>(opts: DeadlinePollLoopOptions<S, T>): P
       } catch (err) {
         if (opts.signal?.aborted) return opts.makeAbortResult();
         if (isTimedOut()) return opts.makeTimeoutResult();
-        if (maxRetryable === 0 || !isRetryablePollError(err) || consecutiveRetryableErrors >= maxRetryable) {
+        if (
+          maxRetryable === 0 ||
+          !isRetryablePollError(err) ||
+          consecutiveRetryableErrors >= maxRetryable
+        ) {
           throw err;
         }
         consecutiveRetryableErrors++;
         const rem = remainingMs();
         if (rem !== undefined && rem <= 0) return opts.makeTimeoutResult();
-        const stopped = await waitOrStop(computeRetryBackoffMs(intervalMs, consecutiveRetryableErrors, rem));
+        const stopped = await waitOrStop(
+          computeRetryBackoffMs(intervalMs, consecutiveRetryableErrors, rem),
+        );
         if (stopped !== undefined) return stopped;
         continue;
       }
@@ -233,7 +247,9 @@ function computeTruncationFlags(
 ): { messagesTruncated: boolean; newMessagesTruncated: boolean } {
   return {
     messagesTruncated: Boolean(msgRes.hasNext || msgRes.hasNewer || baselineLost),
-    newMessagesTruncated: Boolean(msgRes.hasNewer || baselineLost || (previousMessageIdsSize === 0 && msgRes.hasNext)),
+    newMessagesTruncated: Boolean(
+      msgRes.hasNewer || baselineLost || (previousMessageIdsSize === 0 && msgRes.hasNext),
+    ),
   };
 }
 
@@ -317,7 +333,8 @@ function evaluateAgentPollTransition(
   hasNewAssistantMessage: boolean,
 ): { status: CosmosAgentStatus; sawProgress: boolean; outcome: PollOutcomeKind | undefined } {
   const status = msgAgentStatus && msgAgentStatus !== "UNKNOWN" ? msgAgentStatus : agentStatus;
-  counters.consecutiveUnknownStates = status === "UNKNOWN" ? counters.consecutiveUnknownStates + 1 : 0;
+  counters.consecutiveUnknownStates =
+    status === "UNKNOWN" ? counters.consecutiveUnknownStates + 1 : 0;
 
   if (agentStatus === "PROCESSING" || status === "PROCESSING") {
     counters.sawProcessing = true;
@@ -339,7 +356,11 @@ function evaluateAgentPollTransition(
   } else if (counters.sawProcessing && SETTLED_STATUS_MAP[status]) {
     counters.idleWithoutAssistantPolls++;
     if (counters.idleWithoutAssistantPolls >= thresholds.settledGracePolls) outcome = "settled";
-  } else if (thresholds.maxIdleWithoutProgress !== undefined && SETTLED_STATUS_MAP[status] && !sawProgress) {
+  } else if (
+    thresholds.maxIdleWithoutProgress !== undefined &&
+    SETTLED_STATUS_MAP[status] &&
+    !sawProgress
+  ) {
     counters.idleWithoutProgressPolls++;
     if (counters.idleWithoutProgressPolls >= thresholds.maxIdleWithoutProgress) outcome = "settled";
   }
@@ -356,10 +377,22 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
   const maxIdle = opts.maxIdleWithoutProgressPolls;
   const thresholds: AgentPollThresholds = {
     settledGracePolls: normalizeFiniteInt(opts.settledGracePolls, DEFAULT_SETTLED_GRACE_POLLS, 1),
-    maxUnknown: normalizeFiniteInt(opts.maxConsecutiveUnknownStates, DEFAULT_MAX_CONSECUTIVE_UNKNOWN_STATES, 1),
-    maxIdleWithoutProgress: maxIdle !== undefined && Number.isFinite(maxIdle) && maxIdle >= 1 ? Math.floor(maxIdle) : undefined,
+    maxUnknown: normalizeFiniteInt(
+      opts.maxConsecutiveUnknownStates,
+      DEFAULT_MAX_CONSECUTIVE_UNKNOWN_STATES,
+      1,
+    ),
+    maxIdleWithoutProgress:
+      maxIdle !== undefined && Number.isFinite(maxIdle) && maxIdle >= 1
+        ? Math.floor(maxIdle)
+        : undefined,
   };
-  const counters: AgentPollCounters = { sawProcessing: false, idleWithoutAssistantPolls: 0, idleWithoutProgressPolls: 0, consecutiveUnknownStates: 0 };
+  const counters: AgentPollCounters = {
+    sawProcessing: false,
+    idleWithoutAssistantPolls: 0,
+    idleWithoutProgressPolls: 0,
+    consecutiveUnknownStates: 0,
+  };
   const state = {
     lastStatus: "UNKNOWN" as CosmosAgentStatus,
     vmStatus: undefined as string | undefined,
@@ -374,7 +407,11 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
     buildAgentPollResult(opts.agentId, outcome, Boolean(opts.signal?.aborted), state);
   const applyMessageResult = (msgResult: CosmosGetMessagesResult): void => {
     const diff = computeNewMessages(msgResult.messages, opts.previousMessageIds);
-    const trunc = computeTruncationFlags(msgResult, diff.baselineLost, opts.previousMessageIds.size);
+    const trunc = computeTruncationFlags(
+      msgResult,
+      diff.baselineLost,
+      opts.previousMessageIds.size,
+    );
     state.messages = msgResult.messages;
     state.newMessages = diff.messages;
     state.messagesTruncated = trunc.messagesTruncated;
@@ -401,8 +438,10 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
     fetchSnapshot: async (signal) => {
       const agent = await getAgent(opts.transport, opts.agentId, signal);
       state.lastStatus = agent.status;
-      state.vmStatus = agent.vmStatus !== undefined ? scrubSecretStrings(agent.vmStatus) : undefined;
-      state.vmErrorMessage = agent.vmErrorMessage !== undefined ? scrubSecretStrings(agent.vmErrorMessage) : undefined;
+      state.vmStatus =
+        agent.vmStatus !== undefined ? scrubSecretStrings(agent.vmStatus) : undefined;
+      state.vmErrorMessage =
+        agent.vmErrorMessage !== undefined ? scrubSecretStrings(agent.vmErrorMessage) : undefined;
       if (agent.status === "TERMINATED") {
         const fin = await fetchTerminatedMessages(opts, signal);
         return { kind: "terminated", msgResult: fin.msgResult, aborted: fin.aborted };
@@ -418,12 +457,17 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
       if (snapshot.kind === "terminated") {
         if (snapshot.msgResult !== undefined) applyMessageResult(snapshot.msgResult);
         if (snapshot.aborted) return { done: true, value: makeResult("aborted") };
-        emitProgress(counters.sawProcessing || state.newMessages.some((msg) => msg.role.toLowerCase() === "assistant"));
+        emitProgress(
+          counters.sawProcessing ||
+            state.newMessages.some((msg) => msg.role.toLowerCase() === "assistant"),
+        );
         return { done: true, value: makeResult("settled") };
       }
 
       applyMessageResult(snapshot.msgResult);
-      const hasNewAssistantMessage = state.newMessages.some((msg) => msg.role.toLowerCase() === "assistant");
+      const hasNewAssistantMessage = state.newMessages.some(
+        (msg) => msg.role.toLowerCase() === "assistant",
+      );
       const next = evaluateAgentPollTransition(
         counters,
         thresholds,
@@ -433,19 +477,16 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
       );
       state.lastStatus = next.status;
       emitProgress(next.sawProgress);
-      return next.outcome === undefined ? { done: false } : { done: true, value: makeResult(next.outcome) };
+      return next.outcome === undefined
+        ? { done: false }
+        : { done: true, value: makeResult(next.outcome) };
     },
   });
 }
 
 /** Terminal outcome of {@link pollEnvironmentOperation}. */
 export type PollEnvironmentOperationOutcome =
-  | "succeeded"
-  | "failed"
-  | "canceled"
-  | "aborted"
-  | "timedOut"
-  | "unknownStateLimit";
+  "succeeded" | "failed" | "canceled" | "aborted" | "timedOut" | "unknownStateLimit";
 
 /** Options for {@link pollEnvironmentOperation}. Intervals and timeouts are in milliseconds. */
 export interface PollEnvironmentOperationOptions {
@@ -481,7 +522,9 @@ export async function pollEnvironmentOperation(
   let consecutiveUnknownStates = 0;
   let lastOperation: CosmosEnvironmentOperation | undefined;
 
-  const makeResult = (outcome: PollEnvironmentOperationOutcome): PollEnvironmentOperationResult => ({
+  const makeResult = (
+    outcome: PollEnvironmentOperationOutcome,
+  ): PollEnvironmentOperationResult => ({
     operationId: opts.operationId,
     outcome: opts.signal?.aborted ? "aborted" : outcome,
     ...(lastOperation ? { operation: lastOperation } : {}),
@@ -501,12 +544,17 @@ export async function pollEnvironmentOperation(
       lastOperation = operation;
       opts.onProgress?.(operation);
 
-      if (operation.state === "succeeded" || operation.state === "failed" || operation.state === "canceled") {
+      if (
+        operation.state === "succeeded" ||
+        operation.state === "failed" ||
+        operation.state === "canceled"
+      ) {
         return { done: true, value: makeResult(operation.state) };
       }
       if (operation.state === "unknown") {
         consecutiveUnknownStates++;
-        if (consecutiveUnknownStates >= maxUnknown) return { done: true, value: makeResult("unknownStateLimit") };
+        if (consecutiveUnknownStates >= maxUnknown)
+          return { done: true, value: makeResult("unknownStateLimit") };
       } else {
         consecutiveUnknownStates = 0;
       }

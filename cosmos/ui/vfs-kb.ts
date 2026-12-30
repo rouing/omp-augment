@@ -78,7 +78,9 @@ const KB_USAGE = "Usage: /cosmos kb [manifest | preview | sync]";
 type CommentAction = "add" | "reply" | "resolve" | "reopen" | "delete";
 
 async function collectAllPages<T>(
-  fetchPage: (pageToken: string | undefined) => Promise<{ items: readonly T[]; nextPageToken?: string }>,
+  fetchPage: (
+    pageToken: string | undefined,
+  ) => Promise<{ items: readonly T[]; nextPageToken?: string }>,
   signal: AbortSignal,
 ): Promise<{ items: T[]; truncated: boolean }> {
   const items: T[] = [];
@@ -144,7 +146,9 @@ async function promptCommentBody(
   title: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const raw = await promptTextContent(ctx, title, "", signal, { inputPlaceholder: "Enter comment…" });
+  const raw = await promptTextContent(ctx, title, "", signal, {
+    inputPlaceholder: "Enter comment…",
+  });
   if (signal.aborted || raw === undefined) return undefined;
   if (raw.trim().length === 0) {
     ctx.ui?.notify?.("Cancelled (empty comment).", "info");
@@ -189,7 +193,11 @@ function resolveCommentEventTarget(
     return resolveVfsTarget({ fileId: eventFileId }, { requirePathOrFileId });
   }
   return resolveVfsTarget(
-    { filesystemId: scope.filesystemId, spaceId: scope.spaceId, ...(validPath ? { path: validPath } : {}) },
+    {
+      filesystemId: scope.filesystemId,
+      spaceId: scope.spaceId,
+      ...(validPath ? { path: validPath } : {}),
+    },
     { requirePathOrFileId },
   );
 }
@@ -207,10 +215,9 @@ function pickCommentEvent(
       ev.createdAt ? cleanOneLine(ev.createdAt, "", 32) : undefined,
     ].filter((part): part is string => part !== undefined && part.length > 0);
     const bodyOrTarget = ev.body || ev.path || (ev.fileId ? `file:${ev.fileId}` : "");
-    const desc = [
-      ...meta,
-      bodyOrTarget ? cleanOneLine(bodyOrTarget, "", 100) : undefined,
-    ].filter((part): part is string => part !== undefined && part.length > 0).join(" · ");
+    const desc = [...meta, bodyOrTarget ? cleanOneLine(bodyOrTarget, "", 100) : undefined]
+      .filter((part): part is string => part !== undefined && part.length > 0)
+      .join(" · ");
     return {
       label: `${cleanOneLine(ev.commentId, "comment", 40)} [${commentKindLabel(ev.kind)}]`,
       description: desc,
@@ -230,7 +237,10 @@ async function resolveScopeFromArgs(
   const lower = head.toLowerCase();
   if (lower === "user" || lower === "org" || lower === "tenant") {
     if (tail.length > 0) {
-      ctx.ui?.notify?.(`Scope "${lower}" does not accept extra arguments.\n${VFS_USAGE}`, "warning");
+      ctx.ui?.notify?.(
+        `Scope "${lower}" does not accept extra arguments.\n${VFS_USAGE}`,
+        "warning",
+      );
       return undefined;
     }
     return validateVfsScope({ filesystemId: lower });
@@ -244,7 +254,10 @@ async function resolveScopeFromArgs(
     }
     return validateVfsScope({ filesystemId: "space", spaceId });
   }
-  ctx.ui?.notify?.(`Unknown VFS scope "${cleanOneLine(head, "unknown", 40)}".\n${VFS_USAGE}`, "warning");
+  ctx.ui?.notify?.(
+    `Unknown VFS scope "${cleanOneLine(head, "unknown", 40)}".\n${VFS_USAGE}`,
+    "warning",
+  );
   return undefined;
 }
 
@@ -259,14 +272,24 @@ async function runAddOrReplyComment(
   signal: AbortSignal,
 ): Promise<void> {
   if (action === "add") {
-    const commentPath = validPath ?? (await promptSingleLineInput(ctx, "Comment VFS Path", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true }));
+    const commentPath =
+      validPath ??
+      (await promptSingleLineInput(ctx, "Comment VFS Path", {
+        placeholder: "path/to/file.md",
+        signal,
+        treatBlankAsCancel: true,
+      }));
     const normalizedPath = commentPath ? validateVfsPath(commentPath) : undefined;
     if (!normalizedPath || signal.aborted) return;
     const target = resolveVfsTarget(
       { filesystemId: scope.filesystemId, spaceId: scope.spaceId, path: normalizedPath },
       { requirePathOrFileId: true },
     );
-    const body = await promptCommentBody(ctx, `Add Comment on ${cleanOneLine(normalizedPath)}`, signal);
+    const body = await promptCommentBody(
+      ctx,
+      `Add Comment on ${cleanOneLine(normalizedPath)}`,
+      signal,
+    );
     if (!body || signal.aborted) return;
     await runUiMutation({
       spec: vfsWriteMutationSpec,
@@ -368,7 +391,8 @@ async function runCommentMutationAction(
     ctx,
     transport,
     opSignal: signal,
-    notifyMessage: () => `${action === "resolve" ? "Resolved" : "Reopened"} VFS comment ${cleanOneLine(commentId)}.`,
+    notifyMessage: () =>
+      `${action === "resolve" ? "Resolved" : "Reopened"} VFS comment ${cleanOneLine(commentId)}.`,
   });
 }
 
@@ -397,7 +421,9 @@ async function resolveScope(
       { label: "org", description: "Organization-wide shared filesystem", value: "org" as const },
       {
         label: "space",
-        description: activeSpaceId ? `Space filesystem (active: ${cleanOneLine(activeSpaceId)})` : "Space filesystem (prompt for Space ID)",
+        description: activeSpaceId
+          ? `Space filesystem (active: ${cleanOneLine(activeSpaceId)})`
+          : "Space filesystem (prompt for Space ID)",
         value: "space" as const,
       },
     ],
@@ -424,7 +450,13 @@ async function readFileFlow(
   rawPath: string | undefined,
   signal: AbortSignal,
 ): Promise<void> {
-  const pathInput = rawPath ?? await promptSingleLineInput(ctx, "Read VFS File", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true });
+  const pathInput =
+    rawPath ??
+    (await promptSingleLineInput(ctx, "Read VFS File", {
+      placeholder: "path/to/file.md",
+      signal,
+      treatBlankAsCancel: true,
+    }));
   if (!pathInput || signal.aborted) return;
   const validPath = validateVfsPath(pathInput);
   const result = await fetchAndFormatVfsFile(transport, scope, validPath, signal, false);
@@ -455,25 +487,31 @@ async function fileVersionsFlow(
   rawPath: string | undefined,
   signal: AbortSignal,
 ): Promise<void> {
-  const pathInput = rawPath ?? await promptSingleLineInput(ctx, "VFS File Versions", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true });
+  const pathInput =
+    rawPath ??
+    (await promptSingleLineInput(ctx, "VFS File Versions", {
+      placeholder: "path/to/file.md",
+      signal,
+      treatBlankAsCancel: true,
+    }));
   if (!pathInput || signal.aborted) return;
   const validPath = validateVfsPath(pathInput);
-  const { items: versions, truncated } = await collectAllPages(
-    async (pageToken) => {
-      const res = await listVfsFileVersions(transport, {
-        filesystemId: scope.filesystemId,
-        spaceId: scope.spaceId,
-        path: validPath,
-        ...(pageToken ? { pageToken } : {}),
-        signal,
-      });
-      return { items: res.versions, nextPageToken: res.nextPageToken };
-    },
-    signal,
-  );
+  const { items: versions, truncated } = await collectAllPages(async (pageToken) => {
+    const res = await listVfsFileVersions(transport, {
+      filesystemId: scope.filesystemId,
+      spaceId: scope.spaceId,
+      path: validPath,
+      ...(pageToken ? { pageToken } : {}),
+      signal,
+    });
+    return { items: res.versions, nextPageToken: res.nextPageToken };
+  }, signal);
   if (signal.aborted) return;
   if (truncated) {
-    ctx.ui?.notify?.(`Version history truncated after ${versions.length} versions loaded; more may exist.`, "warning");
+    ctx.ui?.notify?.(
+      `Version history truncated after ${versions.length} versions loaded; more may exist.`,
+      "warning",
+    );
   }
   if (versions.length === 0) {
     ctx.ui?.notify?.(`No version history found for ${cleanOneLine(validPath)}.`, "info");
@@ -510,7 +548,9 @@ async function fileVersionsFlow(
     title: `VFS Version · ${cleanOneLine(validPath, validPath, 48)} @ seq:${versionContent.seq}`,
     lines: [
       `Scope: ${formatVfsScopeLabel(scope)} · Timestamp: ${cleanOneLine(picked.timestamp, "", 48)} · Size: ${formatBytes(versionContent.size)}${notes.length > 0 ? ` · ${notes.join(", ")}` : ""}`,
-      ...(versionContent.modifiedBy ? [`Modified by: ${cleanOneLine(versionContent.modifiedBy, "", 60)}`] : []),
+      ...(versionContent.modifiedBy
+        ? [`Modified by: ${cleanOneLine(versionContent.modifiedBy, "", 60)}`]
+        : []),
       "",
       ...formatted.text.split("\n"),
     ],
@@ -531,7 +571,13 @@ async function deleteFileFlow(
     ctx.ui?.notify?.("Deleting a VFS file requires an interactive TUI main session.", "warning");
     return;
   }
-  const pathInput = rawPath ?? await promptSingleLineInput(ctx, "Delete VFS File", { placeholder: "path/to/file.md", signal, treatBlankAsCancel: true });
+  const pathInput =
+    rawPath ??
+    (await promptSingleLineInput(ctx, "Delete VFS File", {
+      placeholder: "path/to/file.md",
+      signal,
+      treatBlankAsCancel: true,
+    }));
   if (!pathInput || signal.aborted) return;
   const validPath = validateVfsPath(pathInput);
   const scopeLabel = formatVfsScopeLabel(scope);
@@ -552,7 +598,8 @@ async function deleteFileFlow(
     transport,
     opSignal: signal,
     notifyMessage: (result) => {
-      const newSeq = typeof result.payload.newSeq === "number" ? String(result.payload.newSeq) : "unknown";
+      const newSeq =
+        typeof result.payload.newSeq === "number" ? String(result.payload.newSeq) : "unknown";
       return `Deleted VFS file ${scopeLabel}:${cleanOneLine(validPath)} (newSeq=${newSeq}).`;
     },
   });
@@ -569,9 +616,14 @@ async function uploadFileFlow(
     ctx.ui?.notify?.("Uploading to VFS requires an interactive TUI main session.", "warning");
     return;
   }
-  const localInput = await promptSingleLineInput(ctx, "Upload Local File to VFS", { placeholder: "path/to/local/file", signal, treatBlankAsCancel: true });
+  const localInput = await promptSingleLineInput(ctx, "Upload Local File to VFS", {
+    placeholder: "path/to/local/file",
+    signal,
+    treatBlankAsCancel: true,
+  });
   if (!localInput || signal.aborted) return;
-  const baseDir = typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
+  const baseDir =
+    typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
   const resolvedLocal = resolve(baseDir, localInput);
   const prepared = await readLocalFileForUpload(resolvedLocal);
   if (prepared.sizeBytes > MAX_VFS_BINARY_READ_BYTES) {
@@ -581,7 +633,11 @@ async function uploadFileFlow(
     );
     return;
   }
-  const remoteInput = await promptSingleLineInput(ctx, "Remote VFS Destination Path", { placeholder: prepared.filename, signal, treatBlankAsCancel: true });
+  const remoteInput = await promptSingleLineInput(ctx, "Remote VFS Destination Path", {
+    placeholder: prepared.filename,
+    signal,
+    treatBlankAsCancel: true,
+  });
   if (!remoteInput || signal.aborted) return;
   const remotePath = validateVfsPath(remoteInput);
   const scopeLabel = formatVfsScopeLabel(scope);
@@ -617,19 +673,16 @@ async function commentsFlow(
 ): Promise<void> {
   const validPath = targetPath ? validateVfsPath(targetPath) : undefined;
   const scopeLabel = formatVfsScopeLabel(scope);
-  const { items: events, truncated } = await collectAllPages(
-    async (pageToken) => {
-      const res = await listVfsComments(transport, {
-        filesystemId: scope.filesystemId,
-        spaceId: scope.spaceId,
-        ...(validPath ? { path: validPath } : {}),
-        ...(pageToken ? { pageToken } : {}),
-        signal,
-      });
-      return { items: res.events, nextPageToken: res.nextPageToken };
-    },
-    signal,
-  );
+  const { items: events, truncated } = await collectAllPages(async (pageToken) => {
+    const res = await listVfsComments(transport, {
+      filesystemId: scope.filesystemId,
+      spaceId: scope.spaceId,
+      ...(validPath ? { path: validPath } : {}),
+      ...(pageToken ? { pageToken } : {}),
+      signal,
+    });
+    return { items: res.events, nextPageToken: res.nextPageToken };
+  }, signal);
   if (signal.aborted) return;
   const truncationNotice = truncated
     ? [`[truncated after ${events.length} comments loaded; more may exist]`, ""]
@@ -656,7 +709,16 @@ async function commentsFlow(
     signal,
   });
   if (action === "back" || action === "accept" || signal.aborted) return;
-  await runCommentMutationAction(deps, ctx, transport, scope, validPath, commentIds, action, signal);
+  await runCommentMutationAction(
+    deps,
+    ctx,
+    transport,
+    scope,
+    validPath,
+    commentIds,
+    action,
+    signal,
+  );
 }
 
 async function showFileActions(
@@ -724,7 +786,16 @@ async function browseFilesFlow(
     { noun: "files", signal },
   );
   if (!picked || signal.aborted) return;
-  await showFileActions(deps, ctx, transport, scope, picked.path, picked.deleted ? undefined : picked.seq, Boolean(picked.deleted), signal);
+  await showFileActions(
+    deps,
+    ctx,
+    transport,
+    scope,
+    picked.path,
+    picked.deleted ? undefined : picked.seq,
+    Boolean(picked.deleted),
+    signal,
+  );
 }
 
 async function browseVersionedFilesFlow(
@@ -734,22 +805,22 @@ async function browseVersionedFilesFlow(
   scope: CosmosVfsScope,
   signal: AbortSignal,
 ): Promise<void> {
-  const { items: files, truncated } = await collectAllPages(
-    async (pageToken) => {
-      const res = await listVfsVersionedFiles(transport, {
-        filesystemId: scope.filesystemId,
-        spaceId: scope.spaceId,
-        includeDeleted: true,
-        ...(pageToken ? { pageToken } : {}),
-        signal,
-      });
-      return { items: res.files, nextPageToken: res.nextPageToken };
-    },
-    signal,
-  );
+  const { items: files, truncated } = await collectAllPages(async (pageToken) => {
+    const res = await listVfsVersionedFiles(transport, {
+      filesystemId: scope.filesystemId,
+      spaceId: scope.spaceId,
+      includeDeleted: true,
+      ...(pageToken ? { pageToken } : {}),
+      signal,
+    });
+    return { items: res.files, nextPageToken: res.nextPageToken };
+  }, signal);
   if (signal.aborted) return;
   if (truncated) {
-    ctx.ui?.notify?.(`Versioned files list truncated after ${files.length} versioned files loaded; more may exist.`, "warning");
+    ctx.ui?.notify?.(
+      `Versioned files list truncated after ${files.length} versioned files loaded; more may exist.`,
+      "warning",
+    );
   }
   const picked = await pickFromList(
     ctx,
@@ -762,7 +833,16 @@ async function browseVersionedFilesFlow(
     { noun: "files", signal },
   );
   if (!picked || signal.aborted) return;
-  await showFileActions(deps, ctx, transport, scope, picked.path, undefined, Boolean(picked.deleted), signal);
+  await showFileActions(
+    deps,
+    ctx,
+    transport,
+    scope,
+    picked.path,
+    undefined,
+    Boolean(picked.deleted),
+    signal,
+  );
 }
 
 async function browseVfsFlow(
@@ -782,15 +862,43 @@ async function browseVfsFlow(
     ctx,
     `Cosmos VFS · ${formatVfsScopeLabel(scope)}`,
     [
-      { label: "Browse files", description: "List files via fetchVfsChanges", value: "browse" as const },
-      { label: "Browse versioned files", description: "List files with history via listVfsVersionedFiles", value: "versioned" as const },
-      { label: "Read file by path", description: "Fetch and display file content", value: "read" as const },
-      { label: "File versions by path", description: "Inspect historical versions of a file", value: "versions" as const },
-      { label: "Comments", description: "List and manage VFS comments", value: "comments" as const },
+      {
+        label: "Browse files",
+        description: "List files via fetchVfsChanges",
+        value: "browse" as const,
+      },
+      {
+        label: "Browse versioned files",
+        description: "List files with history via listVfsVersionedFiles",
+        value: "versioned" as const,
+      },
+      {
+        label: "Read file by path",
+        description: "Fetch and display file content",
+        value: "read" as const,
+      },
+      {
+        label: "File versions by path",
+        description: "Inspect historical versions of a file",
+        value: "versions" as const,
+      },
+      {
+        label: "Comments",
+        description: "List and manage VFS comments",
+        value: "comments" as const,
+      },
       ...(canMutate
         ? [
-            { label: "Upload local file", description: "Upload a local file with one-shot approval", value: "upload" as const },
-            { label: "Delete file by path", description: DESTRUCTIVE_HEADER, value: "delete" as const },
+            {
+              label: "Upload local file",
+              description: "Upload a local file with one-shot approval",
+              value: "upload" as const,
+            },
+            {
+              label: "Delete file by path",
+              description: DESTRUCTIVE_HEADER,
+              value: "delete" as const,
+            },
           ]
         : []),
     ],
@@ -857,12 +965,20 @@ async function syncKbFlow(
   signal: AbortSignal,
 ): Promise<void> {
   if (!isInteractiveTuiMainSession(ctx)) {
-    ctx.ui?.notify?.("Syncing the Knowledge Base locally requires an interactive TUI main session.", "warning");
+    ctx.ui?.notify?.(
+      "Syncing the Knowledge Base locally requires an interactive TUI main session.",
+      "warning",
+    );
     return;
   }
-  const rawTargetDir = await promptSingleLineInput(ctx, "Sync KB to Local Directory", { placeholder: "path/to/kb-dir", signal, treatBlankAsCancel: true });
+  const rawTargetDir = await promptSingleLineInput(ctx, "Sync KB to Local Directory", {
+    placeholder: "path/to/kb-dir",
+    signal,
+    treatBlankAsCancel: true,
+  });
   if (!rawTargetDir || signal.aborted) return;
-  const baseCwdRaw = typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
+  const baseCwdRaw =
+    typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
   let candidateDir: string;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes ctx.cwd/process.cwd before resolving relative KB target paths
@@ -886,7 +1002,9 @@ async function syncKbFlow(
         return;
       }
       const extras = [
-        ...(syncRes.restoredFromBackupPath ? [`restored from ${cleanOneLine(syncRes.restoredFromBackupPath)}`] : []),
+        ...(syncRes.restoredFromBackupPath
+          ? [`restored from ${cleanOneLine(syncRes.restoredFromBackupPath)}`]
+          : []),
         ...(syncRes.backupCleanupWarning ? [cleanOneLine(syncRes.backupCleanupWarning)] : []),
       ];
       const suffix = extras.length > 0 ? ` [${extras.join("; ")}]` : "";
@@ -912,7 +1030,10 @@ async function browseKbFlow(
     if (trimmed === "manifest" || trimmed === "preview" || trimmed === "sync") {
       action = trimmed;
     } else {
-      ctx.ui?.notify?.(`Unknown KB action "${cleanOneLine(trimmed, "unknown", 40)}".\n${KB_USAGE}`, "warning");
+      ctx.ui?.notify?.(
+        `Unknown KB action "${cleanOneLine(trimmed, "unknown", 40)}".\n${KB_USAGE}`,
+        "warning",
+      );
       return;
     }
   } else {
@@ -921,10 +1042,24 @@ async function browseKbFlow(
       ctx,
       "Cosmos Knowledge Base",
       [
-        { label: "Show KB Manifest", description: "Display current KB version and sha256", value: "manifest" as const },
-        { label: "Preview KB Snapshot", description: "Inspect file count, total bytes, and top paths", value: "preview" as const },
+        {
+          label: "Show KB Manifest",
+          description: "Display current KB version and sha256",
+          value: "manifest" as const,
+        },
+        {
+          label: "Preview KB Snapshot",
+          description: "Inspect file count, total bytes, and top paths",
+          value: "preview" as const,
+        },
         ...(canMutate
-          ? [{ label: "Sync KB to local directory", description: "Mirror remote KB locally with one-shot approval", value: "sync" as const }]
+          ? [
+              {
+                label: "Sync KB to local directory",
+                description: "Mirror remote KB locally with one-shot approval",
+                value: "sync" as const,
+              },
+            ]
           : []),
       ],
       { noun: "actions", signal: opSignal },
