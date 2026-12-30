@@ -329,3 +329,61 @@ export function makeToolsRuntime(overrides = {}) {
     ...overrides,
   };
 }
+
+const GROWTH_SIZE_RATIO = 16;
+const MAX_LINEAR_GROWTH = 4; // Midpoint (log scale) between linear (1) and quadratic (16).
+const MIN_BATCH_CPU_MS = 10; // Keeps the 1 ms threadCpuUsage tick near 10% of a sample.
+const MIN_ROUNDS = 3;
+const MAX_ROUNDS = 9;
+
+function threadCpuMs() {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+}
+
+async function timeBatch(run, reps) {
+  const start = threadCpuMs();
+  for (let i = 0; i < reps; i += 1) await run();
+  return threadCpuMs() - start;
+}
+
+/** Runs equal total input through both sizes: linear work gives ~1, quadratic gives ~16 or more. */
+export async function assertLinearGrowth(label, makeRun, largeSize) {
+  assert.equal(largeSize % GROWTH_SIZE_RATIO, 0, `${label}: largeSize (${largeSize}) must be divisible by ${GROWTH_SIZE_RATIO}`);
+  const runSmall = makeRun(largeSize / GROWTH_SIZE_RATIO);
+  const runLarge = makeRun(largeSize);
+  await runSmall();
+  await runLarge();
+  let reps = 1;
+  while (Math.min(await timeBatch(runLarge, reps), await timeBatch(runLarge, reps)) < MIN_BATCH_CPU_MS) {
+    reps *= 2;
+  }
+  let small = Infinity;
+  let large = Infinity;
+  let rounds = 0;
+  do {
+    small = Math.min(small, await timeBatch(runSmall, reps * GROWTH_SIZE_RATIO));
+    large = Math.min(large, await timeBatch(runLarge, reps));
+    rounds += 1;
+  } while (rounds < MIN_ROUNDS || (large / small > MAX_LINEAR_GROWTH && rounds < MAX_ROUNDS));
+  assert.ok(
+    large / small <= MAX_LINEAR_GROWTH,
+    `${label} scaled super-linearly: growth=${(large / small).toFixed(2)} (small=${small.toFixed(1)}ms, large=${large.toFixed(1)}ms CPU, ${rounds} rounds)`,
+  );
+}
+
+/** Counts String.prototype.charCodeAt calls made by a synchronous function. */
+export function countCharReads(run) {
+  const original = String.prototype.charCodeAt;
+  let reads = 0;
+  String.prototype.charCodeAt = function countedCharCodeAt(index) {
+    reads += 1;
+    return original.call(this, index);
+  };
+  try {
+    run();
+  } finally {
+    String.prototype.charCodeAt = original;
+  }
+  return reads;
+}

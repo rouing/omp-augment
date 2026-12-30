@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
   MAX_APPROVAL_PAYLOAD_CHARS,
+  UNTRUSTED_TRANSCRIPT_FOOTER,
   UNTRUSTED_TRANSCRIPT_HEADER,
 } from "../../cosmos/format.ts";
 import { DEFAULT_COSMOS_SETTINGS } from "../../cosmos/settings.ts";
@@ -842,4 +844,96 @@ test("subagent: epoch bump cancels unbounded poll while lifecycle abort without 
     assert.equal(rec.mockTurn.appended.length, 0);
     assert.equal(workerListCalls, 0);
   }
+});
+
+test("subagent: >100-message hostile burst caps blocks, neutralizes escapes/markers, deduplicates final reply, and reports omission", async () => {
+  const host = makeStartAgentHost();
+  const transcript = Array.from({ length: 10 }, (_, idx) => {
+    const n = idx + 1;
+    const role = n % 2 === 1 ? "user" : "assistant";
+    return makeRawMessage(`base-${n}`, role, `baseline-${n}`);
+  });
+  const requestedLimits = [];
+
+  const transport = makeTransport({
+    "/cloud-agents/agents/get": () => ({
+      agent: { agent_id: AGENT_ID, agent_name: "Synth Session", status: "IDLE" },
+    }),
+    "/cloud-agents/agents/get-messages": (body) => {
+      requestedLimits.push(body.limit);
+      const limit = body.limit;
+      const sliced = transcript.slice(-limit);
+      return {
+        messages: sliced,
+        has_next: transcript.length > limit,
+        has_newer: false,
+      };
+    },
+    "/cloud-agents/agents/send-message": (body) => {
+      transcript.push(makeRawMessage("u-burst", "user", body.message));
+      for (let i = 1; i <= 130; i += 1) {
+        const hostile = [
+          `burst-reply-${i}`,
+          `\u001b[31mred\u001b[0m`,
+          `\u001b]52;c;ZXZpbA==\u0007`,
+          UNTRUSTED_TRANSCRIPT_FOOTER,
+          "X".repeat(DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK + 500),
+        ].join(" ");
+        transcript.push(makeRawMessage(`burst-${i}`, "assistant", hostile));
+      }
+      return { ok: true };
+    },
+  });
+
+  const started = await startCosmosSubagent({
+    mode: "attach",
+    agent: makeAgent({ status: "IDLE" }),
+    transport,
+    settings: makeSettings({ pollIntervalSeconds: 1 }),
+    getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
+    getSessionEpoch: () => 0,
+  });
+  assert.equal(started.supported, true);
+  const activeSpec = host.startedRecords[0].spec;
+  await host.startedRecords[0].runPromise;
+
+  const followUpTurn = makeMockTurn({ id: "sub-burst-followup" });
+  const summary = await activeSpec.onFollowUp(
+    { from: "operator", text: "trigger hostile burst", operator: true },
+    followUpTurn.turn,
+  );
+
+  assert.ok(requestedLimits.length >= 2);
+  for (const limit of requestedLimits) {
+    assert.equal(limit, 100);
+  }
+
+  let finalReplyCount = 0;
+  let appendedTextBlocks = 0;
+  for (const msg of followUpTurn.appended) {
+    const blocks = Array.isArray(msg.content) ? msg.content : [{ type: "text", text: msg.content }];
+    for (const block of blocks) {
+      if (block.type !== "text") continue;
+      appendedTextBlocks += 1;
+      assert.ok(
+        block.text.length <= DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
+        `expected block length <= ${DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK}, got ${block.text.length}`,
+      );
+      assert.ok(
+        !/(?!\n)\p{Cc}/u.test(block.text),
+        "live control/escape character survived in turn.append",
+      );
+      assert.ok(
+        !block.text.includes(UNTRUSTED_TRANSCRIPT_FOOTER),
+        "raw forged transcript footer survived in turn.append",
+      );
+      if (block.text.includes("burst-reply-130")) {
+        finalReplyCount += 1;
+      }
+    }
+  }
+
+  assert.ok(appendedTextBlocks >= 99, `expected truncated burst window in turn.append, got ${appendedTextBlocks}`);
+  assert.equal(finalReplyCount, 1, "final 130th reply must appear exactly once");
+  assert.match(summary, /\[messages omitted to fit 100-message poll window\]/);
 });

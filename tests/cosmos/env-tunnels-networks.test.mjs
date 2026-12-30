@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { X509Certificate } from "node:crypto";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import timersPromises from "node:timers/promises";
 
 import { createCosmosTransport } from "../../cosmos/client.ts";
 import { CosmosApiError, REDACTED_VALUE } from "../../cosmos/client-core.ts";
@@ -93,6 +95,7 @@ import {
   SYNTHETIC_IDS,
   SYNTHETIC_TENANT,
   SYNTHETIC_TOKEN,
+  assertLinearGrowth,
   makeFakeTransport,
   makeJsonResponse,
   makeMockPi,
@@ -3056,7 +3059,7 @@ test("wave0 S2-2: validateCertificatePem rejects private keys and bundles; valid
   assert.equal(validateJwksJson(publicJwks, endpoint), publicJwks);
 });
 
-test("wave0 A-5/A-6: validateJwksJson enforces canonical keys[] shape & rejects top-level/nested private material; validateCertificatePem blocks PGP/SSH2/END/hyphenated labels in linear time", () => {
+test("wave0 A-5/A-6: validateJwksJson enforces canonical keys[] shape & rejects top-level/nested private material; validateCertificatePem blocks PGP/SSH2/END/hyphenated labels in linear time", async () => {
   const endpoint = "/cloud-networks/networks/create";
 
   // A-5: bare private JWK and private member beside keys: []
@@ -3096,20 +3099,27 @@ test("wave0 A-5/A-6: validateJwksJson enforces canonical keys[] shape & rejects 
   }
 
   // A-6 + W5 A-1: 60,000-space trailing marker is rejected in linear time (single-block check)
-  const paddedTrailing = `${SYNTH_CERT_PEM}\n-----BEGIN ${" ".repeat(60_000)}-----`;
-  const t0 = performance.now();
-  assert.throws(
-    () => validateCertificatePem(paddedTrailing, endpoint),
-    (err) => err?.code === "INVALID_INPUT" && /exactly one BEGIN CERTIFICATE/i.test(err.message),
+  await assertLinearGrowth(
+    "validateCertificatePem trailing marker",
+    (size) => {
+      const paddedTrailing = `${SYNTH_CERT_PEM}\n-----BEGIN ${" ".repeat(size)}-----`;
+      return () =>
+        assert.throws(
+          () => validateCertificatePem(paddedTrailing, endpoint),
+          (err) => err?.code === "INVALID_INPUT" && /exactly one BEGIN CERTIFICATE/i.test(err.message),
+        );
+    },
+    60_000,
   );
-  const trailingMs = performance.now() - t0;
-  assert.ok(trailingMs < 500, `expected linear-time trailing-marker PEM check, got ${trailingMs.toFixed(1)}ms`);
 
-  const paddedPrivate = `${SYNTH_CERT_PEM}\n-----BEGIN PRIVATE${" ".repeat(60_000)}KEY-----`;
-  const t1 = performance.now();
-  assert.throws(() => validateCertificatePem(paddedPrivate, endpoint), /private key/i);
-  const privateMs = performance.now() - t1;
-  assert.ok(privateMs < 500, `expected linear-time private PEM check, got ${privateMs.toFixed(1)}ms`);
+  await assertLinearGrowth(
+    "validateCertificatePem private marker",
+    (size) => {
+      const paddedPrivate = `${SYNTH_CERT_PEM}\n-----BEGIN PRIVATE${" ".repeat(size)}KEY-----`;
+      return () => assert.throws(() => validateCertificatePem(paddedPrivate, endpoint), /private key/i);
+    },
+    60_000,
+  );
 });
 
 test("wave0 S3-2: cosmos_manage_environment shows full scripts past 1,200 chars, enforces aggregate 32,000-char cap, and allows shortening oversized existing description", async () => {
@@ -3340,215 +3350,247 @@ test("Wave 3 transport: Retry-After, stream disposal & credential immutability",
     return { body, wasCanceled: () => canceled };
   };
 
-  // 1. HTTP 429 with Retry-After delta-seconds "0" cancels suppressed body before retry and retries cleanly.
-  {
-    let attempts = 0;
-    let canceledBeforeRetry = false;
-    const tracked = makeTrackedBody("rate limited");
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 500,
-      fetchImpl: async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          return new Response(tracked.body, { status: 429, headers: { "retry-after": "0" } });
-        }
-        canceledBeforeRetry = tracked.wasCanceled();
-        return makeJsonResponse({ ok: true });
-      },
-    });
-    const started = Date.now();
-    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
-    assert.deepEqual(res, { ok: true });
-    assert.equal(attempts, 2);
-    assert.equal(canceledBeforeRetry, true, "Response body must be canceled before retry dispatch");
-    assert.ok(Date.now() - started < 400, "Retry-After: 0 must not fall back to 500ms backoff");
-  }
-
-  // 2. HTTP 429 with Retry-After delta-seconds "1" cancels suppressed body before retry and honors delay.
-  {
-    let attempts = 0;
-    let canceledBeforeRetry = false;
-    const tracked = makeTrackedBody("rate limited");
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 0,
-      fetchImpl: async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          return new Response(tracked.body, { status: 429, headers: { "retry-after": "1" } });
-        }
-        canceledBeforeRetry = tracked.wasCanceled();
-        return makeJsonResponse({ ok: true });
-      },
-    });
-    const started = Date.now();
-    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
-    assert.deepEqual(res, { ok: true });
-    assert.equal(attempts, 2);
-    assert.equal(canceledBeforeRetry, true, "Response body must be canceled before retry dispatch");
-    assert.ok(Date.now() - started >= 900, "Retry-After: 1 must honor delta-seconds delay");
-  }
-
-  // 3. HTTP 429 with Retry-After HTTP-date within 10s cap honors the HTTP-date delay and retries cleanly.
-  {
-    let attempts = 0;
-    const started = Date.now();
-    const httpDate = new Date(started + 2_000).toUTCString();
-    const expectedDelayMs = Math.max(0, Date.parse(httpDate) - started);
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 0,
-      fetchImpl: async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          return new Response("slow down", { status: 429, headers: { "retry-after": httpDate } });
-        }
-        return makeJsonResponse({ ok: true });
-      },
-    });
-    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
-    const elapsed = Date.now() - started;
-    assert.deepEqual(res, { ok: true });
-    assert.equal(attempts, 2);
-    assert.ok(elapsed >= Math.max(0, expectedDelayMs - 100), `HTTP-date Retry-After delay not honored: ${elapsed}ms < ${expectedDelayMs}ms`);
-  }
-
-  // 4. HTTP 429 with Retry-After over 10s cap (delta-seconds "60", 309-digit overflow, and far-future HTTP-date) fails immediately with 0 extra fetches.
-  for (const headerValue of ["60", "9".repeat(309), new Date(Date.now() + 60_000).toUTCString()]) {
-    let attempts = 0;
-    const tracked = makeTrackedBody("too long");
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 0,
-      fetchImpl: async () => {
-        attempts += 1;
-        return new Response(tracked.body, { status: 429, headers: { "retry-after": headerValue } });
-      },
-    });
-    const started = Date.now();
-    await assert.rejects(
-      () => transport.postJson("/get-models", {}, { maxRetries: 2 }),
-      (err) =>
-        err instanceof CosmosApiError &&
-        err.code === "RATE_LIMITED" &&
-        err.status === 429 &&
-        err.retryable === false &&
-        err.fromServer === true,
-    );
-    assert.equal(attempts, 1);
-    assert.equal(tracked.wasCanceled(), true);
-    assert.ok(Date.now() - started < 500, `Over-cap Retry-After (${headerValue}) must fail immediately`);
-  }
-
-  // 5. HTTP 429 with absent Retry-After still uses exponential backoff and retries cleanly.
-  {
-    let attempts = 0;
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 60,
-      fetchImpl: async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          return new Response("rate limited", { status: 429 });
-        }
-        return makeJsonResponse({ ok: true });
-      },
-    });
-    const started = Date.now();
-    const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
-    const elapsed = Date.now() - started;
-    assert.deepEqual(res, { ok: true });
-    assert.equal(attempts, 2);
-    assert.ok(elapsed >= 45, `Absent Retry-After must fall back to retryBaseDelayMs backoff (got ${elapsed}ms)`);
-  }
-
-  // 5b. HTTP 429 with malformed Retry-After fails immediately without echoing raw header text.
-  for (const headerValue of [
-    "bogus",
-    "-5",
-    "1.5",
-    "Rate 1",
-    "Sundayish, 06 Nov 1994 08:49:37 GMT",
-    "Sun, 06 Nov 1994 08:49:37 GMT (bogus)",
-    "Sun, 06 Nov 1994 08:49:37",
-  ]) {
-    let attempts = 0;
-    const tracked = makeTrackedBody("bad header");
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 0,
-      fetchImpl: async () => {
-        attempts += 1;
-        return new Response(tracked.body, { status: 429, headers: { "retry-after": headerValue } });
-      },
-    });
-    const started = Date.now();
-    await assert.rejects(
-      () => transport.postJson("/get-models", {}, { maxRetries: 2 }),
-      (err) =>
-        err instanceof CosmosApiError &&
-        err.code === "RATE_LIMITED" &&
-        err.status === 429 &&
-        err.retryable === false &&
-        err.fromServer === true &&
-        !err.message.includes(headerValue),
-    );
-    assert.equal(attempts, 1);
-    assert.equal(tracked.wasCanceled(), true);
-    assert.ok(Date.now() - started < 500, `Malformed Retry-After (${headerValue}) must fail immediately`);
-  }
-
-  // 6. Zero-retry mutation (maxRetries: 0) on HTTP 429 does NOT sleep or retry, cancels body, and throws immediately.
-  {
-    let attempts = 0;
-    const tracked = makeTrackedBody("no retry");
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 500,
-      fetchImpl: async () => {
-        attempts += 1;
-        return new Response(tracked.body, { status: 429, headers: { "retry-after": "1" } });
-      },
-    });
-    const started = Date.now();
-    await assert.rejects(
-      () => transport.postJson("/cloud-environments/pools/create", {}, { maxRetries: 0 }),
-      (err) =>
-        err instanceof CosmosApiError &&
-        err.code === "RATE_LIMITED" &&
-        err.status === 429 &&
-        err.fromServer === true,
-    );
-    assert.equal(attempts, 1);
-    assert.equal(tracked.wasCanceled(), true);
-    assert.ok(Date.now() - started < 500, "maxRetries: 0 must not sleep on HTTP 429");
-  }
-
-  // 7. Abort during Retry-After delay rejects promptly with ABORTED.
-  {
-    let attempts = 0;
-    const ac = new AbortController();
-    const transport = createCosmosTransport({
-      credentials: SYNTHETIC_CREDS,
-      retryBaseDelayMs: 0,
-      fetchImpl: async () => {
-        attempts += 1;
-        return new Response("wait", { status: 429, headers: { "retry-after": "5" } });
-      },
-    });
-    const timer = setTimeout(() => ac.abort(), 20);
-    const started = Date.now();
-    try {
-      await assert.rejects(
-        () => transport.postJson("/get-models", {}, { maxRetries: 1, signal: ac.signal }),
-        (err) => err instanceof CosmosApiError && err.code === "ABORTED",
-      );
-    } finally {
-      clearTimeout(timer);
+  const originalDelay = timersPromises.setTimeout;
+  const originalDateNow = Date.now;
+  let delays = [];
+  timersPromises.setTimeout = async (ms, value, opts) => {
+    delays.push(ms);
+    if (opts?.signal?.aborted) {
+      throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
     }
-    assert.equal(attempts, 1);
-    assert.ok(Date.now() - started < 500, "Abort during Retry-After must reject promptly");
+    return value;
+  };
+  syncBuiltinESMExports();
+  try {
+    // 1. HTTP 429 with Retry-After delta-seconds "0" cancels suppressed body before retry and retries cleanly.
+    {
+      delays = [];
+      let attempts = 0;
+      let canceledBeforeRetry = false;
+      const tracked = makeTrackedBody("rate limited");
+      const transport = createCosmosTransport({
+        credentials: SYNTHETIC_CREDS,
+        retryBaseDelayMs: 500,
+        fetchImpl: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            return new Response(tracked.body, { status: 429, headers: { "retry-after": "0" } });
+          }
+          canceledBeforeRetry = tracked.wasCanceled();
+          return makeJsonResponse({ ok: true });
+        },
+      });
+      const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+      assert.deepEqual(res, { ok: true });
+      assert.equal(attempts, 2);
+      assert.equal(canceledBeforeRetry, true, "Response body must be canceled before retry dispatch");
+      assert.deepEqual(delays, [], "Retry-After: 0 must not fall back to 500ms backoff");
+    }
+
+    // 2. HTTP 429 with Retry-After delta-seconds "1" cancels suppressed body before retry and honors delay.
+    {
+      delays = [];
+      let attempts = 0;
+      let canceledBeforeRetry = false;
+      const tracked = makeTrackedBody("rate limited");
+      const transport = createCosmosTransport({
+        credentials: SYNTHETIC_CREDS,
+        retryBaseDelayMs: 0,
+        fetchImpl: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            return new Response(tracked.body, { status: 429, headers: { "retry-after": "1" } });
+          }
+          canceledBeforeRetry = tracked.wasCanceled();
+          return makeJsonResponse({ ok: true });
+        },
+      });
+      const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+      assert.deepEqual(res, { ok: true });
+      assert.equal(attempts, 2);
+      assert.equal(canceledBeforeRetry, true, "Response body must be canceled before retry dispatch");
+      assert.deepEqual(delays, [1_000], "Retry-After: 1 must honor delta-seconds delay");
+    }
+
+    // 3. HTTP 429 with Retry-After HTTP-date within 10s cap honors the HTTP-date delay and retries cleanly.
+    {
+      delays = [];
+      let attempts = 0;
+      const fixedNow = 1_700_000_000_000;
+      Date.now = () => fixedNow;
+      try {
+        const httpDate = new Date(fixedNow + 2_000).toUTCString();
+        const expectedDelayMs = Math.max(0, Date.parse(httpDate) - fixedNow);
+        const transport = createCosmosTransport({
+          credentials: SYNTHETIC_CREDS,
+          retryBaseDelayMs: 0,
+          fetchImpl: async () => {
+            attempts += 1;
+            if (attempts === 1) {
+              return new Response("slow down", { status: 429, headers: { "retry-after": httpDate } });
+            }
+            return makeJsonResponse({ ok: true });
+          },
+        });
+        const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+        assert.deepEqual(res, { ok: true });
+        assert.equal(attempts, 2);
+        assert.deepEqual(delays, [expectedDelayMs], "HTTP-date Retry-After delay must match exact delta");
+      } finally {
+        Date.now = originalDateNow;
+      }
+    }
+
+    // 4. HTTP 429 with Retry-After over 10s cap (delta-seconds "60", 309-digit overflow, and far-future HTTP-date) fails immediately with 0 extra fetches.
+    for (const headerValue of ["60", "9".repeat(309), new Date(originalDateNow() + 60_000).toUTCString()]) {
+      delays = [];
+      let attempts = 0;
+      const tracked = makeTrackedBody("too long");
+      const transport = createCosmosTransport({
+        credentials: SYNTHETIC_CREDS,
+        retryBaseDelayMs: 0,
+        fetchImpl: async () => {
+          attempts += 1;
+          return new Response(tracked.body, { status: 429, headers: { "retry-after": headerValue } });
+        },
+      });
+      await assert.rejects(
+        () => transport.postJson("/get-models", {}, { maxRetries: 2 }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "RATE_LIMITED" &&
+          err.status === 429 &&
+          err.retryable === false &&
+          err.fromServer === true,
+      );
+      assert.equal(attempts, 1);
+      assert.equal(tracked.wasCanceled(), true);
+      assert.deepEqual(delays, [], `Over-cap Retry-After (${headerValue}) must fail immediately`);
+    }
+
+    // 5. HTTP 429 with absent Retry-After still uses exponential backoff and retries cleanly.
+    {
+      delays = [];
+      let attempts = 0;
+      const transport = createCosmosTransport({
+        credentials: SYNTHETIC_CREDS,
+        retryBaseDelayMs: 60,
+        fetchImpl: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            return new Response("rate limited", { status: 429 });
+          }
+          return makeJsonResponse({ ok: true });
+        },
+      });
+      const res = await transport.postJson("/cloud-groups/list", {}, { maxRetries: 1 });
+      assert.deepEqual(res, { ok: true });
+      assert.equal(attempts, 2);
+      assert.deepEqual(delays, [60], "Absent Retry-After must fall back to retryBaseDelayMs backoff");
+    }
+
+    // 5b. HTTP 429 with malformed Retry-After fails immediately without echoing raw header text.
+    for (const headerValue of [
+      "bogus",
+      "-5",
+      "1.5",
+      "Rate 1",
+      "Sundayish, 06 Nov 1994 08:49:37 GMT",
+      "Sun, 06 Nov 1994 08:49:37 GMT (bogus)",
+      "Sun, 06 Nov 1994 08:49:37",
+    ]) {
+      delays = [];
+      let attempts = 0;
+      const tracked = makeTrackedBody("bad header");
+      const transport = createCosmosTransport({
+        credentials: SYNTHETIC_CREDS,
+        retryBaseDelayMs: 0,
+        fetchImpl: async () => {
+          attempts += 1;
+          return new Response(tracked.body, { status: 429, headers: { "retry-after": headerValue } });
+        },
+      });
+      await assert.rejects(
+        () => transport.postJson("/get-models", {}, { maxRetries: 2 }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "RATE_LIMITED" &&
+          err.status === 429 &&
+          err.retryable === false &&
+          err.fromServer === true &&
+          !err.message.includes(headerValue),
+      );
+      assert.equal(attempts, 1);
+      assert.equal(tracked.wasCanceled(), true);
+      assert.deepEqual(delays, [], `Malformed Retry-After (${headerValue}) must fail immediately`);
+    }
+
+    // 6. Zero-retry mutation (maxRetries: 0) on HTTP 429 does NOT sleep or retry, cancels body, and throws immediately.
+    {
+      delays = [];
+      let attempts = 0;
+      const tracked = makeTrackedBody("no retry");
+      const transport = createCosmosTransport({
+        credentials: SYNTHETIC_CREDS,
+        retryBaseDelayMs: 500,
+        fetchImpl: async () => {
+          attempts += 1;
+          return new Response(tracked.body, { status: 429, headers: { "retry-after": "1" } });
+        },
+      });
+      await assert.rejects(
+        () => transport.postJson("/cloud-environments/pools/create", {}, { maxRetries: 0 }),
+        (err) =>
+          err instanceof CosmosApiError &&
+          err.code === "RATE_LIMITED" &&
+          err.status === 429 &&
+          err.fromServer === true,
+      );
+      assert.equal(attempts, 1);
+      assert.equal(tracked.wasCanceled(), true);
+      assert.deepEqual(delays, [], "maxRetries: 0 must not sleep on HTTP 429");
+    }
+
+    // 7. Abort during Retry-After delay rejects promptly with ABORTED.
+    {
+      delays = [];
+      let attempts = 0;
+      const ac = new AbortController();
+      const prevDelay = timersPromises.setTimeout;
+      timersPromises.setTimeout = (ms, _value, opts) => {
+        delays.push(ms);
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(opts?.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          if (opts?.signal?.aborted) return onAbort();
+          opts?.signal?.addEventListener("abort", onAbort, { once: true });
+          queueMicrotask(() => ac.abort());
+        });
+      };
+      syncBuiltinESMExports();
+      try {
+        const transport = createCosmosTransport({
+          credentials: SYNTHETIC_CREDS,
+          retryBaseDelayMs: 0,
+          fetchImpl: async () => {
+            attempts += 1;
+            return new Response("wait", { status: 429, headers: { "retry-after": "5" } });
+          },
+        });
+        await assert.rejects(
+          () => transport.postJson("/get-models", {}, { maxRetries: 1, signal: ac.signal }),
+          (err) => err instanceof CosmosApiError && err.code === "ABORTED",
+        );
+        assert.equal(attempts, 1);
+        assert.deepEqual(delays, [5_000], "Abort during Retry-After must occur inside scheduled delay");
+      } finally {
+        timersPromises.setTimeout = prevDelay;
+        syncBuiltinESMExports();
+      }
+    }
+  } finally {
+    timersPromises.setTimeout = originalDelay;
+    Date.now = originalDateNow;
+    syncBuiltinESMExports();
   }
 
   // 8. Non-replayable ReadableStream with maxRetries > 0 rejects immediately with 0 fetches.
@@ -4508,12 +4550,14 @@ test("wave5 A-2: cosmos_inspect_environment neutralizes hostile frame markers in
 
 test("wave7 S4-4: runCreateNetworkInstallTokenFlow conditional abort revocation checks exact tokenId, status, live signal, and leaks zero tokens", async () => {
   const tokenSecret = ["SYNTH", "W7", "TOK", "CANARY"].join("-");
+  const expectedTunnelId = "net-synth-01";
   const cases = [
-    { label: "REVOKED-top-level", tokenId: "tok-w7-1", revokeResp: { status: "REVOKED", token_id: "tok-w7-1" }, listResp: [], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
-    { label: "INSTALL_TOKEN_STATUS_REVOKED-nested", tokenId: "tok-w7-2", revokeResp: { token: { token_id: "tok-w7-2", status: "INSTALL_TOKEN_STATUS_REVOKED" } }, listResp: [], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
-    { label: "empty-list-REVOKED", tokenId: "tok-w7-2b", revokeResp: {}, listResp: [{ token_id: "tok-w7-2b", status: "REVOKED" }], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
-    { label: "empty-list-revoked_at-no-status", tokenId: "tok-w7-2c", revokeResp: {}, listResp: [{ token_id: "tok-w7-2c", revoked_at: "2027-01-01T00:00:00Z" }], expectRevoke: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
-    { label: "ACTIVE-with-revoked_at", tokenId: "tok-w7-2d", revokeResp: { token_id: "tok-w7-2d", status: "ACTIVE", revoked_at: "2027-01-01T00:00:00Z" }, listResp: [{ token_id: "tok-w7-2d", status: "ACTIVE", revoked_at: "2027-01-01T00:00:00Z" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "REVOKED-top-level", tokenId: "tok-w7-1", revokeResp: { status: "REVOKED", token_id: "tok-w7-1" }, listResp: [], expectRevoke: 1, expectList: 0, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "REVOKED-mixed-case-id", tokenId: "Tok-Synth-MixedCase-01", revokeResp: { status: "REVOKED", token_id: "Tok-Synth-MixedCase-01" }, listResp: [], expectRevoke: 1, expectList: 0, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "INSTALL_TOKEN_STATUS_REVOKED-nested", tokenId: "tok-w7-2", revokeResp: { token: { token_id: "tok-w7-2", status: "INSTALL_TOKEN_STATUS_REVOKED" } }, listResp: [], expectRevoke: 1, expectList: 0, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "empty-list-REVOKED", tokenId: "tok-w7-2b", revokeResp: {}, listResp: [{ token_id: "tok-w7-2b", status: "REVOKED" }], expectRevoke: 1, expectList: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "empty-list-revoked_at-no-status", tokenId: "tok-w7-2c", revokeResp: {}, listResp: [{ token_id: "tok-w7-2c", revoked_at: "2027-01-01T00:00:00Z" }], expectRevoke: 1, expectList: 1, expectMatch: /\bconfirmed\b/i, rejectMatch: /\bunconfirmed\b/i },
+    { label: "ACTIVE-with-revoked_at", tokenId: "tok-w7-2d", revokeResp: { token_id: "tok-w7-2d", status: "ACTIVE", revoked_at: "2027-01-01T00:00:00Z" }, listResp: [{ token_id: "tok-w7-2d", status: "ACTIVE", revoked_at: "2027-01-01T00:00:00Z" }], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
     ...["", null, 123, "   ", " REVOKED "].flatMap((badStatus, idx) => [
       {
         label: `revoke-malformed-status-${idx}-${JSON.stringify(badStatus)}`,
@@ -4521,6 +4565,7 @@ test("wave7 S4-4: runCreateNetworkInstallTokenFlow conditional abort revocation 
         revokeResp: { token_id: `tok-w7-mrev-${idx}`, status: badStatus, revoked_at: "2027-01-01T00:00:00Z" },
         listResp: [],
         expectRevoke: 1,
+        expectList: 1,
         expectMatch: /\bunconfirmed\b/i,
         rejectMatch: /\bconfirmed\b/i,
       },
@@ -4530,31 +4575,40 @@ test("wave7 S4-4: runCreateNetworkInstallTokenFlow conditional abort revocation 
         revokeResp: {},
         listResp: [{ token_id: `tok-w7-mlist-${idx}`, status: badStatus, revoked_at: "2027-01-01T00:00:00Z" }],
         expectRevoke: 1,
+        expectList: 1,
         expectMatch: /\bunconfirmed\b/i,
         rejectMatch: /\bconfirmed\b/i,
       },
     ]),
-    { label: "mismatched-id", tokenId: "tok-w7-2e", revokeResp: { token_id: "tok-other", status: "REVOKED" }, listResp: [{ token_id: "tok-other", status: "REVOKED" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "lowercase-revoked", tokenId: "tok-w7-2f", revokeResp: { token_id: "tok-w7-2f", status: "revoked" }, listResp: [{ token_id: "tok-w7-2f", status: "revoked" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "NOT_REVOKED", tokenId: "tok-w7-3", revokeResp: { token_id: "tok-w7-3", status: "NOT_REVOKED" }, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "UNREVOKED", tokenId: "tok-w7-4", revokeResp: { token_id: "tok-w7-4", status: "UNREVOKED" }, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "empty", tokenId: "tok-w7-5", revokeResp: {}, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "revoke-failed", tokenId: "tok-w7-6", revokeStatus: 500, revokeResp: { error: "boom" }, listResp: [{ token_id: "tok-w7-6", status: "REVOKED" }], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "list-failed", tokenId: "tok-w7-7", revokeResp: {}, listStatus: 500, listResp: [], expectRevoke: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
-    { label: "padded-id", tokenId: " tok-1 ", revokeResp: {}, listResp: [], expectRevoke: 0, expectMatch: /missing or unusable/i },
+    { label: "mismatched-id", tokenId: "tok-w7-2e", revokeResp: { token_id: "tok-other", status: "REVOKED" }, listResp: [{ token_id: "tok-other", status: "REVOKED" }], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "lowercase-revoked", tokenId: "tok-w7-2f", revokeResp: { token_id: "tok-w7-2f", status: "revoked" }, listResp: [{ token_id: "tok-w7-2f", status: "revoked" }], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "NOT_REVOKED", tokenId: "tok-w7-3", revokeResp: { token_id: "tok-w7-3", status: "NOT_REVOKED" }, listResp: [], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "UNREVOKED", tokenId: "tok-w7-4", revokeResp: { token_id: "tok-w7-4", status: "UNREVOKED" }, listResp: [], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "empty", tokenId: "tok-w7-5", revokeResp: {}, listResp: [], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "revoke-failed", tokenId: "tok-w7-6", revokeStatus: 500, revokeResp: { error: "boom" }, listResp: [{ token_id: "tok-w7-6", status: "REVOKED" }], expectRevoke: 1, expectList: 0, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "list-failed", tokenId: "tok-w7-7", revokeResp: {}, listStatus: 500, listResp: [], expectRevoke: 1, expectList: 1, expectMatch: /\bunconfirmed\b/i, rejectMatch: /\bconfirmed\b/i },
+    { label: "padded-id", tokenId: " tok-1 ", revokeResp: {}, listResp: [], expectRevoke: 0, expectList: 0, expectMatch: /missing or unusable/i },
+    { label: "whitespace-only-id", tokenId: "   ", revokeResp: {}, listResp: [], expectRevoke: 0, expectList: 0, expectMatch: /missing or unusable/i },
+    { label: "empty-id", tokenId: "", revokeResp: {}, listResp: [], expectRevoke: 0, expectList: 0, expectMatch: /missing or unusable/i },
+    { label: "newline-id", tokenId: "tok-1\n", revokeResp: {}, listResp: [], expectRevoke: 0, expectList: 0, expectMatch: /missing or unusable/i },
+    { label: "missing-id", tokenId: undefined, revokeResp: {}, listResp: [], expectRevoke: 0, expectList: 0, expectMatch: /missing or unusable/i },
   ];
 
   for (const tc of cases) {
     const ac = new AbortController();
-    let revokeCalls = 0;
-    let revokeSignalAborted;
+    const revokeCalls = [];
+    const listCalls = [];
     const notifies = [];
+    const recordCall = (endpoint, body, opts) => {
+      const entry = { endpoint, body, signal: opts?.signal, aborted: opts?.signal?.aborted };
+      if (endpoint === "/cloud-networks/install-tokens/revoke") revokeCalls.push(entry);
+      if (endpoint === "/cloud-networks/install-tokens/list") listCalls.push(entry);
+    };
     const { transport: baseTransport } = makeTransportWithFetch((call) => {
       if (call.pathname === "/cloud-networks/install-tokens/create") {
         return makeJsonResponse({ token_id: tc.tokenId, install_token: tokenSecret, expires_at: "2027-01-01T00:00:00Z" });
       }
       if (call.pathname === "/cloud-networks/install-tokens/revoke") {
-        revokeCalls += 1;
         return makeJsonResponse(tc.revokeResp, tc.revokeStatus ?? 200);
       }
       if (call.pathname === "/cloud-networks/install-tokens/list") {
@@ -4565,14 +4619,13 @@ test("wave7 S4-4: runCreateNetworkInstallTokenFlow conditional abort revocation 
     const transport = {
       ...baseTransport,
       postJson: async (endpoint, body, opts) => {
+        recordCall(endpoint, body, opts);
         const res = await baseTransport.postJson(endpoint, body, opts);
         if (endpoint === "/cloud-networks/install-tokens/create") ac.abort();
         return res;
       },
       postUnknown: async (endpoint, body, opts) => {
-        if (endpoint === "/cloud-networks/install-tokens/revoke") {
-          revokeSignalAborted = opts?.signal?.aborted;
-        }
+        recordCall(endpoint, body, opts);
         return baseTransport.postUnknown(endpoint, body, opts);
       },
     };
@@ -4583,11 +4636,27 @@ test("wave7 S4-4: runCreateNetworkInstallTokenFlow conditional abort revocation 
         notify: (msg, level) => notifies.push({ msg: String(msg), level }),
       },
     });
-    await runCreateNetworkInstallTokenFlow("net-synth-01", ctx, makeFlowDeps(transport, { ownerCtx: ctx }).deps, ac.signal);
+    await runCreateNetworkInstallTokenFlow(expectedTunnelId, ctx, makeFlowDeps(transport, { ownerCtx: ctx }).deps, ac.signal);
     assert.equal(ac.signal.aborted, true, `${tc.label}: opSignal should be aborted`);
-    assert.equal(revokeCalls, tc.expectRevoke, `${tc.label}: unexpected revoke POST count`);
+    assert.equal(revokeCalls.length, tc.expectRevoke, `${tc.label}: unexpected revoke POST count`);
+    assert.equal(listCalls.length, tc.expectList, `${tc.label}: unexpected list POST count`);
+    assert.ok(listCalls.length <= 1, `${tc.label}: list read-back must run at most once`);
     if (tc.expectRevoke > 0) {
-      assert.equal(revokeSignalAborted, false, `${tc.label}: revoke must run on a live cleanup signal`);
+      const cleanupSignal = revokeCalls[0].signal;
+      assert.ok(cleanupSignal, `${tc.label}: revoke must pass a cleanup signal`);
+      assert.notEqual(cleanupSignal, ac.signal, `${tc.label}: cleanup signal must be distinct from opSignal`);
+      for (const call of revokeCalls) {
+        assert.equal(call.body?.token_id, tc.tokenId, `${tc.label}: revoke body.token_id mismatch`);
+        assert.equal(call.body?.tunnel_id, expectedTunnelId, `${tc.label}: revoke body.tunnel_id mismatch`);
+        assert.notEqual(call.signal, ac.signal, `${tc.label}: revoke signal must be distinct from opSignal`);
+        assert.equal(call.aborted, false, `${tc.label}: revoke must run on a live cleanup signal`);
+      }
+      for (const call of listCalls) {
+        assert.equal(call.body?.tunnel_id, expectedTunnelId, `${tc.label}: list body.tunnel_id mismatch`);
+        assert.notEqual(call.signal, ac.signal, `${tc.label}: list signal must be distinct from opSignal`);
+        assert.equal(call.signal, cleanupSignal, `${tc.label}: list read-back must reuse the cleanup signal`);
+        assert.equal(call.aborted, false, `${tc.label}: list read-back must run on a live cleanup signal`);
+      }
     }
     assert.ok(notifies.some((n) => n.level === "error" && tc.expectMatch.test(n.msg)), `${tc.label}: expected ${tc.expectMatch} in ${JSON.stringify(notifies)}`);
     if (tc.rejectMatch) {
@@ -4889,4 +4958,64 @@ test("wave7 A2-9: base-image JSON tags trim values and reject padded keys identi
   const badWarnings = await runEditTags('{" env ":"prod"}');
   assert.equal(updatePayloads.length, 1);
   assert.ok(badWarnings.some((w) => /tag/i.test(w)), `expected padded-key rejection warning, got ${JSON.stringify(badWarnings)}`);
+});
+
+test("wave8 S4-7: formatReposSummary sanitizes hostile ANSI/control/newline repo fields in base-image detail card", async () => {
+  const hostileRepo = {
+    owner: "acme\x1b[31m\n\x07evil",
+    name: "app\r\n\x1b[2Jrepo",
+    branch: "main\x1b[0m\t\x08branch",
+    host: "git.example.test\x1b]0;pwn\x07",
+    project: "proj\n\x1b[1mX",
+  };
+  const wireBaseImage = makeWireBaseImage({
+    image_id: "img-w8-s47",
+    display_name: "HostileRepoImg",
+    visibility: 1,
+    resource_version: 1,
+    repos: [hostileRepo],
+    tags: {},
+  });
+  const { transport } = makeFakeTransport({
+    "/cloud-environments/environments/list": {
+      environment_summaries: [{ id: "img-w8-s47", kind: 1, display_name: "HostileRepoImg" }],
+    },
+    "/cloud-environments/environments/get": {
+      summary: { id: "img-w8-s47", kind: 1, display_name: "HostileRepoImg" },
+      details: { base_image: wireBaseImage },
+    },
+  });
+  const rendered = [];
+  const ac = new AbortController();
+  let step = 0;
+  const ctx = makeTuiCtx({
+    ui: {
+      select: async (title, options) => {
+        step += 1;
+        rendered.push(String(title), ...options.map((o) => String(o)));
+        if (step === 1) return pickOption(options, "HostileRepoImg");
+        ac.abort();
+        return undefined;
+      },
+      custom: async (factory) => {
+        const comp = factory(
+          { requestRender: () => {} },
+          { fg: (_c, s) => String(s), bold: (s) => String(s), dim: (s) => String(s) },
+          {},
+          () => {},
+        );
+        if (comp?.render) rendered.push(...comp.render(200));
+        return undefined;
+      },
+      notify: () => {},
+    },
+  });
+  await browseEnvironments(makeFlowDeps(transport, { ownerCtx: ctx }).deps, ctx, ac.signal);
+  const reposLine = rendered.flatMap((l) => l.split("\n")).find((l) => l.startsWith("Repos:"));
+  assert.ok(reposLine, `expected base-image detail card Repos line, got ${JSON.stringify(rendered)}`);
+  assert.equal(/\p{Cc}/u.test(reposLine), false, `control/ANSI/newline leaked in Repos line: ${JSON.stringify(reposLine)}`);
+  assert.ok(reposLine.includes("acme"), `expected sanitized owner in ${reposLine}`);
+  assert.ok(reposLine.includes("repo"), `expected sanitized name in ${reposLine}`);
+  assert.ok(reposLine.includes("@main"), `expected sanitized branch in ${reposLine}`);
+  assert.ok(reposLine.includes("project:proj"), `expected sanitized project in ${reposLine}`);
 });

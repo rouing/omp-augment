@@ -2713,7 +2713,7 @@ test("wave4 S2-10/S2-22: normal sync, .kb-state hashes, legacy unscoped dirs, an
   });
 });
 
-test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PID locks, and concurrent race", async () => {
+test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PID locks, and concurrent race", { timeout: 30_000 }, async () => {
   await withAsyncTempDir("omp-kb-w4-lock-", async (root) => {
     const cwd = fs.realpathSync(root);
     const kbDir = path.join(cwd, "kb");
@@ -2807,28 +2807,29 @@ test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PI
     // Two concurrent operations racing lock acquisition: exactly one wins, the loser aborts with CONFLICT.
     const raceSnap = makeKbSnap("v3", [{ path: "doc.md", text: "raced" }]);
     const racePlan = await planKbLocalChanges(kbDir, raceSnap);
-    let releaseFirst;
-    const firstEntered = new Promise((resolve) => { releaseFirst = resolve; });
+    const firstEntered = Promise.withResolvers();
+    const allowFirstExit = Promise.withResolvers();
     let held = false;
     fsPromises.mkdir = async (p, opts) => {
       const out = await realMkdir(p, opts);
       if (!held && path.basename(String(p)).startsWith(`.kb-stage-${hash}-`)) {
         held = true;
-        releaseFirst();
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        firstEntered.resolve();
+        await allowFirstExit.promise;
       }
       return out;
     };
     syncBuiltinESMExports();
+    let op1;
     try {
-      const op1 = applyKbSnapshotToDir({
+      op1 = applyKbSnapshotToDir({
         targetDir: kbDir,
         snapshot: raceSnap,
         approvedPlan: racePlan,
         allowedRoot: cwd,
         restrictToRoot: true,
       });
-      await firstEntered;
+      await firstEntered.promise;
       const op2 = applyKbSnapshotToDir({
         targetDir: kbDir,
         snapshot: raceSnap,
@@ -2836,6 +2837,8 @@ test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PI
         allowedRoot: cwd,
         restrictToRoot: true,
       });
+      await op2.catch(() => {});
+      allowFirstExit.resolve();
       const outcomes = await Promise.allSettled([op1, op2]);
       const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
       const rejected = outcomes.filter((o) => o.status === "rejected");
@@ -2845,6 +2848,8 @@ test("wave4 S2-10/S2-22: AbortSignal cancellation, lock contention, live/dead PI
       assert.equal(rejected[0].reason.code, "CONFLICT");
       assert.equal(rejected[0].reason.notDispatched, true);
     } finally {
+      allowFirstExit.resolve();
+      await op1?.catch(() => {});
       fsPromises.mkdir = realMkdir;
       syncBuiltinESMExports();
     }
@@ -3335,9 +3340,10 @@ test("wave4 r2: stage ownership sweep, stage replacement before promotion, appro
     const linkPath = path.join(kbDir, "dup-link");
     fs.symlinkSync(sameTarget, linkPath);
     const symPlan = await planKbLocalChanges(kbDir, newerSnap);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    fs.unlinkSync(linkPath);
-    fs.symlinkSync(sameTarget, linkPath);
+    // Create replacement symlink while the original still occupies its inode, then atomically swap so dev:ino changes deterministically.
+    const tmpLinkPath = `${linkPath}.replacement`;
+    fs.symlinkSync(sameTarget, tmpLinkPath);
+    fs.renameSync(tmpLinkPath, linkPath);
     await assert.rejects(
       () => applyKbSnapshotToDir({ targetDir: kbDir, snapshot: newerSnap, approvedPlan: symPlan, allowedRoot: cwd, restrictToRoot: true }),
       (err) => err instanceof CosmosApiError && err.code === "CONFLICT" && err.notDispatched === true,
@@ -4376,4 +4382,47 @@ test("wave7 A2-5: TUI KB sync uses shared syncKbMutationSpec (S3-15 full disclos
     assert.equal(secretUpload.isError, true);
     assert.match(secretUpload.content[0].text, /Blocked local file upload/i);
   });
+});
+
+test("wave8 S4-16: pressing Esc on VFS Space ID prompt cancels flow with 0 network calls even with active Space", async () => {
+  const { transport, calls } = makeFakeTransport({
+    "/cloud-vfs/list": () => {
+      throw new Error("should not call network when Space ID prompt is cancelled");
+    },
+  });
+  let ownerCtx;
+  let prompted = false;
+  const selectTitles = [];
+  const flows = createVfsKbFlows({
+    runtime: {
+      getAttachment: () => null,
+      onAttachment: () => {},
+      getLifecycleSignal: () => new AbortController().signal,
+      abortAndRotateLifecycle: () => {},
+      getOwnerContext: () => ownerCtx,
+      getSessionEpoch: () => 1,
+    },
+    loadSettings: () => makeSettings({ defaultSpaceId: "space-active-01" }),
+    getTransport: async () => transport,
+  });
+  ownerCtx = makeTuiCtx({
+    ui: {
+      select: async (title) => {
+        selectTitles.push(title);
+        return title === "Cosmos VFS Scope" ? "space" : undefined;
+      },
+      input: async (title) => {
+        if (title === "VFS Space ID") {
+          prompted = true;
+          return undefined;
+        }
+        return undefined;
+      },
+      notify: () => {},
+    },
+  });
+  await flows.browseVfs(ownerCtx, undefined, undefined);
+  assert.deepEqual(selectTitles, ["Cosmos VFS Scope"]);
+  assert.equal(prompted, true, "expected VFS Space ID prompt to be shown");
+  assert.equal(calls.length, 0, "Esc on Space ID prompt must cancel flow with 0 network calls");
 });

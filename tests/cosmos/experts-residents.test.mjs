@@ -374,209 +374,11 @@ function makeParsedResident(overrides = {}) {
   };
 }
 
-function makeFlowTransport(client, initialExpert) {
-  let cachedExpert = toRawExpert(initialExpert ?? makeParsedExpert());
-  let cachedResident = toRawResident(makeParsedResident());
-  const routes = {};
-  if (client.listExperts) {
-    routes["/cloud-experts/experts/list"] = async (body) => {
-      const r = await client.listExperts(body);
-      return { experts: (r.experts ?? []).map(toRawExpert), next_page_token: r.nextPageToken };
-    };
-  }
-  if (client.getExpert) {
-    routes["/cloud-experts/experts/get"] = async (body) => {
-      const e = await client.getExpert(body.expert_id);
-      cachedExpert = toRawExpert(e);
-      return { expert: cachedExpert };
-    };
-  }
-  if (client.createExpert) {
-    routes["/cloud-experts/experts/create"] = async (body) => {
-      const e = await client.createExpert({
-        scope: body.scope === 1 ? "TENANT" : body.scope === 2 ? "USER" : "UNKNOWN",
-        name: body.config?.name,
-        description: body.config?.description,
-        userInstructions: body.config?.user_instructions,
-        tags: body.config?.tags,
-      });
-      cachedExpert = toRawExpert(e);
-      return { expert: cachedExpert };
-    };
-  }
-  if (client.patchExpert) {
-    if (!routes["/cloud-experts/experts/get"]) {
-      routes["/cloud-experts/experts/get"] = async (body) => ({
-        expert: { ...cachedExpert, expert_id: body.expert_id ?? cachedExpert.expert_id },
-      });
-    }
-    routes["/cloud-experts/experts/update"] = async (body) => {
-      const prevVars = new Map(
-        (cachedExpert.config?.vm_config?.environment_variables?.variables ?? []).map((v) => [v.name, v.value]),
-      );
-      const nextList = body.config?.vm_config?.environment_variables?.variables ?? [];
-      const nextVars = new Map(nextList.map((v) => [v.name, v.value]));
-      const envVarUpserts = nextList.filter((v) => prevVars.get(v.name) !== v.value);
-      const envVarDeletes = [...prevVars.keys()].filter((k) => !nextVars.has(k));
-      const e = await client.patchExpert({
-        expertId: body.expert_id,
-        expectedResourceVersion: body.expected_resource_version,
-        name: body.config?.name,
-        description: body.config?.description,
-        userInstructions: body.config?.user_instructions,
-        tags: body.config?.tags,
-        mcpConfigIds: body.config?.mcp_config_ids,
-        ...(envVarUpserts.length > 0 ? { envVarUpserts } : {}),
-        ...(envVarDeletes.length > 0 ? { envVarDeletes } : {}),
-      });
-      cachedExpert = toRawExpert(e);
-      return { expert: cachedExpert };
-    };
-  }
-  if (client.deleteExperts) {
-    routes["/cloud-experts/experts/delete"] = async (body) => {
-      const r = await client.deleteExperts({ expertIds: body.expert_ids });
-      return { deleted_expert_ids: r.deletedExpertIds, failed_expert_ids: r.failedExpertIds };
-    };
-  }
-  if (client.restoreExpert) {
-    routes["/cloud-experts/experts/restore"] = async (body) => {
-      const e = await client.restoreExpert(body.expert_id);
-      cachedExpert = toRawExpert(e);
-      return { expert: cachedExpert };
-    };
-  }
-  if (client.listResidents) {
-    routes["/cloud-residents/residents/list"] = async (body) => {
-      const r = await client.listResidents(body);
-      return { residents: (r.residents ?? []).map(toRawResident) };
-    };
-  }
-  if (client.getResident) {
-    routes["/cloud-residents/residents/get"] = async (body) => {
-      const r = await client.getResident(body.resident_id);
-      cachedResident = toRawResident(r);
-      return { resident: cachedResident };
-    };
-  }
-  if (client.createResident) {
-    routes["/cloud-residents/residents/create"] = async (body) => {
-      const r = await client.createResident({
-        scope: body.scope === 1 ? "TENANT" : body.scope === 2 ? "USER" : "UNKNOWN",
-        name: body.config?.name,
-        expertId: body.config?.expert_id,
-      });
-      cachedResident = toRawResident(r);
-      return { resident: cachedResident };
-    };
-  }
-  if (client.updateResident) {
-    if (!routes["/cloud-residents/residents/get"]) {
-      routes["/cloud-residents/residents/get"] = async (body) => ({
-        resident: { ...cachedResident, resident_id: body.resident_id ?? cachedResident.resident_id },
-      });
-    }
-    routes["/cloud-residents/residents/update"] = async (body) => {
-      const prevOv = cachedResident.config?.overrides;
-      const nextOv = body.config?.overrides;
-      let overrides;
-      if (nextOv === undefined && prevOv !== undefined) {
-        overrides = null;
-      } else if (nextOv !== undefined) {
-        overrides = {};
-        if (nextOv.model !== undefined) overrides.model = nextOv.model;
-        else if (prevOv?.model !== undefined) overrides.model = null;
-        if (nextOv.reasoning_effort !== undefined) overrides.reasoningEffort = nextOv.reasoning_effort;
-        else if (prevOv?.reasoning_effort !== undefined) overrides.reasoningEffort = null;
-        const hadEnv = prevOv?.daemon_pool_id !== undefined || prevOv?.daemon_vm_id !== undefined || prevOv?.vm_config !== undefined;
-        if (nextOv.daemon_pool_id !== undefined) overrides.environment = { type: "pool", daemonPoolId: nextOv.daemon_pool_id };
-        else if (nextOv.daemon_vm_id !== undefined) overrides.environment = { type: "daemon", daemonVmId: nextOv.daemon_vm_id };
-        else if (nextOv.vm_config !== undefined) overrides.environment = { type: "base_image", baseImageId: nextOv.vm_config.base_image_id };
-        else if (hadEnv) overrides.environment = null;
-      }
-      const prevPr = cachedResident.config?.presence;
-      const nextPr = body.config?.presence;
-      let presence;
-      if (nextPr === undefined && prevPr !== undefined) {
-        presence = null;
-      } else if (nextPr !== undefined) {
-        const prevSlack = prevPr?.slack;
-        const nextSlack = nextPr.slack;
-        if (nextSlack === undefined && prevSlack !== undefined) {
-          presence = { slack: null };
-        } else if (nextSlack !== undefined) {
-          const slack = {};
-          if (nextSlack.mentionable !== undefined) slack.mentionable = nextSlack.mentionable;
-          if (nextSlack.usergroup_handle !== undefined) slack.usergroupHandle = nextSlack.usergroup_handle;
-          else if (prevSlack?.usergroup_handle !== undefined) slack.usergroupHandle = null;
-          if (nextSlack.home_channel_id !== undefined) slack.homeChannelId = nextSlack.home_channel_id;
-          else if (prevSlack?.home_channel_id !== undefined) slack.homeChannelId = null;
-          if (nextSlack.direct_messages_enabled !== undefined) slack.directMessagesEnabled = nextSlack.direct_messages_enabled;
-          else if (prevSlack?.direct_messages_enabled !== undefined) slack.directMessagesEnabled = null;
-          presence = { slack };
-        } else {
-          presence = nextPr;
-        }
-      }
-      const r = await client.updateResident({
-        residentId: body.resident_id,
-        expectedResourceVersion: body.expected_resource_version,
-        name: body.config?.name,
-        tags: body.config?.tags,
-        overrides,
-        presence,
-        runAsUserId: body.config?.run_as_user_id,
-        icon: body.config?.icon,
-      });
-      cachedResident = toRawResident(r);
-      return { resident: cachedResident };
-    };
-  }
-  if (client.deleteResidents) {
-    routes["/cloud-residents/residents/delete"] = async (body) => {
-      const r = await client.deleteResidents({ residentIds: body.resident_ids, hardDelete: body.hard_delete });
-      return { deleted_resident_ids: r.deletedResidentIds, failed_resident_ids: r.failedResidentIds };
-    };
-  }
-  if (client.restoreResident) {
-    routes["/cloud-residents/residents/restore"] = async (body) => {
-      const r = await client.restoreResident(body.resident_id);
-      cachedResident = toRawResident(r);
-      return { resident: cachedResident };
-    };
-  }
-  if (client.listResidentVersions) {
-    routes["/cloud-residents/residents/versions/list"] = async (body) => {
-      const r = await client.listResidentVersions({ residentId: body.resident_id });
-      return {
-        versions: (r.versions ?? []).map((v) => ({
-          resource_version: v.resourceVersion,
-          scope: scopeToWire(v.scope),
-          config: toRawResident({ residentId: "v", config: v.config }).config,
-        })),
-      };
-    };
-  }
-  if (client.getResidentVersion) {
-    routes["/cloud-residents/residents/versions/get"] = async (body) => {
-      const v = await client.getResidentVersion({ residentId: body.resident_id, resourceVersion: body.resource_version });
-      return {
-        version: {
-          resource_version: v.resourceVersion,
-          scope: scopeToWire(v.scope),
-          config: toRawResident({ residentId: "v", config: v.config }).config,
-        },
-      };
-    };
-  }
-  return makeFakeTransport(routes).transport;
-}
-
-function makeFlowDeps({ client, ownerRef, epochRef, settings = makeSettings(), initialExpert }) {
+function makeFlowDeps({ transport, ownerRef, epochRef, settings = makeSettings() }) {
   return {
     pi: { sendMessage: () => {} },
     loadSettings: () => settings,
-    getTransport: async () => makeFlowTransport(client, initialExpert),
+    getTransport: async () => transport,
     attachSession: async () => {},
     runtime: makeToolsRuntime({
       registerQueuedPromptDrainer: () => {},
@@ -1087,12 +889,6 @@ test("client/residents: createResident serializes UPn/V0s/G0s, mutually exclusiv
 });
 
 test("client/residents: updateResident checks int64/number versions, preserves unknown fields, switches oneof, handles null clears & has_tags", async () => {
-  const { calls, transport } = makeMockTransport((endpoint) =>
-    endpoint.endsWith("/get")
-      ? { resident: makeRawResident({ resource_version: "5" }) }
-      : { resident: makeRawResident({ resource_version: "6" }) },
-  );
-
   // Switch pool -> daemon preserves existing model, reasoning_effort, and unknown nested overrides fields.
   const { calls: mergeCalls, transport: mergeTransport } = makeMockTransport((endpoint) =>
     endpoint.endsWith("/get")
@@ -1847,14 +1643,15 @@ test("ui: requestMaskedSecretInput fails closed without ctx.ui.input; env var up
   });
   ownerRef.current = ctx;
 
-  const client = {
-    patchExpert: async (params) => {
-      patchCalls.push(params);
+  const { transport } = makeFakeTransport({
+    "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+    "/cloud-experts/experts/update": (body) => {
+      patchCalls.push(body);
       if (failPatch) throw new Error(`server echoed ${secretVal}`);
-      return makeParsedExpert({ resourceVersion: 8 });
+      return { expert: toRawExpert(makeParsedExpert({ resourceVersion: 8 })) };
     },
-  };
-  const deps = makeFlowDeps({ client, ownerRef, epochRef });
+  });
+  const deps = makeFlowDeps({ transport, ownerRef, epochRef });
   deps.pi.sendMessage = (msg) => sentMessages.push(msg);
 
   // Happy path.
@@ -1865,7 +1662,11 @@ test("ui: requestMaskedSecretInput fails closed without ctx.ui.input; env var up
   assert.ok(approvals[0].full.includes("NEW_API_KEY"));
   assert.match(approvals[0].full, /masked secret/i);
   assert.equal(approvals[0].full.includes(secretVal), false);
-  assert.deepEqual(patchCalls[0].envVarUpserts, [{ name: "NEW_API_KEY", value: secretVal }]);
+  const originalEnvVars = toRawExpert(makeParsedExpert()).config.vm_config.environment_variables.variables;
+  assert.deepEqual(
+    patchCalls[0].config.vm_config.environment_variables.variables,
+    [...originalEnvVars, { name: "NEW_API_KEY", value: secretVal }],
+  );
 
   // Error path suppresses echoed secret from notify and sendMessage.
   failPatch = true;
@@ -1903,31 +1704,43 @@ test("ui: env var delete & fixed menus use filterThreshold Infinity; create/dele
   });
   ownerRef.current = ctx;
 
-  const client = {
-    listExperts: async () => ({ experts: [expert] }),
-    createExpert: async () => expert,
-    patchExpert: async (p) => {
-      patchCalls.push(p);
-      return expert;
-    },
-    deleteExperts: async () => ({ deletedExpertIds: [expert.expertId], failedExpertIds: [] }),
-    restoreExpert: async () => expert,
-    getResident: async () => makeParsedResident(),
-    createResident: async () => makeParsedResident(),
-    updateResident: async () => makeParsedResident({ resourceVersion: 6 }),
-    deleteResidents: async () => ({ deletedResidentIds: [SYNTHETIC_IDS.resident], failedResidentIds: [] }),
-    restoreResident: async () => makeParsedResident(),
-    listResidentVersions: async () => ({
-      versions: [{ resourceVersion: 0, scope: "USER", config: makeParsedResident().config }],
-    }),
-    getResidentVersion: async () => ({ resourceVersion: 0, scope: "USER", config: makeParsedResident().config }),
+  const rawExpert = toRawExpert(expert);
+  const rawResident = toRawResident(makeParsedResident());
+  const versionWire = {
+    resource_version: 0,
+    scope: scopeToWire("USER"),
+    config: rawResident.config,
   };
-  const deps = makeFlowDeps({ client, ownerRef, epochRef, initialExpert: expert });
+  const { transport } = makeFakeTransport({
+    "/cloud-experts/experts/list": { experts: [rawExpert] },
+    "/cloud-experts/experts/get": { expert: rawExpert },
+    "/cloud-experts/experts/create": { expert: rawExpert },
+    "/cloud-experts/experts/update": (body) => {
+      patchCalls.push(body);
+      return { expert: rawExpert };
+    },
+    "/cloud-experts/experts/delete": { deleted_expert_ids: [expert.expertId], failed_expert_ids: [] },
+    "/cloud-experts/experts/restore": { expert: rawExpert },
+    "/cloud-residents/residents/get": { resident: rawResident },
+    "/cloud-residents/residents/create": { resident: rawResident },
+    "/cloud-residents/residents/update": { resident: toRawResident(makeParsedResident({ resourceVersion: 6 })) },
+    "/cloud-residents/residents/delete": { deleted_resident_ids: [SYNTHETIC_IDS.resident], failed_resident_ids: [] },
+    "/cloud-residents/residents/restore": { resident: rawResident },
+    "/cloud-residents/residents/versions/list": { versions: [versionWire] },
+    "/cloud-residents/residents/versions/get": { version: versionWire },
+  });
+  const deps = makeFlowDeps({ transport, ownerRef, epochRef });
 
   // Fixed menu with 12 env vars must NOT trigger filter input prompt (filterThreshold: Infinity).
   await runEditExpert(expert, ctx, deps);
   assert.equal(filterPrompts.some((p) => /^Filter /i.test(p)), false);
-  assert.deepEqual(patchCalls[0].envVarDeletes, ["ENV_VAR_3"]);
+  const expectedRemainingVars = rawExpert.config.vm_config.environment_variables.variables.filter(
+    (v) => v.name !== "ENV_VAR_3",
+  );
+  assert.deepEqual(
+    patchCalls[0].config.vm_config.environment_variables.variables,
+    expectedRemainingVars,
+  );
 
   // Epoch drift during approval blocks create/delete/restore expert & resident flows.
   const makeEpochDriftCtx = (selectSeq = [], inputSeq = []) => {
@@ -1947,17 +1760,20 @@ test("ui: env var delete & fixed menus use filterThreshold Infinity; create/dele
   };
 
   let mutCalls = 0;
-  const guardedClient = {
-    ...client,
-    createExpert: async () => { mutCalls += 1; return expert; },
-    deleteExperts: async () => { mutCalls += 1; return { deletedExpertIds: [], failedExpertIds: [] }; },
-    restoreExpert: async () => { mutCalls += 1; return expert; },
-    createResident: async () => { mutCalls += 1; return makeParsedResident(); },
-    updateResident: async () => { mutCalls += 1; return makeParsedResident(); },
-    deleteResidents: async () => { mutCalls += 1; return { deletedResidentIds: [], failedResidentIds: [] }; },
-    restoreResident: async () => { mutCalls += 1; return makeParsedResident(); },
-  };
-  const guardedDeps = makeFlowDeps({ client: guardedClient, ownerRef, epochRef });
+  const { transport: guardedTransport } = makeFakeTransport({
+    "/cloud-experts/experts/list": { experts: [rawExpert] },
+    "/cloud-experts/experts/get": { expert: rawExpert },
+    "/cloud-experts/experts/create": () => { mutCalls += 1; return { expert: rawExpert }; },
+    "/cloud-experts/experts/update": () => { mutCalls += 1; return { expert: rawExpert }; },
+    "/cloud-experts/experts/delete": () => { mutCalls += 1; return { deleted_expert_ids: [], failed_expert_ids: [] }; },
+    "/cloud-experts/experts/restore": () => { mutCalls += 1; return { expert: rawExpert }; },
+    "/cloud-residents/residents/get": { resident: rawResident },
+    "/cloud-residents/residents/create": () => { mutCalls += 1; return { resident: rawResident }; },
+    "/cloud-residents/residents/update": () => { mutCalls += 1; return { resident: rawResident }; },
+    "/cloud-residents/residents/delete": () => { mutCalls += 1; return { deleted_resident_ids: [], failed_resident_ids: [] }; },
+    "/cloud-residents/residents/restore": () => { mutCalls += 1; return { resident: rawResident }; },
+  });
+  const guardedDeps = makeFlowDeps({ transport: guardedTransport, ownerRef, epochRef });
 
   const cExpCtx = makeEpochDriftCtx(["USER (private to your user)"], ["ExpName", "", "", "", ""]);
   ownerRef.current = cExpCtx;
@@ -2491,7 +2307,10 @@ test("prompts: A-1/A-4/A-9 privileged fields and full payloads in both full & co
     makeParsedExpert(),
     tuiCtx,
     makeFlowDeps({
-      client: { patchExpert: async () => makeParsedExpert({ resourceVersion: 8 }) },
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+        "/cloud-experts/experts/update": { expert: toRawExpert(makeParsedExpert({ resourceVersion: 8 })) },
+      }).transport,
       ownerRef,
       epochRef,
     }),
@@ -2532,13 +2351,14 @@ test("ui: A-2 structured editor no-wipe on empty/unchanged, missing editor warns
   const ownerRef = { current: undefined };
   const epochRef = { current: 1 };
   const patchCalls = [];
-  const client = {
-    patchExpert: async (p) => {
-      patchCalls.push(p);
-      return makeParsedExpert({ resourceVersion: 8 });
+  const { transport } = makeFakeTransport({
+    "/cloud-experts/experts/get": { expert: toRawExpert(expert) },
+    "/cloud-experts/experts/update": (body) => {
+      patchCalls.push(body);
+      return { expert: toRawExpert(makeParsedExpert({ resourceVersion: 8 })) };
     },
-  };
-  const deps = makeFlowDeps({ client, ownerRef, epochRef });
+  });
+  const deps = makeFlowDeps({ transport, ownerRef, epochRef });
 
   // 1. Missing ctx.ui.editor warns and leaves value unchanged (never falls back to ctx.ui.input).
   {
@@ -2599,8 +2419,8 @@ test("ui: A-2 structured editor no-wipe on empty/unchanged, missing editor warns
     });
     ownerRef.current = ctx;
     await runEditExpert(expert, ctx, deps);
-    assert.deepEqual(patchCalls[0].mcpConfigIds, []);
-    assert.deepEqual(patchCalls[0].tags, {});
+    assert.deepEqual(patchCalls[0].config.mcp_config_ids, []);
+    assert.deepEqual(patchCalls[0].config.tags, {});
   }
 
   // 4. Lossless round-trip for IDs containing ", " and tags containing ", " or "=".
@@ -2621,8 +2441,8 @@ test("ui: A-2 structured editor no-wipe on empty/unchanged, missing editor warns
     });
     ownerRef.current = ctx;
     await runEditExpert(expert, ctx, deps);
-    assert.deepEqual(patchCalls[1].mcpConfigIds, ["id, one", "id-two", "third, id"]);
-    assert.deepEqual(patchCalls[1].tags, { "k, 1": "v=2, 3", added: "a=b, c" });
+    assert.deepEqual(patchCalls[1].config.mcp_config_ids, ["id, one", "id-two", "third, id"]);
+    assert.deepEqual(patchCalls[1].config.tags, { "k, 1": "v=2, 3", added: "a=b, c" });
   }
 });
 
@@ -2645,7 +2465,10 @@ test("ui: A-6 secret input inside guard (RPC/missing owner, epoch drift while ty
       },
     });
     const deps = makeFlowDeps({
-      client: { patchExpert: async () => makeParsedExpert() },
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+        "/cloud-experts/experts/update": { expert: toRawExpert(makeParsedExpert()) },
+      }).transport,
       ownerRef: { current: rpcCtx },
       epochRef: { current: 1 },
     });
@@ -2680,12 +2503,13 @@ test("ui: A-6 secret input inside guard (RPC/missing owner, epoch drift while ty
       },
     });
     const deps = makeFlowDeps({
-      client: {
-        patchExpert: async () => {
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+        "/cloud-experts/experts/update": () => {
           patchCalls += 1;
-          return makeParsedExpert();
+          return { expert: toRawExpert(makeParsedExpert()) };
         },
-      },
+      }).transport,
       ownerRef: { current: owner },
       epochRef: { current: 1 },
     });
@@ -2720,12 +2544,13 @@ test("ui: A-6 secret input inside guard (RPC/missing owner, epoch drift while ty
       },
     });
     const deps = makeFlowDeps({
-      client: {
-        patchExpert: async () => {
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+        "/cloud-experts/experts/update": () => {
           patchCalls += 1;
-          return makeParsedExpert();
+          return { expert: toRawExpert(makeParsedExpert()) };
         },
-      },
+      }).transport,
       ownerRef: { current: ctx },
       epochRef,
     });
@@ -2750,7 +2575,10 @@ test("ui: A-6 secret input inside guard (RPC/missing owner, epoch drift while ty
       },
     });
     const deps = makeFlowDeps({
-      client: { patchExpert: async () => makeParsedExpert() },
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+        "/cloud-experts/experts/update": { expert: toRawExpert(makeParsedExpert()) },
+      }).transport,
       ownerRef: { current: ctx },
       epochRef: { current: 1 },
     });
@@ -2902,12 +2730,12 @@ test("reconcileDeletion/ui/destructive: A-8 empty, mismatched, and conflicting d
   });
   ownerRef.current = tuiCtx;
   const deps = makeFlowDeps({
-    client: {
-      getExpert: async () => makeParsedExpert(),
-      getResident: async () => makeParsedResident(),
-      deleteExperts: async () => ({ deletedExpertIds: [], failedExpertIds: [] }),
-      deleteResidents: async () => ({ deletedResidentIds: [], failedResidentIds: [] }),
-    },
+    transport: makeFakeTransport({
+      "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+      "/cloud-residents/residents/get": { resident: toRawResident(makeParsedResident()) },
+      "/cloud-experts/experts/delete": { deleted_expert_ids: [], failed_expert_ids: [] },
+      "/cloud-residents/residents/delete": { deleted_resident_ids: [], failed_resident_ids: [] },
+    }).transport,
     ownerRef,
     epochRef: { current: 1 },
   });
@@ -3093,12 +2921,20 @@ test("tools: A-12/A-13/A-14/A-15 budget caps, resourceVersion/deletedAt, version
       },
     });
     const resItem = makeParsedResident({ resourceVersion: 9, deletedAt: "2026-12-04T00:00:00Z" });
+    let listExpBody;
+    let listResBody;
     registerCosmosTools(mock.pi, makeToolsRuntime({
       loadSettings: () => ({ settings: makeSettings() }),
       transportFactory: makeFakeTransport({
         "/cloud-experts/experts/get": { expert: toRawExpert(exp) },
-        "/cloud-experts/experts/list": { experts: [toRawExpert(exp)] },
-        "/cloud-residents/residents/list": { residents: [toRawResident(resItem)] },
+        "/cloud-experts/experts/list": (body) => {
+          listExpBody = body;
+          return { experts: [toRawExpert(exp)] };
+        },
+        "/cloud-residents/residents/list": (body) => {
+          listResBody = body;
+          return { residents: [toRawResident(resItem)] };
+        },
       }).transportFactory,
     }));
     const getExp = JSON.parse((await mock.state.tools.get("cosmos_get_expert").execute("tc-a13-ge", { expertId: exp.expertId, includePrompt: true }, undefined, undefined, makeTuiCtx())).content[0].text);
@@ -3107,10 +2943,12 @@ test("tools: A-12/A-13/A-14/A-15 budget caps, resourceVersion/deletedAt, version
     assert.equal(getExp.expert.userInstructions.includes(UNTRUSTED_EXPERT_LABEL), false);
 
     const listExp = JSON.parse((await mock.state.tools.get("cosmos_list_experts").execute("tc-a13-le", { includeDeleted: true }, undefined, undefined, makeTuiCtx())).content[0].text);
+    assert.equal(listExpBody?.include_deleted, true);
     assert.equal(listExp.experts[0].resourceVersion, 11);
     assert.equal(listExp.experts[0].deletedAt, "2026-12-03T00:00:00Z");
 
     const listRes = JSON.parse((await mock.state.tools.get("cosmos_list_residents").execute("tc-a13-lr", { includeDeleted: true }, undefined, undefined, makeTuiCtx())).content[0].text);
+    assert.equal(listResBody?.include_deleted, true);
     assert.equal(listRes.residents[0].resourceVersion, 9);
     assert.equal(listRes.residents[0].deletedAt, "2026-12-04T00:00:00Z");
   }
@@ -3511,14 +3349,14 @@ test("B-4: TUI Clear all then single-field edit expands explicit nulls and discl
   const epochRef = { current: 1 };
   const updateCalls = [];
   const prompts = [];
-  const client = {
-    getResident: async () => makeParsedResident(),
-    updateResident: async (p) => {
-      updateCalls.push(p);
-      return makeParsedResident({ resourceVersion: 6 });
+  const { transport } = makeFakeTransport({
+    "/cloud-residents/residents/get": { resident: toRawResident(makeParsedResident()) },
+    "/cloud-residents/residents/update": (body) => {
+      updateCalls.push(body);
+      return { resident: toRawResident(makeParsedResident({ resourceVersion: 6 })) };
     },
-  };
-  const deps = makeFlowDeps({ client, ownerRef, epochRef });
+  });
+  const deps = makeFlowDeps({ transport, ownerRef, epochRef });
 
   // Overrides: Clear all overrides -> Model Override -> Done -> Apply
   {
@@ -3542,10 +3380,8 @@ test("B-4: TUI Clear all then single-field edit expands explicit nulls and discl
     });
     ownerRef.current = ctx;
     await runEditResidentFlow(SYNTHETIC_IDS.resident, ctx, deps);
-    assert.deepEqual(updateCalls[0].overrides, {
+    assert.deepEqual(updateCalls[0].config.overrides, {
       model: "claude-new-model",
-      reasoningEffort: null,
-      environment: null,
     });
     assert.ok(prompts[0].full.includes('Overrides Model: "claude-synth-2" → "claude-new-model"'));
     assert.ok(prompts[0].full.includes('Overrides Reasoning: "low" → (cleared)'));
@@ -3574,12 +3410,9 @@ test("B-4: TUI Clear all then single-field edit expands explicit nulls and discl
     });
     ownerRef.current = ctx;
     await runEditResidentFlow(SYNTHETIC_IDS.resident, ctx, deps);
-    assert.deepEqual(updateCalls[1].presence, {
+    assert.deepEqual(updateCalls[1].config.presence, {
       slack: {
         mentionable: true,
-        usergroupHandle: null,
-        homeChannelId: null,
-        directMessagesEnabled: null,
       },
     });
     assert.ok(prompts[1].full.includes('Slack Usergroup: "@ops-bot" → (cleared)'));
@@ -3609,12 +3442,9 @@ test("B-4: TUI Clear all then single-field edit expands explicit nulls and discl
     });
     ownerRef.current = ctx;
     await runEditResidentFlow(SYNTHETIC_IDS.resident, ctx, deps);
-    assert.deepEqual(updateCalls[2].presence, {
+    assert.deepEqual(updateCalls[2].config.presence, {
       slack: {
         mentionable: true,
-        usergroupHandle: null,
-        homeChannelId: null,
-        directMessagesEnabled: null,
       },
     });
   }
@@ -3652,12 +3482,13 @@ test("B-5: empty or whitespace masked secret input cancels with 0 approvals and 
     makeParsedExpert(),
     ctx,
     makeFlowDeps({
-      client: {
-        patchExpert: async () => {
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(makeParsedExpert()) },
+        "/cloud-experts/experts/update": () => {
           patchCalls += 1;
-          return makeParsedExpert({ resourceVersion: 8 });
+          return { expert: toRawExpert(makeParsedExpert({ resourceVersion: 8 })) };
         },
-      },
+      }).transport,
       ownerRef,
       epochRef,
     }),
@@ -3671,7 +3502,8 @@ test("B-6: __proto__ tag survives wire -> parseExpert/parseResident -> TUI edito
   assert.equal(Object.prototype.hasOwnProperty.call(wireTags, "__proto__"), true);
 
   // Expert round-trip
-  const parsedExpert = parseExpert(makeRawExpert({ config: { ...makeRawExpert().config, tags: wireTags } }));
+  const rawExpert = makeRawExpert({ config: { ...makeRawExpert().config, tags: wireTags } });
+  const parsedExpert = parseExpert(rawExpert);
   assert.equal(Object.prototype.hasOwnProperty.call(parsedExpert.config.tags, "__proto__"), true);
   assert.equal(parsedExpert.config.tags["__proto__"], "proto-val");
 
@@ -3697,19 +3529,20 @@ test("B-6: __proto__ tag survives wire -> parseExpert/parseResident -> TUI edito
     parsedExpert,
     expCtx,
     makeFlowDeps({
-      client: {
-        patchExpert: async (p) => {
-          patchCalls.push(p);
-          return parsedExpert;
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: rawExpert },
+        "/cloud-experts/experts/update": (body) => {
+          patchCalls.push(body);
+          return { expert: rawExpert };
         },
-      },
+      }).transport,
       ownerRef,
       epochRef,
     }),
   );
-  assert.equal(Object.prototype.hasOwnProperty.call(patchCalls[0].tags, "__proto__"), true);
-  assert.equal(patchCalls[0].tags["__proto__"], "proto-val");
-  assert.equal(patchCalls[0].tags.added, "ok");
+  assert.equal(Object.prototype.hasOwnProperty.call(patchCalls[0].config.tags, "__proto__"), true);
+  assert.equal(patchCalls[0].config.tags["__proto__"], "proto-val");
+  assert.equal(patchCalls[0].config.tags.added, "ok");
 
   // Resident round-trip
   const parsedResident = parseResident({
@@ -3745,20 +3578,20 @@ test("B-6: __proto__ tag survives wire -> parseExpert/parseResident -> TUI edito
     SYNTHETIC_IDS.resident,
     resCtx,
     makeFlowDeps({
-      client: {
-        getResident: async () => parsedResident,
-        updateResident: async (p) => {
-          updateCalls.push(p);
-          return parsedResident;
+      transport: makeFakeTransport({
+        "/cloud-residents/residents/get": { resident: toRawResident(parsedResident) },
+        "/cloud-residents/residents/update": (body) => {
+          updateCalls.push(body);
+          return { resident: toRawResident(parsedResident) };
         },
-      },
+      }).transport,
       ownerRef,
       epochRef,
     }),
   );
-  assert.equal(Object.prototype.hasOwnProperty.call(updateCalls[0].tags, "__proto__"), true);
-  assert.equal(updateCalls[0].tags["__proto__"], "proto-val");
-  assert.equal(updateCalls[0].tags.added, "ok");
+  assert.equal(Object.prototype.hasOwnProperty.call(updateCalls[0].config.tags, "__proto__"), true);
+  assert.equal(updateCalls[0].config.tags["__proto__"], "proto-val");
+  assert.equal(updateCalls[0].config.tags.added, "ok");
 });
 
 test("B-7: cosmos_manage_resident schema nullability parity with OMP host null-stripping", async () => {
@@ -3925,7 +3758,14 @@ test("B-9: { variables: null } yields empty envVarNames, 0 (none) disclosure, an
   await runEditExpert(
     expert,
     upsertCtx,
-    makeFlowDeps({ client: { patchExpert: async () => expert }, ownerRef, epochRef }),
+    makeFlowDeps({
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(expert) },
+        "/cloud-experts/experts/update": { expert: toRawExpert(expert) },
+      }).transport,
+      ownerRef,
+      epochRef,
+    }),
   );
   assert.ok(prompts[0].full.includes("Existing Env Vars: 0 (none)"));
 
@@ -3946,12 +3786,13 @@ test("B-9: { variables: null } yields empty envVarNames, 0 (none) disclosure, an
     expert,
     delCtx,
     makeFlowDeps({
-      client: {
-        patchExpert: async () => {
+      transport: makeFakeTransport({
+        "/cloud-experts/experts/get": { expert: toRawExpert(expert) },
+        "/cloud-experts/experts/update": () => {
           patchCalls += 1;
-          return expert;
+          return { expert: toRawExpert(expert) };
         },
-      },
+      }).transport,
       ownerRef,
       epochRef,
     }),
@@ -4014,14 +3855,17 @@ test("B-14: 121-char name rejected before approval in TUI create/edit Expert & R
   const epochRef = { current: 1 };
   let approveCalls = 0;
   let httpCalls = 0;
-  const client = {
-    getResident: async () => makeParsedResident(),
-    createExpert: async () => { httpCalls += 1; return makeParsedExpert(); },
-    patchExpert: async () => { httpCalls += 1; return makeParsedExpert(); },
-    createResident: async () => { httpCalls += 1; return makeParsedResident(); },
-    updateResident: async () => { httpCalls += 1; return makeParsedResident(); },
-  };
-  const deps = makeFlowDeps({ client, ownerRef, epochRef });
+  const deps = makeFlowDeps({
+    transport: makeFakeTransport({
+      "/cloud-residents/residents/get": { resident: toRawResident(makeParsedResident()) },
+      "/cloud-experts/experts/create": () => { httpCalls += 1; return { expert: toRawExpert(makeParsedExpert()) }; },
+      "/cloud-experts/experts/update": () => { httpCalls += 1; return { expert: toRawExpert(makeParsedExpert()) }; },
+      "/cloud-residents/residents/create": () => { httpCalls += 1; return { resident: toRawResident(makeParsedResident()) }; },
+      "/cloud-residents/residents/update": () => { httpCalls += 1; return { resident: toRawResident(makeParsedResident()) }; },
+    }).transport,
+    ownerRef,
+    epochRef,
+  });
 
   // Create Expert
   {
@@ -4643,14 +4487,12 @@ test("wave0 S2-3: base_image resident patch deep-merges vm_config/resources, pre
   const ownerRef = { current: null };
   const epochRef = { current: 1 };
   const uiPrompts = [];
-  const uiClient = {
-    getResident: async () => currentParsed,
-    updateResident: async () => currentParsed,
-    listSpaces: async () => ({ spaces: [] }),
-    listExperts: async () => ({ experts: [] }),
-  };
   const deps = makeFlowDeps({
-    client: uiClient,
+    transport: makeFakeTransport({
+      "/cloud-residents/residents/get": { resident: toRawResident(currentParsed) },
+      "/cloud-residents/residents/update": { resident: toRawResident(currentParsed) },
+      "/cloud-experts/experts/list": { experts: [] },
+    }).transport,
     ownerRef,
     epochRef,
     settings: makeSettings({ enableResidentLifecycleTools: true }),
@@ -4784,14 +4626,12 @@ test("wave0 A-8/A-12/A-13: mixed vm_config + stale daemon_vm_id agrees across wi
   const uiPrompts = [];
   const inputLabels = [];
   const selectSnapshots = [];
-  const uiClient = {
-    getResident: async () => mixedParsed,
-    updateResident: async () => mixedParsed,
-    listSpaces: async () => ({ spaces: [] }),
-    listExperts: async () => ({ experts: [] }),
-  };
   const deps = makeFlowDeps({
-    client: uiClient,
+    transport: makeFakeTransport({
+      "/cloud-residents/residents/get": { resident: toRawResident(mixedParsed) },
+      "/cloud-residents/residents/update": { resident: toRawResident(mixedParsed) },
+      "/cloud-experts/experts/list": { experts: [] },
+    }).transport,
     ownerRef,
     epochRef,
     settings: makeSettings({ enableResidentLifecycleTools: true }),

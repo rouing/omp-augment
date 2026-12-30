@@ -19,6 +19,7 @@ import {
   stripControlChars,
 } from "../../cosmos/client-core.ts";
 import { patchEventSource } from "../../cosmos/client/skills-triggers.ts";
+import { assertLinearGrowth, countCharReads } from "./helpers.mjs";
 
 // Dynamically assemble synthetic canaries so secret scanners stay clean.
 function synth(tag) {
@@ -61,18 +62,6 @@ function makeMulberry32(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-function medianMs(fn) {
-  fn();
-  const samples = [];
-  for (let i = 0; i < 3; i += 1) {
-    const t0 = performance.now();
-    fn();
-    samples.push(performance.now() - t0);
-  }
-  samples.sort((a, b) => a - b);
-  return samples[1];
 }
 
 function repeatToLength(chunk, targetLen) {
@@ -468,16 +457,65 @@ test("redaction: PEM scrubbing handles complete and truncated blocks without lea
   assert.equal(scrubSecretStrings(truncated).includes(body), false);
 });
 
-test("redaction: seeded idempotency and leak fuzz (~2,100 fragments)", () => {
+test("redaction: seeded idempotency and leak fuzz (100,000+ unique two-marker fragments)", () => {
   const rng = makeMulberry32(0x5eed1234);
   const canary = synth("FUZZ");
-  const headerKeys = ["Authorization", "Cookie", "x-api-key"];
+  const randTok = (tag, idx) => `${tag}_${idx.toString(36)}_${Math.floor(rng() * 0x100000000).toString(36)}`;
+  const pick = (arr) => arr[Math.floor(rng() * arr.length)];
+
+  const delims = [",", ";", "]", "}"];
+  const headerKeys = ["Authorization", "HTTP_AUTHORIZATION", "Cookie", "Set-Cookie", "HTTP_COOKIE", "cookies", "x-api-key"];
+  const legacyHeaderKeys = ["Authorization", "Cookie", "x-api-key"];
   const scalarKeys = ["token", "password", "secret", "api_key"];
   const allKeys = [...scalarKeys, "secrets", ...headerKeys];
   const seps = [": ", "=", ":\n", "=\n", "\u00A0: ", "\n  :\n"];
   const scalarIntros = ["", "Bearer ", "Bearer\u200B", "-bearer ", "!vault ", "&tag "];
   const headerIntros = ["", "Bearer ", "Basic ", "Bearer\u200B", "-bearer "];
   const allIntros = ["", "Bearer ", "Basic ", "Bearer\u200B", "-bearer ", "!vault ", "&tag "];
+  const pairPropKeys = ["name", "key"];
+  const pairSecretNames = ["API_TOKEN", "DB_PASSWORD", "SECRET_KEY", "AUTHORIZATION", "ACCESS_TOKEN"];
+
+  const eqTemplates = [
+    (k, s, c) => `${c}\n${k}=${s}\nstatus: ok`,
+    (k, s, c) => `${c} ${k}=${s} status=ok`,
+    (k, s, c) => `{"ctrl":"${c}","msg":"${k}=${s}"}`,
+    (k, s, c) => `[${c}, ${k}=${s}]`,
+    (k, s, c) => `["${c}","${k}=${s}"]`,
+  ];
+  const jsonTemplates = [
+    (k, s, c) => `{"${k}":"${s}","ctrl":"${c}"}`,
+    (k, s, c) => `{"ctrl":"${c}","${k}":"${s}"}`,
+    (k, s, c) => `{"outer":{"${k}":"${s}"},"ctrl":"${c}"}`,
+    (k, s, c) => `{\\"${k}\\":\\"${s}\\",\\"ctrl\\":\\"${c}\\"}`,
+  ];
+  const urlTemplates = [
+    (s, c, u, h) => `https://u${u}:${s}@host-${h}.example/p?c=${c}`,
+    (s, c, u, h) => `${c} https://u${u}:${s}@host-${h}.example/p`,
+    (s, c, u, h) => `amqp://u${u}:${s}@broker-${h}.example/${c}`,
+  ];
+  const pairTemplates = [
+    (nk, sn, s, c) => `{"${nk}":"${sn}","value":"${s}","ctrl":"${c}"}`,
+    (nk, sn, s, c) => `{"value":"${s}","${nk}":"${sn}","ctrl":"${c}"}`,
+    (nk, sn, s, c) => `{"outer":{"${nk}":"${sn}","value":"${s}"},"ctrl":"${c}"}`,
+    (nk, sn, s, c) => `{"outer":{"value":"${s}","${nk}":"${sn}"},"ctrl":"${c}"}`,
+    (nk, sn, s, c) => `{"body":"{\\"${nk}\\":\\"${sn}\\",\\"value\\":\\"${s}\\"}","ctrl":"${c}"}`,
+    (nk, sn, s, c) => `{"body":"{\\"value\\":\\"${s}\\",\\"${nk}\\":\\"${sn}\\"}","ctrl":"${c}"}`,
+  ];
+  const httpAuthTemplates = [
+    (s, c) => `HTTP_AUTHORIZATION: Basic ${s}\n${c}`,
+    (s, c) => `HTTP_AUTHORIZATION: Bearer ${s}\n${c}`,
+    (s, c) => `HTTP_AUTHORIZATION=${s}\n${c}`,
+    (s, c) => `{"HTTP_AUTHORIZATION":"${s}","ctrl":"${c}"}`,
+    (s, c) => `{"headers":{"HTTP_AUTHORIZATION":"Bearer ${s}"},"ctrl":"${c}"}`,
+  ];
+  const cookieTemplates = [
+    (s, c) => `Cookie: sid=1; session=${s}\n${c}`,
+    (s, c) => `Set-Cookie: session=${s}; HttpOnly; Path=/\n${c}`,
+    (s, c) => `cookies: a=1; session=${s}\n${c}`,
+    (s, c) => `cookies=${s}\n${c}`,
+    (s, c) => `{"cookies":"${s}","ctrl":"${c}"}`,
+    (s, c) => `{"headers":{"Cookie":"sid=1; session=${s}","Set-Cookie":"session=${s}; Path=/"},"ctrl":"${c}"}`,
+  ];
   const commonWrappers = [
     (k, s, i, v) => `${k}${s}${i}${v}`,
     (k, s, i, v) => `{"${k}": "${i}${v}", "status": "ok"}`,
@@ -503,20 +541,66 @@ test("redaction: seeded idempotency and leak fuzz (~2,100 fragments)", () => {
     (_s, _i, v) => `secrets: token=${v}`,
     (_s, _i, v) => `secrets: secrets: token=${v}`,
   ];
+  const benignControls = [
+    "ssh://git@git.synth.example/org/repo.git",
+    "git@git.synth.example:org/repo.git",
+    '{"name":"LOG_LEVEL","value":"info"}',
+    "https://example.com/status",
+    "status: ok\nregion: us-east-1",
+  ];
 
-  // Explicit nested-introducer idempotency probe.
+  // Explicit nested-introducer idempotency probe and benign controls.
   const nested = `secrets: secrets: token=${canary}`;
   const nestedOnce = scrubSecretStrings(nested);
   assert.equal(nestedOnce.includes(canary), false, `nested canary leaked: ${nestedOnce}`);
   assert.equal(scrubSecretStrings(nestedOnce), nestedOnce, "nested secrets idempotency failed");
+  for (const control of benignControls) {
+    assert.equal(scrubSecretStrings(control), control, `benign control altered: ${control}`);
+  }
 
-  const pick = (arr) => arr[Math.floor(rng() * arr.length)];
-  const count = 2100;
-  for (let idx = 0; idx < count; idx += 1) {
+  const targetedCount = 100_000;
+  const mixedCount = 20_000;
+  const uniqueInputs = new Set();
+
+  // Do not add `key: a,b` or `key=Bearer a,b` here: those intentionally keep `,b` today.
+  for (let idx = 0; idx < targetedCount; idx += 1) {
+    const prefix = randTok("p", idx);
+    const suffix = randTok("s", idx);
+    const control = randTok("ctrl", idx);
+    const secret = `${prefix}${pick(delims)}${suffix}`;
+    const bucket = idx % 6;
+    let sample;
+    if (bucket === 0) {
+      sample = pick(eqTemplates)(pick(scalarKeys), secret, control);
+    } else if (bucket === 1) {
+      sample = pick(jsonTemplates)(pick(scalarKeys), secret, control);
+    } else if (bucket === 2) {
+      sample = pick(urlTemplates)(secret, control, randTok("u", idx), randTok("h", idx));
+    } else if (bucket === 3) {
+      sample = pick(pairTemplates)(pick(pairPropKeys), pick(pairSecretNames), secret, control);
+    } else if (bucket === 4) {
+      sample = pick(httpAuthTemplates)(secret, control);
+    } else {
+      sample = pick(cookieTemplates)(secret, control);
+    }
+    uniqueInputs.add(sample);
+    const once = scrubSecretStrings(sample);
+    const twice = scrubSecretStrings(once);
+    assert.equal(once.includes(prefix), false, `fuzz #${idx} leaked prefix: ${sample} -> ${once}`);
+    assert.equal(once.includes(suffix), false, `fuzz #${idx} leaked suffix: ${sample} -> ${once}`);
+    assert.equal(once.includes(control), true, `fuzz #${idx} dropped control: ${sample} -> ${once}`);
+    assert.equal(twice, once, `fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
+  }
+
+  assert.ok(uniqueInputs.size >= 100_000, `expected >= 100,000 unique fuzz inputs, got ${uniqueInputs.size}`);
+
+  // Restored structural/YAML/ANSI/u2028/tag leak + idempotency loop (2,100 fragments).
+  const legacyCount = 2100;
+  for (let idx = 0; idx < legacyCount; idx += 1) {
     const bucket = idx % 3;
     let sample;
     if (bucket === 0) {
-      sample = pick(allWrappers)(pick(headerKeys), pick(seps), pick(headerIntros), canary);
+      sample = pick(allWrappers)(pick(legacyHeaderKeys), pick(seps), pick(headerIntros), canary);
     } else if (bucket === 1) {
       const sep = pick(seps);
       const intros = sep.includes("=")
@@ -528,13 +612,14 @@ test("redaction: seeded idempotency and leak fuzz (~2,100 fragments)", () => {
     }
     const once = scrubSecretStrings(sample);
     const twice = scrubSecretStrings(once);
-    assert.equal(once.includes(canary), false, `fuzz #${idx} leaked canary: ${sample} -> ${once}`);
-    assert.equal(twice, once, `fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
+    assert.equal(once.includes(canary), false, `legacy fuzz #${idx} leaked canary: ${sample} -> ${once}`);
+    assert.equal(twice, once, `legacy fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
   }
 
   // Unconstrained mixed fuzz: assert idempotency across arbitrary key/wrapper/intro combinations.
-  for (let idx = 0; idx < 500; idx += 1) {
-    const sample = pick(allWrappers)(pick(allKeys), pick(seps), pick(allIntros), canary);
+  for (let idx = 0; idx < mixedCount; idx += 1) {
+    const value = `${randTok("mp", idx)}${pick(delims)}${randTok("ms", idx)}`;
+    const sample = pick(allWrappers)(pick(allKeys), pick(seps), pick(allIntros), value);
     const once = scrubSecretStrings(sample);
     const twice = scrubSecretStrings(once);
     assert.equal(twice, once, `mixed fuzz #${idx} not idempotent: ${sample} -> ${once} -> ${twice}`);
@@ -772,7 +857,7 @@ test("redaction: Wave 1 Round 3 aligned fixes (P-1..P-4) and controls", () => {
   }
 });
 
-test("redaction: adversarial O(N) timing suite (64 KB < 10 ms, 256 KB linear scaling)", () => {
+test("redaction: adversarial O(N) scaling suite (16x equal-work CPU scaling)", async () => {
   const X = synth("TIME");
   const repeatIntact = (chunk, targetLen, tail = "") => {
     const avail = Math.max(0, targetLen - tail.length);
@@ -907,18 +992,12 @@ test("redaction: adversarial O(N) timing suite (64 KB < 10 ms, 256 KB linear sca
   ];
 
   for (const [label, build] of cases) {
-    const s64 = build(65_536);
-    const s256 = build(262_144);
-    const ms64 = medianMs(() => scrubSecretStrings(s64));
-    const ms256 = medianMs(() => scrubSecretStrings(s256));
-    // Uncontended 64 KB median is < 10 ms; allow 30 ms catastrophe ceiling under parallel `node --test` CPU load,
-    // with the 256 KB / 64 KB ratio strictly enforcing O(N) linear scaling.
-    assert.ok(ms64 < 30, `adversarial "${label}" took ${ms64.toFixed(2)}ms at 64 KB (expected < 30ms)`);
-    const ratio = ms256 / Math.max(ms64, 0.5);
-    assert.ok(ratio <= 8, `adversarial "${label}" scaled non-linearly: 64KB=${ms64.toFixed(2)}ms, 256KB=${ms256.toFixed(2)}ms (ratio ${ratio.toFixed(2)}x)`);
+    await assertLinearGrowth(`adversarial "${label}"`, (size) => {
+      const input = build(size);
+      return () => scrubSecretStrings(input);
+    }, 262_144);
   }
 
-  // Colliding object keys scaling gate: 1,500 -> 6,000 (4x) ratio <= 8x (avoids shared-runner wall-clock flakes).
   const makeColliding = (count) => {
     const obj = {};
     for (let i = 0; i < count; i += 1) {
@@ -926,14 +1005,12 @@ test("redaction: adversarial O(N) timing suite (64 KB < 10 ms, 256 KB linear sca
     }
     return obj;
   };
-  const colliding1500 = makeColliding(1_500);
-  const colliding6000 = makeColliding(6_000);
-  const ms1500 = medianMs(() => redactCosmosSecretObject(colliding1500));
-  const ms6000 = medianMs(() => redactCosmosSecretObject(colliding6000));
-  const objRatio = ms6000 / Math.max(ms1500, 0.5);
-  assert.ok(objRatio <= 8, `colliding object keys scaled non-linearly: 1500=${ms1500.toFixed(2)}ms, 6000=${ms6000.toFixed(2)}ms (ratio ${objRatio.toFixed(2)}x)`);
+  await assertLinearGrowth("colliding object keys", (count) => {
+    const obj = makeColliding(count);
+    return () => redactCosmosSecretObject(obj);
+  }, 8_000);
 
-  // Wider 64 KB -> 1 MB linearity gate (ratio <= 30) for N-7 / N-8 superlinear shapes.
+  // Wider 1 MB assertLinearGrowth (16x equal-work) + deterministic 64 KB -> 1 MB char-read gate for N-7 / N-8 superlinear shapes.
   const wideCases = [
     ["r2-decreasing-indent", (n) => {
       const d = Math.floor(Math.sqrt(n));
@@ -972,31 +1049,28 @@ test("redaction: adversarial O(N) timing suite (64 KB < 10 ms, 256 KB linear sca
   ];
 
   for (const [label, build] of wideCases) {
-    const s64 = build(65_536);
-    const s1m = build(1_048_576);
-    const ms64 = medianMs(() => scrubSecretStrings(s64));
-    const ms1m = medianMs(() => scrubSecretStrings(s1m));
-    const wideRatio = ms1m / Math.max(ms64, 0.5);
-    assert.ok(wideRatio <= 30, `adversarial "${label}" scaled non-linearly: 64KB=${ms64.toFixed(2)}ms, 1MB=${ms1m.toFixed(2)}ms (ratio ${wideRatio.toFixed(2)}x)`);
+    await assertLinearGrowth(`adversarial "${label}"`, (size) => {
+      const input = build(size);
+      return () => scrubSecretStrings(input);
+    }, 1_048_576);
+    const rates = [64 * 1024, 1024 * 1024].map((n) => {
+      const input = build(n);
+      return countCharReads(() => scrubSecretStrings(input)) / input.length;
+    });
+    const minRate = rates[0];
+    const maxRate = Math.max(...rates);
+    assert.ok(
+      maxRate <= minRate * 1.25,
+      `${label} non-linear charCodeAt reads/char (64 KB -> 1 MB): ${rates.map((r) => r.toFixed(2)).join(" / ")}`,
+    );
   }
 
   // Deterministic character-read linearity gate for R3-2 (A-2) across both modes; rejects O(N^1.5).
-  const countCharReads = (input, truncatedTail) => {
-    const orig = String.prototype.charCodeAt;
-    let reads = 0;
-    String.prototype.charCodeAt = function countedCharCodeAt(idx) {
-      reads += 1;
-      return orig.call(this, idx);
-    };
-    try {
-      scrubSecretStrings(input, { truncatedTail });
-    } finally {
-      String.prototype.charCodeAt = orig;
-    }
-    return reads / input.length;
-  };
   for (const truncatedTail of [false, true]) {
-    const rates = [16_384, 32_768, 65_536, 131_072].map((n) => countCharReads(buildR20Adjoined(n), truncatedTail));
+    const rates = [16_384, 32_768, 65_536, 131_072].map((n) => {
+      const input = buildR20Adjoined(n);
+      return countCharReads(() => scrubSecretStrings(input, { truncatedTail })) / input.length;
+    });
     const minRate = rates[0];
     const maxRate = Math.max(...rates);
     assert.ok(
@@ -1193,7 +1267,7 @@ test("wave0 round1 A-1/A-2/A-3: URL resume, eq bracket/comma values, authority p
   assert.equal(patOut.includes(X), false, `PAT canary leaked: ${patOut}`);
 });
 
-test("wave0 round1: linear scaling for repeated a://, a://[, https://u:, token=], and token=,", () => {
+test("wave0 round1: linear scaling for repeated a://, a://[, https://u:, token=], and token=,", async () => {
   const patterns = [
     ["a://", "a://"],
     ["a://[ ", "a://[ "],
@@ -1203,24 +1277,10 @@ test("wave0 round1: linear scaling for repeated a://, a://[, https://u:, token=]
     ["token=,", "token=,"],
   ];
   for (const [label, unit] of patterns) {
-    const small = unit.repeat(2_000);
-    const large = unit.repeat(16_000);
-    // Warm up JIT once.
-    scrubSecretStrings(unit.repeat(200));
-
-    const t0 = performance.now();
-    scrubSecretStrings(small);
-    const dtSmall = performance.now() - t0;
-
-    const t1 = performance.now();
-    scrubSecretStrings(large);
-    const dtLarge = performance.now() - t1;
-
-    const ratio = dtLarge / Math.max(dtSmall, 0.05);
-    assert.ok(
-      dtLarge < 500 && ratio < 20,
-      `non-linear scaling for ${label}: small=${dtSmall.toFixed(2)}ms large=${dtLarge.toFixed(2)}ms ratio=${ratio.toFixed(2)}`,
-    );
+    await assertLinearGrowth(`wave0 ${label}`, (count) => {
+      const input = unit.repeat(count);
+      return () => scrubSecretStrings(input);
+    }, 16_000);
   }
 });
 
@@ -1446,7 +1506,7 @@ test("wave2 round1 A-1: online pushdown JSON pair lexer handles brackets, escape
   }
 });
 
-test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending backslashes, and repeated '{'", () => {
+test("wave2 round1 A-1 & A-2: linear 16x equal-work scaling for predicate-prefix, descending backslashes, and repeated '{'", async () => {
   const scaleCanary = synth("SCALE_A1");
   const makeDescendingBs = (totalLen) => {
     const parts = [];
@@ -1465,50 +1525,42 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
       "predicate-prefix-zwsp",
       (n) => `${"a\u200B".repeat(Math.floor(n / 2))}token:}`,
       4_000,
-      16_000,
     ],
-    ["descending-backslashes", makeDescendingBs, 16_000, 64_000],
+    ["descending-backslashes", makeDescendingBs, 16_000],
     [
       "repeated-open-braces",
       (n) => `${"{".repeat(n)}{"name":"API_TOKEN","value":"${scaleCanary}"}`,
       16_000,
-      64_000,
     ],
     [
       "nested-unclosed-name-val",
       (n) => '{"name":"a'.repeat(Math.floor(n / 10)),
       16_000,
-      64_000,
     ],
     [
       "nested-unclosed-name-val-quotes",
       (n) => `${'{"name":"a'.repeat(Math.floor(n / 12))}${'" '.repeat(Math.floor(n / 12))}`,
       16_000,
-      64_000,
     ],
     [
       "eq-bool-delim-run-zwsp",
       (n) => `${"\u200Buse_".repeat(Math.floor(n / 8))}token=true${",".repeat(Math.floor(n / 2))}`,
       16_000,
-      64_000,
     ],
     [
       "eq-bool-delim-run-zwsp-quoted",
       (n) => `"${"\u200Buse_".repeat(Math.floor(n / 8))}token=true${",".repeat(Math.floor(n / 2))}"`,
       16_000,
-      64_000,
     ],
     [
       "eq-chain-marker-tail",
       (n) => `[${"token=".repeat(Math.floor(n / 6))},[REDACTED]`,
       16_000,
-      64_000,
     ],
     [
       "eq-chain-quote-tail",
       (n) => `[${"token=".repeat(Math.floor(n / 6))},'`,
       16_000,
-      64_000,
     ],
     [
       "quoted-escaped-key-zwsp",
@@ -1522,7 +1574,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         });
       },
       16_000,
-      64_000,
     ],
     [
       "quoted-marker-chain-zwsp",
@@ -1531,25 +1582,21 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `"${"\u200buse_".repeat(k)}authorization\\":true${"},[REDACTED_SECRET]".repeat(k)}"`;
       },
       16_000,
-      64_000,
     ],
     [
       "malformed-array-commas-with-bool",
       (n) => `${"[,".repeat(Math.floor(n / 2))}{"requires_authorization":true,"x":1}`,
       16_000,
-      64_000,
     ],
     [
       "malformed-array-escaped-nl-with-bool",
       (n) => `${"[\\n".repeat(Math.floor(n / 3))}{"requires_authorization":true,"x":1}`,
       16_000,
-      64_000,
     ],
     [
       "cookie-false-dirty",
       (n) => `${'{"cookie":false} '.repeat(Math.floor(n / 18))}${scaleCanary}`,
       64_000,
-      256_000,
       true,
     ],
     [
@@ -1559,7 +1606,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `"${"\u200buse_".repeat(k)}authorization":\n  true${"}".repeat(5 * k)}`;
       },
       16_000,
-      64_000,
       false,
     ],
     [
@@ -1569,7 +1615,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `${'{"value":'.repeat(k)}0${"]".repeat(6 * k)}`;
       },
       16_000,
-      64_000,
       true,
     ],
     [
@@ -1579,7 +1624,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `${'{"value":'.repeat(k)}0${" ".repeat(9 * k)}`;
       },
       16_000,
-      64_000,
       true,
     ],
     [
@@ -1589,7 +1633,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `{${Array.from({ length: k }, () => '"a":"Cookie: x"').join(",")}}`;
       },
       16_000,
-      64_000,
       false,
     ],
     [
@@ -1599,7 +1642,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `{${Array.from({ length: k }, () => '"a":"password: {"').join(",")}}`;
       },
       16_000,
-      64_000,
       false,
     ],
     [
@@ -1616,7 +1658,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `[${items.join(",")}]`;
       },
       16_000,
-      64_000,
       false,
     ],
     [
@@ -1633,7 +1674,6 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
         return `[${items.join(",")}]`;
       },
       16_000,
-      64_000,
       false,
     ],
     // R-1/R3-1: same-level permissive recovery string chain + trailing control chars / invalid escapes.
@@ -1641,37 +1681,27 @@ test("wave2 round1 A-1 & A-2: linear 4x scaling for predicate-prefix, descending
       "unclosed-str-chain-ctrl-tail",
       (n) => `${'{"a":"'.repeat(Math.floor(n / 12))}${"\n".repeat(Math.floor(n / 2))}`,
       16_000,
-      64_000,
       false,
     ],
     [
       "unclosed-str-chain-invalid-esc-tail",
       (n) => `${'{"a":"'.repeat(Math.floor(n / 12))}${"\\q".repeat(Math.floor(n / 4))}`,
       16_000,
-      64_000,
       false,
     ],
   ];
 
-  for (const [label, build, smallN, largeN, truncatedTail = false] of cases) {
-    const small = build(smallN);
-    const large = build(largeN);
+  for (const [label, build, smallN, truncatedTail = false] of cases) {
     const opts = truncatedTail ? { truncatedTail: true } : undefined;
-    // Warm up JIT once.
-    scrubSecretStrings(build(400), opts);
-    let out = "";
-    const dtSmall = medianMs(() => scrubSecretStrings(small, opts));
-    const dtLarge = medianMs(() => {
-      out = scrubSecretStrings(large, opts);
-    });
+    const largeN = 8 * smallN;
     if (label === "repeated-open-braces") {
+      const out = scrubSecretStrings(build(largeN), opts);
       assert.equal(out.includes(scaleCanary), false, `${label} leaked canary`);
     }
-    const ratio = dtLarge / Math.max(dtSmall, 0.2);
-    assert.ok(
-      ratio < 10,
-      `non-linear 4x scaling for ${label}: small=${dtSmall.toFixed(2)}ms large=${dtLarge.toFixed(2)}ms ratio=${ratio.toFixed(2)}`,
-    );
+    await assertLinearGrowth(`wave2 ${label}`, (size) => {
+      const input = build(size);
+      return () => scrubSecretStrings(input, opts);
+    }, largeN);
   }
 });
 

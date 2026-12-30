@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { arch, platform, release } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { arch, platform, release, tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   AUGMENT_LOOPBACK_CLIENT_ID,
@@ -221,6 +224,7 @@ test("runAugmentOAuthLogin loopback mode rejects error query param when state ma
 
 test("runAugmentOAuthLogin loopback mode ignores stray callbacks and malformed URLs until valid callback arrives", async () => {
   const statuses = [];
+  /** @type {Promise<void> | undefined} */
   let clientDone;
   const packed = await runAugmentOAuthLogin(
     {
@@ -1988,9 +1992,8 @@ test("total timeout emits Timeout and Transient flags", async () => {
   assert.notEqual(res.errorId & OMP_ERROR_FLAG.Transient, 0);
 });
 
-test("stalled-headers idle timeout retries once and finishes well before totalTimeoutMs", async () => {
+test("stalled-headers idle timeout retries once and emits timeout flags", async () => {
   let attempts = 0;
-  const startedAt = Date.now();
   const { params } = makeStreamParams(
     async (_url, init) => {
       attempts += 1;
@@ -2001,13 +2004,12 @@ test("stalled-headers idle timeout retries once and finishes well before totalTi
     { idleTimeoutMs: 25, totalTimeoutMs: 5000 },
   );
   const res = await streamAugmentChat(params);
-  const elapsedMs = Date.now() - startedAt;
   assert.equal(attempts, 2);
-  assert.ok(elapsedMs < 1000, `expected quick idle timeout, took ${elapsedMs}ms`);
   assert.equal(res.stopReason, "error");
   assert.notEqual(res.errorId & OMP_ERROR_FLAG.Timeout, 0);
   assert.notEqual(res.errorId & OMP_ERROR_FLAG.Transient, 0);
   assert.notEqual(res.errorId & OMP_ERROR_FLAG.RetriesExhausted, 0);
+  assert.match(res.errorMessage, /waiting for response headers/);
 });
 
 test("stalled non-2xx error bodies classify by HTTP status instead of timeout", async () => {
@@ -2215,41 +2217,74 @@ test("chunk text is emitted before a same-chunk TOOL_USE and kept when the tool 
   }
 });
 
-test("header idle timer is cleared once 200 headers arrive so healthy streams outlive idleTimeoutMs", async () => {
-  const { sink, params } = makeStreamParams(
-    async (_url, init) => {
-      const encoder = new TextEncoder();
-      let sent = 0;
-      const chunks = [
-        `${JSON.stringify({ text: "part1 " })}\n`,
-        `${JSON.stringify({ text: "part2", stop_reason: 1 })}\n`,
-      ];
-      const body = new ReadableStream({
-        async pull(controller) {
-          if (init?.signal?.aborted) {
-            controller.error(new Error("header idle timer leaked"));
-            return;
-          }
-          if (sent >= chunks.length) {
-            controller.close();
-            return;
-          }
-          await new Promise((r) => setTimeout(r, 20));
-          if (init?.signal?.aborted) {
-            controller.error(new Error("header idle timer leaked"));
-            return;
-          }
-          controller.enqueue(encoder.encode(chunks[sent]));
-          sent += 1;
-        },
-      });
-      return new Response(body, { status: 200 });
-    },
-    { idleTimeoutMs: 30, totalTimeoutMs: 1_000 },
-  );
-  const res = await streamAugmentChat(params);
-  assert.equal(res.stopReason, "stop");
-  assert.equal(sink.events.at(-1).message.content[0].text, "part1 part2");
+test("header idle timer is cleared once 200 headers arrive before response chunks are delivered", async () => {
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const scheduledHeaderTimers = [];
+  const clearedTimers = new Set();
+  const headerCleared = Promise.withResolvers();
+  let headerTimerId;
+  globalThis.setTimeout = function patchedSetTimeout(fn, delay, ...args) {
+    const id = origSetTimeout.call(this, fn, delay, ...args);
+    if (delay === 30) {
+      scheduledHeaderTimers.push(id);
+    }
+    return id;
+  };
+  globalThis.clearTimeout = function patchedClearTimeout(id) {
+    clearedTimers.add(id);
+    if (headerTimerId !== undefined && id === headerTimerId) {
+      headerCleared.resolve();
+    }
+    return origClearTimeout.call(this, id);
+  };
+  try {
+    const { sink, params } = makeStreamParams(
+      async (_url, init) => {
+        headerTimerId = scheduledHeaderTimers.at(-1);
+        if (init?.signal) {
+          const onAbort = () => headerCleared.reject(init.signal.reason ?? new Error("aborted"));
+          if (init.signal.aborted) onAbort();
+          else init.signal.addEventListener("abort", onAbort, { once: true });
+        }
+        const encoder = new TextEncoder();
+        let sent = 0;
+        const chunks = [
+          `${JSON.stringify({ text: "part1 " })}\n`,
+          `${JSON.stringify({ text: "part2", stop_reason: 1 })}\n`,
+        ];
+        const body = new ReadableStream({
+          async pull(controller) {
+            if (init?.signal?.aborted) {
+              controller.error(new Error("header idle timer leaked"));
+              return;
+            }
+            if (sent >= chunks.length) {
+              controller.close();
+              return;
+            }
+            await headerCleared.promise;
+            if (init?.signal?.aborted) {
+              controller.error(new Error("header idle timer leaked"));
+              return;
+            }
+            controller.enqueue(encoder.encode(chunks[sent]));
+            sent += 1;
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+      { idleTimeoutMs: 30, totalTimeoutMs: 1_000 },
+    );
+    const res = await streamAugmentChat(params);
+    assert.equal(res.stopReason, "stop");
+    assert.equal(sink.events.at(-1).message.content[0].text, "part1 part2");
+    assert.ok(headerTimerId !== undefined, "expected header idle timer to be scheduled");
+    assert.equal(clearedTimers.has(headerTimerId), true);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
 });
 
 test("RAW_RESPONSE fallback emits text when chunk.text and MAIN_TEXT_FINISHED are absent", async () => {
@@ -2502,4 +2537,186 @@ test("parseRetryAfterMs accepts RFC 9110 HTTP-dates in UTC and rejects malformed
   assert.equal(parseRetryAfterMs("Sundayish, 06 Nov 1994 08:49:37 GMT", now), undefined);
   assert.equal(parseRetryAfterMs("Sun, 06 Nov 1994 08:49:37 GMT (bogus)", now), undefined);
   assert.equal(parseRetryAfterMs("Sun, 06 Nov 1994 08:49:37", now), undefined);
+});
+
+test("runAugmentOAuthLogin loopback mode rejects on pre-aborted signal, in-flight abort, and timeout and closes server", async () => {
+  // Pre-aborted signal rejects before onAuth and leaves no listener behind.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let preAbortAuthCalled = false;
+  await assert.rejects(
+    () => runAugmentOAuthLogin(
+      {
+        signal: preAborted.signal,
+        onAuth: () => { preAbortAuthCalled = true; },
+        onPrompt: async () => "",
+      },
+      { mode: "loopback" },
+    ),
+    /Augment OAuth login aborted/,
+  );
+  assert.equal(preAbortAuthCalled, false);
+
+  // Abort while listening rejects cleanly and closes the loopback server.
+  const inFlight = new AbortController();
+  let abortRedirectUri = "";
+  const listeningGate = Promise.withResolvers();
+  const abortPromise = runAugmentOAuthLogin(
+    {
+      signal: inFlight.signal,
+      onAuth: (info) => {
+        abortRedirectUri = new URL(info.url).searchParams.get("redirect_uri") ?? "";
+        listeningGate.resolve();
+      },
+      onPrompt: async () => "",
+    },
+    { mode: "loopback", callbackTimeoutMs: 5_000 },
+  );
+  await listeningGate.promise;
+  assert.match(abortRedirectUri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+  inFlight.abort();
+  await assert.rejects(() => abortPromise, /Augment OAuth login aborted/);
+  await assert.rejects(() => fetch(abortRedirectUri));
+
+  // Loopback timeout rejects cleanly and closes the loopback server.
+  let timeoutRedirectUri = "";
+  await assert.rejects(
+    () => runAugmentOAuthLogin(
+      {
+        onAuth: (info) => {
+          timeoutRedirectUri = new URL(info.url).searchParams.get("redirect_uri") ?? "";
+        },
+        onPrompt: async () => "",
+      },
+      { mode: "loopback", callbackTimeoutMs: 10 },
+    ),
+    /Augment OAuth login timed out/,
+  );
+  assert.match(timeoutRedirectUri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+  await assert.rejects(() => fetch(timeoutRedirectUri));
+});
+
+test("runAugmentOAuthLogin auto mode detects SSH and headless Linux and respects AUGMENT_OAUTH_MODE overrides", async () => {
+  const detectMode = async (opts) => {
+    const controller = new AbortController();
+    let seenClientId = "";
+    await assert.rejects(
+      () => runAugmentOAuthLogin(
+        {
+          signal: controller.signal,
+          onAuth: (info) => {
+            seenClientId = new URL(info.url).searchParams.get("client_id") ?? "";
+            controller.abort();
+          },
+          onPrompt: async () => {
+            throw new Error("paste prompt sentinel");
+          },
+        },
+        opts,
+      ),
+      /Augment OAuth login aborted|paste prompt sentinel/,
+    );
+    return seenClientId === AUGMENT_PASTE_CLIENT_ID
+      ? "paste"
+      : seenClientId === AUGMENT_LOOPBACK_CLIENT_ID
+        ? "loopback"
+        : `unknown:${seenClientId}`;
+  };
+
+  assert.equal(await detectMode({ env: { SSH_CLIENT: "1.2.3.4 1234 22" }, platform: "darwin" }), "paste");
+  assert.equal(await detectMode({ env: { SSH_TTY: "/dev/pts/0" }, platform: "darwin" }), "paste");
+  assert.equal(await detectMode({ env: { SSH_CONNECTION: "1.2.3.4 1234 5.6.7.8 22" }, platform: "darwin" }), "paste");
+  assert.equal(await detectMode({ env: {}, platform: "linux" }), "paste");
+  assert.equal(await detectMode({ env: { DISPLAY: ":0" }, platform: "linux" }), "loopback");
+  assert.equal(await detectMode({ env: { WAYLAND_DISPLAY: "wayland-0" }, platform: "linux" }), "loopback");
+  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "paste", DISPLAY: ":0" }, platform: "linux" }), "paste");
+  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "loopback", SSH_CONNECTION: "1" }, platform: "linux" }), "loopback");
+  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "auto", SSH_TTY: "/dev/pts/0" }, platform: "darwin" }), "paste");
+  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "browser", SSH_TTY: "/dev/pts/0" }, platform: "darwin" }), "paste");
+  assert.equal(await detectMode({ env: { AUGMENT_OAUTH_MODE: "invalid", DISPLAY: ":0" }, platform: "linux" }), "loopback");
+  assert.equal(await detectMode({ mode: "loopback", env: { AUGMENT_OAUTH_MODE: "paste" }, platform: "linux" }), "loopback");
+
+  // Default process.env path with clean save/restore.
+  const keys = ["AUGMENT_OAUTH_MODE", "SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION", "DISPLAY", "WAYLAND_DISPLAY"];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    process.env.SSH_CLIENT = "127.0.0.1 2222 22";
+    assert.equal(await detectMode({ platform: "darwin" }), "paste");
+    delete process.env.SSH_CLIENT;
+    process.env.AUGMENT_OAUTH_MODE = "loopback";
+    assert.equal(await detectMode({ platform: "linux" }), "loopback");
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});
+
+test("provider/index.ts streamSimple emits immediate 401 AuthFailed error without fetch when credentials are missing or invalid", async () => {
+  const savedAuth = process.env.AUGMENT_SESSION_AUTH;
+  const savedHome = process.env.HOME;
+  const tempHome = mkdtempSync(join(tmpdir(), "omp-augment-home-"));
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  const streamStubSrc = [
+    "export const createAssistantMessageEventStream = () => {",
+    "  const events = [];",
+    "  const stream = { events, ended: false, push(ev) { events.push(ev); }, end() { stream.ended = true; } };",
+    "  return stream;",
+    "};",
+    "export const toolWireSchema = (t) => t;",
+  ].join("\n");
+  const errorStubSrc = `export const Flag = ${JSON.stringify(OMP_ERROR_FLAG)}; export const create = (...flags) => flags.reduce((id, f) => id | f, Flag.Class);`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "@oh-my-pi/pi-ai") {
+        return { url: `data:text/javascript,${encodeURIComponent(streamStubSrc)}`, shortCircuit: true };
+      }
+      if (specifier === "@oh-my-pi/pi-ai/error") {
+        return { url: `data:text/javascript,${encodeURIComponent(errorStubSrc)}`, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    delete process.env.AUGMENT_SESSION_AUTH;
+    process.env.HOME = tempHome;
+    globalThis.fetch = async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected fetch call");
+    };
+    const mod = await import("../provider/index.ts?test=missing-creds");
+    const providers = [];
+    mod.default({
+      setLabel: () => {},
+      registerProvider: (name, config) => providers.push({ name, config }),
+    });
+    assert.equal(providers.length, 1);
+    const { config } = providers[0];
+    assert.equal("apiKey" in config, false);
+
+    for (const options of [{}, { apiKey: "not-valid-json" }]) {
+      const stream = config.streamSimple({ id: "synth-model" }, { messages: [] }, options);
+      assert.equal(stream.ended, true);
+      assert.deepEqual(stream.events.map((e) => e.type), ["start", "error"]);
+      assert.equal(stream.events[1].reason, "error");
+      assert.equal(
+        stream.events[1].error.errorMessage,
+        "Missing or invalid Augment credentials. Run `omp login augment` or set AUGMENT_SESSION_AUTH.",
+      );
+      assert.equal(stream.events[1].error.errorStatus, 401);
+      assert.equal(stream.events[1].error.errorId, createErrorId(OMP_ERROR_FLAG.AuthFailed));
+    }
+    assert.equal(fetchCalls, 0);
+  } finally {
+    hooks.deregister();
+    globalThis.fetch = origFetch;
+    if (savedAuth === undefined) delete process.env.AUGMENT_SESSION_AUTH;
+    else process.env.AUGMENT_SESSION_AUTH = savedAuth;
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    rmSync(tempHome, { recursive: true, force: true });
+  }
 });
