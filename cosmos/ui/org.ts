@@ -533,7 +533,7 @@ async function handleProjectAction(
 }
 
 /**
- * Interactive picker for Cosmos Projects (create, inspect, update, link/unlink agents, delete).
+ * Interactive picker for Cosmos Projects (inspect, create, add agent, remove agent, delete).
  */
 export async function browseProjects(
   deps: CosmosUiFlowDeps,

@@ -85,7 +85,6 @@ export interface ManageSkillsInput {
   readonly params: Record<string, unknown>;
 }
 
-/** Discriminated result union returned by `manageSkillsMutationSpec`. */
 export type ManageSkillsResult =
   | {
       readonly action: "create";
@@ -105,7 +104,6 @@ export interface ManageTriggersInput {
   readonly params: Record<string, unknown>;
 }
 
-/** Discriminated result union returned by `manageTriggersMutationSpec`. */
 export type ManageTriggersResult =
   | { readonly action: "create_event_source"; readonly eventSource: CosmosEventSource }
   | { readonly action: "patch_event_source"; readonly eventSource: CosmosEventSource }
@@ -118,7 +116,6 @@ export interface ManageWebhookInput {
   readonly canShowSecret?: () => boolean;
 }
 
-/** Discriminated result union returned by `manageWebhookMutationSpec`. */
 export type ManageWebhookResult =
   | { readonly action: "create"; readonly result: CreateWebhookResult }
   | { readonly action: "update"; readonly webhook: CosmosWebhook };

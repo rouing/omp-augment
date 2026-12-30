@@ -1313,7 +1313,8 @@ async function finalizeAttempt(
 
 /**
  * Streams `POST <tenantURL>/chat-stream` over strict NDJSON with idle/total timeouts, bounded retries,
- * and OMP event sink emission. Resolves with a terminal {@link AugmentStreamResult} and always ends `params.sink`.
+ * and OMP event sink emission. Resolves and ends `params.sink` for handled terminal outcomes; may reject
+ * without touching the sink on preflight validation errors (such as invalid `creds.tenantURL`) or unexpected setup failures.
  */
 export async function streamAugmentChat(
   params: StreamAugmentChatParams,

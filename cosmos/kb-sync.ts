@@ -2,7 +2,7 @@
  * @module cosmos/kb-sync
  * Async local Knowledge Base sync with recursive dead-lock claims, digest-bound approval,
  * and identity-checked atomic directory swaps.
- * Depends on `client-core` and `types`; enforces path containment and refuses symlink/root/home targets.
+ * Depends on `client-core`, `types`, and `uploads` (`isStrictlyInsideDir`); enforces path containment and refuses symlink/root/home targets.
  */
 
 import { createHash, randomUUID } from "node:crypto";

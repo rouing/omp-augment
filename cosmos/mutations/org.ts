@@ -59,7 +59,6 @@ export interface ManageOrgInput {
   readonly params: Record<string, unknown>;
 }
 
-/** Discriminated result union returned by `manageOrgMutationSpec`. */
 export type ManageOrgResult =
   | { readonly action: "create_space" | "update_space"; readonly space: CosmosSpace }
   | {

@@ -8,11 +8,11 @@
 export const MAX_VFS_PATH_CHARS = 1_024;
 /** Chunk size in bytes for streaming VFS uploads. */
 export const VFS_UPLOAD_CHUNK_BYTES = 256 * 1024;
-/** Overall transfer timeout in milliseconds for VFS upload/download streams (10 min). */
+/** Overall transfer timeout in milliseconds for VFS upload streams (10 min). */
 export const VFS_TRANSFER_TIMEOUT_MS = 600_000;
 /** Character cap for text reads returned to LLM tools. */
 export const MAX_VFS_LLM_READ_CHARS = 32_000;
-/** Hard byte cap for binary VFS reads (10 MiB). */
+/** Hard byte cap for VFS file uploads (10 MiB). */
 export const MAX_VFS_BINARY_READ_BYTES = 10 * 1024 * 1024;
 /** Hard aggregate byte cap for a Knowledge Base snapshot sync (50 MiB). */
 export const MAX_KB_SYNC_TOTAL_BYTES = 50 * 1024 * 1024;

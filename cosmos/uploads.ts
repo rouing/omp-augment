@@ -41,7 +41,7 @@ export const MAX_IMAGES_PER_TURN = 5;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Maximum byte size for a local file upload (25 MiB). */
 export const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
-/** Per-artifact HTTP DELETE timeout in milliseconds during failure cleanup. */
+/** Per-artifact `deleteHostedArtifact` POST cleanup timeout in milliseconds during failure cleanup. */
 export const CLEANUP_DELETE_TIMEOUT_MS = 5_000;
 /** Default signed PUT upload timeout in milliseconds. */
 export const DEFAULT_UPLOAD_PUT_TIMEOUT_MS = 120_000;
@@ -864,7 +864,7 @@ export async function readLocalFileForLlmUpload(
   }
 }
 
-/** Best-effort DELETE for each non-empty artifact ID (5s timeout each); returns IDs that failed cleanup. */
+/** Best-effort `deleteHostedArtifact` POST cleanup for each non-empty artifact ID (5s timeout each); returns IDs that failed cleanup. */
 export async function cleanupUploadedArtifacts(
   transport: CosmosTransport,
   artifactIds: readonly string[],

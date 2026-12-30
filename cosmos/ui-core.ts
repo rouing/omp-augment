@@ -85,7 +85,7 @@ export const MAX_FOOTER_NAME_CHARS = 32;
 export const MAX_FOOTER_MODEL_CHARS = 48;
 /** Maximum character length for detail card descriptions. */
 export const MAX_DESCRIPTION_CHARS = 600;
-/** Minimum item count before pickers enable interactive filtering by default. */
+/** Pickers offer a pre-filter prompt when the item count exceeds this value. */
 export const DEFAULT_FILTER_THRESHOLD = 10;
 export const NO_EDITOR_WARNING = "Structured editing requires ctx.ui.editor; value left unchanged.";
 /** Sentinel disabling interactive filtering regardless of list size. */
@@ -112,7 +112,7 @@ const SAFE_FS_ERROR_CODES: ReadonlySet<string> = new Set([
   "EWOULDBLOCK",
 ]);
 
-/** Returns an allowlisted safe filesystem error code (`EINVAL`/`EMFILE`/`ENFILE`/`EAGAIN`/`EWOULDBLOCK`), or `fallback`. */
+/** Returns an allowlisted safe POSIX filesystem error code from SAFE_FS_ERROR_CODES, or fallback. */
 export function getSafeFsErrorCode(err: unknown, fallback = "read error"): string {
   const code =
     err && typeof err === "object" && "code" in err && typeof err.code === "string" ? err.code : "";
@@ -349,7 +349,7 @@ export interface CosmosStatusFormatOptions {
   activeSubagents?: readonly string[];
 }
 
-// Resolves the effective UI Space filter from the per-instance override or configured defaultSpaceId.
+/** Resolves the effective UI Space filter from the per-instance override or configured defaultSpaceId. */
 export function resolveUiSpaceId(
   settings: Pick<CosmosSettings, "defaultSpaceId">,
   runtime: Pick<CosmosUiRuntime, "getSelectedSpaceId">,
@@ -983,7 +983,7 @@ export interface PromptStructuredEditorOptions {
   readonly promptStyle?: boolean;
 }
 
-// Opens ctx.ui.editor with a control-stripped prefill and never falls back to ctx.ui.input.
+/** Opens ctx.ui.editor with a control-stripped prefill and never falls back to ctx.ui.input. */
 export async function promptStructuredEditor(
   ctx: CosmosCommandContextLike,
   title: string,
@@ -1528,7 +1528,7 @@ export async function requestMaskedSecretInput(
   return { ok: true, value: raw };
 }
 
-/** Options for {@link showEphemeralSecretOnce}; when `exportPath` is set, writes atomically with mode `0600`. */
+/** Options for {@link showEphemeralSecretOnce}; when `exportPath` is set, creates the file exclusively at mode `0600` (`O_CREAT|O_EXCL|O_NOFOLLOW`). */
 export interface ShowEphemeralSecretOnceOptions {
   title: string;
   secret: string;
@@ -1736,7 +1736,7 @@ function buildEphemeralSecretPageLayout(params: {
 }
 
 /**
- * Displays a newly issued secret once via `ctx.ui.custom` or exports it atomically with mode `0600`.
+ * Displays a newly issued secret once via `ctx.ui.custom` or exports it via exclusive file creation at mode `0600` (`O_CREAT|O_EXCL|O_NOFOLLOW`).
  * Requires an interactive TUI main session and never accepts `pi`.
  */
 export async function showEphemeralSecretOnce(

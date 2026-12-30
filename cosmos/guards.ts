@@ -347,7 +347,7 @@ export async function syncCosmosActiveTools(
   return next;
 }
 
-/** Layer 2 `tool_call` guard: blocks non-main, non-TUI, and disabled opt-in calls for registered Cosmos tools. */
+/** Read tools require a main session; all other tiers require an interactive TUI main session plus any opt-in setting. */
 export function checkCosmosToolCall(
   toolName: string,
   ctx: CosmosExtensionContextLike | undefined,

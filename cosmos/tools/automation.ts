@@ -3,8 +3,8 @@
  * Tool registrations for workflows, webhooks, integrations, skills, and triggers.
  *
  * Layer boundary: acyclic over `client-core`, `client/automation`, `format`,
- * `mutations/automation`, `tools-shared`, and `types` (no runtime import of
- * `client.ts`, `tools.ts`, or `ui.ts`).
+ * `mutations/automation`, `tools-shared`, `types`, and `ui-core` (ephemeral secret display)
+ * (no runtime import of `client.ts`, `tools.ts`, or `ui.ts`).
  */
 
 import { REDACTED_VALUE } from "../client-core.ts";

@@ -1,7 +1,8 @@
 /**
  * @module cosmos/format
- * Untrusted remote-content framing, approval-prompt disclosure formatting, secret-scrubbed
- * transcript rendering, and branch attachment state reconstruction for Cosmos.
+ * Untrusted remote-content framing, approval-prompt disclosure formatting, bounded
+ * control-sanitized untrusted-framed transcript rendering (without secret scrubbing;
+ * distinct from explicitly scrubbed metadata/cards), and branch attachment state reconstruction for Cosmos.
  * Security invariant: remote content is framed inside untrusted headers/footers with forged markers neutralized.
  */
 
@@ -984,7 +985,7 @@ export function formatSessionTranscript(
   };
 }
 
-/** Frames remote skill files inside untrusted headers/footers, enforcing `maxCharsPerFile` (default 8,000) and `maxTotalChars` (default 32,000). */
+/** Frames remote skill files inside untrusted headers/footers; `maxCharsPerFile` (default 8,000) and `maxTotalChars` (default 32,000) bound the body budget (clamped to 0) while fixed framing headers/footers are still emitted. */
 export function formatUntrustedSkillFiles(
   files: readonly CosmosSkillFile[],
   opts: { maxCharsPerFile?: number; maxTotalChars?: number } = {},
@@ -1058,7 +1059,7 @@ function renderUntrustedEventPayload(payloadJson: string): string {
   }
 }
 
-/** Scrubs, strips control chars, neutralizes markers, and frames a remote event JSON payload within `maxChars` (default 4,000). */
+/** Scrubs, strips control chars, neutralizes markers, and frames a remote event JSON payload; `maxChars` (default 4,000) bounds the body budget (clamped to 0) while fixed framing headers/footers are still emitted. */
 export function formatUntrustedEventPayload(
   payloadJson: string,
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
@@ -1071,7 +1072,7 @@ export function formatUntrustedEventPayload(
   return assembleUntrustedFrame(UNTRUSTED_EVENT_HEADER, body, UNTRUSTED_EVENT_FOOTER);
 }
 
-/** Redacts secret keys, strips control chars, neutralizes markers, and frames trigger configuration JSON within `maxChars` (default 4,000). */
+/** Redacts secret keys, strips control chars, neutralizes markers, and frames trigger configuration JSON; `maxChars` (default 4,000) bounds the body budget (clamped to 0) while fixed framing headers/footers are still emitted. */
 export function formatUntrustedTriggerConfig(
   config: Record<string, unknown>,
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
@@ -1088,7 +1089,7 @@ export function formatUntrustedTriggerConfig(
   return assembleUntrustedFrame(UNTRUSTED_TRIGGER_HEADER, body, UNTRUSTED_TRIGGER_FOOTER);
 }
 
-/** Decodes `content` as strict UTF-8 (flagging binary payloads), optionally scrubs secrets, and frames it as untrusted VFS text within `meta.maxChars`. */
+/** Decodes `content` as strict UTF-8 (flagging binary payloads), optionally scrubs secrets, and frames it as untrusted VFS text; `meta.maxChars` bounds the body budget (clamped to 0) while fixed framing headers/footers and binary/empty-content placeholders are still emitted. */
 export function formatUntrustedVfsText(
   content: Uint8Array,
   meta: {
@@ -1161,7 +1162,7 @@ function formatUntrustedCommentMeta(event: CosmosVfsCommentEvent): string {
   return `- ${parts.join(" ")}`;
 }
 
-/** Neutralizes and frames remote VFS comment events within `maxChars` (default `MAX_VFS_LLM_READ_CHARS`). */
+/** Neutralizes and frames remote VFS comment events; `maxChars` (default `MAX_VFS_LLM_READ_CHARS`) bounds the body budget (clamped to 0) while fixed framing headers/footers and empty-content placeholders are still emitted. */
 export function formatUntrustedVfsComments(
   events: readonly CosmosVfsCommentEvent[],
   maxChars = MAX_VFS_LLM_READ_CHARS,
@@ -1217,7 +1218,7 @@ export function formatUntrustedVfsComments(
   return assembleUntrustedFrame(UNTRUSTED_VFS_COMMENTS_HEADER, body, UNTRUSTED_VFS_COMMENTS_FOOTER);
 }
 
-/** Summarizes and frames a KB snapshot preview within `opts.maxChars` and `opts.maxItems`, reporting truncation and omitted file counts. */
+/** Summarizes and frames a KB snapshot preview with `opts.maxItems`; `opts.maxChars` bounds the body budget (clamped to 0) while fixed framing headers/footers and empty-content placeholders are still emitted. Reports truncation and omitted file counts. */
 export function formatUntrustedKbPreview(
   snapshot: CosmosKbPreview,
   opts?: { readonly maxChars?: number; readonly maxItems?: number },

@@ -73,9 +73,8 @@ export type MutationStep<TIn extends readonly unknown[], TOut> = (
 ) => Promise<TOut>;
 
 /**
- * Approval-ready mutation plan.
- * Discriminated union: omitting `afterApplied` is valid only when `dispatch` returns `TResult`;
- * whenever `TApplied !== TResult`, `afterApplied` is required at compile time.
+ * Approval-ready mutation plan: either direct `dispatch` returning `TResult` (no `afterApplied`),
+ * or two-phase `dispatch` returning `TApplied` followed by `afterApplied` producing `TResult`.
  */
 export type PreparedCosmosMutation<TResult, TApplied = TResult> = PreparedMutationBase &
   (

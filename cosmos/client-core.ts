@@ -215,11 +215,13 @@ export class CosmosApiError extends Error {
   }
 }
 
-// Strict classification order:
-// 1. notDispatched -> not applied (never sent)
-// 2. MUTATION_REJECTED at any status (e.g. 2xx success:false or 502) -> rejected
-// 3. fromServer HTTP 4xx (except 408/429) -> rejected
-// 4. Everything else -> ambiguous
+/**
+ * Strict classification order:
+ * 1. `notDispatched` -> not applied (never sent)
+ * 2. `MUTATION_REJECTED` at any status (e.g. 2xx `success:false` or 502) -> rejected
+ * 3. `fromServer` HTTP 4xx (except 408/429) -> rejected
+ * 4. Everything else -> ambiguous
+ */
 export function isExplicitRejectionError(err: unknown): boolean {
   if (!(err instanceof CosmosApiError)) return false;
   if (err.notDispatched === true) return true;
@@ -353,7 +355,7 @@ export function parseSpace(raw: unknown): CosmosSpace {
   };
 }
 
-// Extracts only env-var names so secret values never enter memory, prompts, or transcripts.
+/** Extracts only env-var names so secret values never enter memory, prompts, or transcripts. */
 export function extractEnvVarNames(raw: unknown): string[] {
   const names = new Set<string>();
   const add = (candidate: unknown): void => {
@@ -1066,7 +1068,7 @@ export function requireSingleLineText(
   return validateSingleLine(raw, field, endpoint, { required: true, maxChars });
 }
 
-/** Validates an optional single-line string (optional `maxChars` cap); returns `""` when absent. */
+/** Validates a single-line string that may be blank (optional maxChars cap); returns the trimmed value. Throws INVALID_INPUT for non-strings, including undefined. */
 export function validateSingleLineText(
   raw: unknown,
   field: string,

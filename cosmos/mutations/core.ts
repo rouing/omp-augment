@@ -112,12 +112,10 @@ export interface StartResidentMutationInput {
   readonly initialMessage?: string;
 }
 
-/** Input for `stopResidentMutationSpec`. */
 export interface StopResidentMutationInput {
   readonly residentId: string;
 }
 
-/** Input for `renameSessionMutationSpec`. */
 export interface RenameSessionMutationInput {
   readonly agentId: string;
   readonly newName: string;
@@ -134,7 +132,6 @@ export interface DeleteSessionMutationInput {
   readonly agentId: string;
 }
 
-/** Discriminated input union for `sessionOpsMutationSpec`. */
 export type SessionOpsMutationInput =
   | { readonly action: "pin"; readonly agentId: string }
   | { readonly action: "unpin"; readonly agentId: string }
@@ -161,7 +158,6 @@ export type SessionOpsMutationInput =
       readonly requestId?: string;
     };
 
-/** Discriminated result union returned by `sessionOpsMutationSpec`. */
 export type SessionOpsMutationResult =
   | { readonly action: "pin"; readonly agentId: string; readonly pinned: true }
   | { readonly action: "unpin"; readonly agentId: string; readonly pinned: false }
