@@ -2550,7 +2550,6 @@ test("wave7/w6r3: startCosmosSubagent frames CosmosApiError remoteDetail once wi
   const startedMid = await startCosmosSubagent({
     mode: "attach",
     agent: baseAgent,
-    initialMessages: [],
     settings: makeSettings(),
     getOwnerContext: () => ownerCtx,
     getSessionEpoch: () => 1,
@@ -3315,7 +3314,17 @@ test("wave2 S1A-8 & P1-Omit-1: oversized newest message preserves final reply bl
     { forceTotalTruncated: true },
   );
   assert.equal(forced.totalTruncated, true);
-  assert.equal(forced.formatted.includes("[older messages omitted to fit size/message cap]"), true);
+  assert.equal(forced.formatted.includes("[some messages omitted to fit size/message cap]"), true);
+  assert.equal(forced.formatted.includes("[older messages omitted"), false);
+  const localClip = formatSessionTranscript(
+    [
+      { id: "m1", role: "assistant", text: "old", blocks: [{ kind: "text", text: "old" }] },
+      { id: "m2", role: "assistant", text: "new", blocks: [{ kind: "text", text: "new" }] },
+    ],
+    { maxMessages: 1 },
+  );
+  assert.equal(localClip.totalTruncated, true);
+  assert.equal(localClip.formatted.includes("[older messages omitted to fit size/message cap]"), true);
 });
 
 test("wave2 S1A-7, S1A-Ctx-1 & S1A-Ctx-2: redaction markers, empty vm_config, and error classification", async () => {

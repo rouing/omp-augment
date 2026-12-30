@@ -148,6 +148,7 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
       settled: false,
       timedOut: false,
       aborted: false,
+      unknownStateCutoff: false,
       transcript: "",
       truncatedCount: 0,
       totalTruncated: false,
@@ -176,7 +177,10 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
     const formatted = formatSessionTranscript(pollResult.newMessages, {
       maxMessages: opts.settings.defaultListLimit,
       maxCharsPerBlock: opts.settings.transcriptMaxCharsPerBlock,
+      forceTotalTruncated: pollResult.newMessagesTruncated,
     });
+    const vmStatus = cleanMetadata(pollResult.vmStatus);
+    const vmErrorMessage = cleanMetadata(pollResult.vmErrorMessage);
     return makeJsonResult({
       agentId: displayAgentId,
       ...baseExtra,
@@ -185,6 +189,9 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
       settled: pollResult.settled,
       timedOut: pollResult.timedOut,
       aborted: pollResult.aborted,
+      unknownStateCutoff: pollResult.unknownStateCutoff,
+      ...(vmStatus ? { vmStatus } : {}),
+      ...(vmErrorMessage ? { vmErrorMessage } : {}),
       transcript: formatted.formatted,
       truncatedCount: formatted.truncatedCount,
       totalTruncated: formatted.totalTruncated,
@@ -197,6 +204,7 @@ async function finishTurn(opts: FinishTurnOptions): Promise<CosmosToolResult> {
       settled: false,
       timedOut: false,
       aborted: Boolean(opts.pollSignal?.aborted),
+      unknownStateCutoff: false,
       transcript: "",
       truncatedCount: 0,
       totalTruncated: false,
@@ -226,6 +234,7 @@ function createFinishCreatedSession<TSchema, TObject extends TSchema>(
         settled: false,
         timedOut: false,
         aborted: true,
+        unknownStateCutoff: false,
         transcript: "",
         truncatedCount: 0,
         totalTruncated: false,
@@ -791,6 +800,7 @@ async function presentSubagentLaunchResult(
       settled: false,
       timedOut: false,
       aborted: true,
+      unknownStateCutoff: false,
       transcript: "",
       truncatedCount: 0,
       totalTruncated: false,
@@ -823,6 +833,7 @@ async function presentSubagentLaunchResult(
       settled: false,
       timedOut: false,
       aborted: true,
+      unknownStateCutoff: false,
       transcript: "",
       truncatedCount: 0,
       totalTruncated: false,

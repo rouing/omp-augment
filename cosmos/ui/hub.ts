@@ -6,7 +6,7 @@ import {
   sanitizeForDisplay,
   type CosmosTransport,
 } from "../client-core.ts";
-import { getAgent, getMessages } from "../client/agents.ts";
+import { getAgent } from "../client/agents.ts";
 import { cleanOneLine } from "../format.ts";
 import {
   assertMainSession,
@@ -785,7 +785,7 @@ export function createCosmosCommandHandlerCore(
     if (opts.syncAttachmentBase) {
       let refreshedName: string | undefined;
       let refreshedModel: string | undefined;
-      if (opts.refreshMetadataOnSettle || !opts.syncAttachmentBase.agentName || !opts.syncAttachmentBase.model) {
+      if (!pollResult.unknownStateCutoff && (opts.refreshMetadataOnSettle || !opts.syncAttachmentBase.agentName || !opts.syncAttachmentBase.model)) {
         try {
           const latestAgent = await getAgent(opts.transport, opts.agentId, opts.signal);
           if (!opts.signal.aborted) {
@@ -1191,19 +1191,12 @@ export function createCosmosCommandHandlerCore(
         const transport = await getTransport(ctx, settings);
         const agent = await getAgent(transport, validAgentId, opSignal);
         if (opSignal.aborted) return;
-        const recentRes = await getMessages(transport, {
-          agentId: agent.agentId,
-          limit: settings.defaultListLimit,
-          signal: opSignal,
-        }).catch(() => undefined);
-        if (opSignal.aborted) return;
         await runOpenAsSubagent(agent, {
           deps: flowDeps,
           ctx,
           opSignal,
           transport,
           settings,
-          initialMessages: recentRes?.messages,
         });
         return;
       }

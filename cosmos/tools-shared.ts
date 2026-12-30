@@ -1316,7 +1316,7 @@ export function summarizeSession(agent: CosmosAgent, messageCount?: number) {
     ...(agent.archived !== undefined ? { archived: agent.archived } : {}),
     ...(agent.createdAt !== undefined ? { createdAt: cleanMetadata(agent.createdAt) } : {}),
     ...(agent.updatedAt !== undefined ? { updatedAt: cleanMetadata(agent.updatedAt) } : {}),
-    ...(agent.vmStatus !== undefined ? { vmStatus: cleanMetadata(agent.vmStatus) } : {}),
+    ...(agent.vmStatus !== undefined ? { vmStatus: cleanMetadata(scrubSecretStrings(agent.vmStatus)) } : {}),
     ...(vmErrorMessage !== undefined ? { vmErrorMessage } : {}),
     ...(messageCount !== undefined ? { messageCount } : {}),
   };

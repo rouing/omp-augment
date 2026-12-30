@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import {
   sanitizeCosmosErrorMessage,
   sanitizeForDisplay,
+  scrubSecretStrings,
   type CosmosTransport,
 } from "../client-core.ts";
 import {
@@ -34,6 +35,7 @@ import {
   clipTextToBudget,
   formatApprovalPrompt,
   formatSessionTranscript,
+  neutralizeUntrustedMarkers,
   type ApprovalPromptField,
 } from "../format.ts";
 import {
@@ -156,10 +158,12 @@ export async function promptMessage(
 export function summarizeTranscriptForUi(
   messages: readonly CosmosMessage[],
   settings: CosmosSettings,
+  forceTotalTruncated = false,
 ): string {
   const formatted = formatSessionTranscript(messages, {
     maxMessages: Math.min(MAX_DETAIL_TRANSCRIPT_MESSAGES, settings.defaultListLimit),
     maxCharsPerBlock: settings.transcriptMaxCharsPerBlock,
+    forceTotalTruncated,
   });
   return formatted.formatted;
 }
@@ -268,6 +272,19 @@ export function setPollingFooter(
   ctx.ui?.setStatus?.("cosmos", text);
 }
 
+function formatUnknownCutoffDetail(pollResult: CosmosPollResult): string {
+  const parts: string[] = [];
+  if (pollResult.vmStatus) {
+    const cleaned = neutralizeUntrustedMarkers(cleanOneLine(scrubSecretStrings(pollResult.vmStatus), "", 120));
+    if (cleaned) parts.push(`vmStatus: ${cleaned}`);
+  }
+  if (pollResult.vmErrorMessage) {
+    const cleaned = neutralizeUntrustedMarkers(cleanOneLine(scrubSecretStrings(pollResult.vmErrorMessage), "", 240));
+    if (cleaned) parts.push(`vmError: ${cleaned}`);
+  }
+  return parts.length > 0 ? ` (${parts.join("; ")})` : "";
+}
+
 export function postCosmosPollOutcome(
   pi: CosmosCommandApiLike,
   ctx: CosmosCommandContextLike,
@@ -276,32 +293,49 @@ export function postCosmosPollOutcome(
   pollResult: CosmosPollResult,
   settings: CosmosSettings,
 ): void {
+  const displayId = cleanOneLine(agentId);
   if (pollResult.newMessages.length > 0 && typeof pi.sendMessage === "function") {
+    const body = formatCosmosReplyBody(pollResult.newMessages, settings);
+    const content = pollResult.newMessagesTruncated ? `${body}\n\n(some messages were omitted)` : body;
     pi.sendMessage(
       {
         customType: "cosmos-reply",
-        content: formatCosmosReplyBody(pollResult.newMessages, settings),
+        content,
         display: true,
         excludeFromContext: true,
         details: { label: cleanOneLine(label || agentId, agentId, MAX_LABEL_CHARS), agentId, status: pollResult.status },
       },
       { triggerTurn: false },
     );
+    if (pollResult.unknownStateCutoff) {
+      ctx.ui?.notify?.(
+        `Stopped polling ${displayId} after consecutive UNKNOWN status responses${formatUnknownCutoffDetail(pollResult)}. Partial reply posted above.`,
+        "warning",
+      );
+      return;
+    }
     if (pollResult.timedOut) {
       ctx.ui?.notify?.(
-        `Timed out waiting for ${cleanOneLine(agentId)} (last status: ${pollResult.status}). Partial reply posted above.`,
+        `Timed out waiting for ${displayId} (last status: ${pollResult.status}). Partial reply posted above.`,
         "warning",
       );
     }
     return;
   }
-  const statusNote = pollResult.timedOut
-    ? `Timed out waiting for ${cleanOneLine(agentId)} (last status: ${pollResult.status}).`
-    : `Cosmos session ${cleanOneLine(agentId)} reached ${pollResult.status}.`;
-  const summary = pollResult.newMessages.length > 0
-    ? `\n${summarizeTranscriptForUi(pollResult.newMessages, settings)}`
+  const isWarning = pollResult.unknownStateCutoff || pollResult.timedOut;
+  let statusNote = `Cosmos session ${displayId} reached ${pollResult.status}.`;
+  if (pollResult.unknownStateCutoff) {
+    statusNote = `Stopped polling ${displayId} after consecutive UNKNOWN status responses${formatUnknownCutoffDetail(pollResult)}.`;
+  } else if (pollResult.timedOut) {
+    statusNote = `Timed out waiting for ${displayId} (last status: ${pollResult.status}).`;
+  }
+  const emptySummary = pollResult.newMessagesTruncated
+    ? "\nNo new reply observed (some messages were omitted)."
     : "\nNo new reply observed.";
-  ctx.ui?.notify?.(`${statusNote}${summary}`, pollResult.timedOut ? "warning" : "info");
+  const summary = pollResult.newMessages.length > 0
+    ? `\n${summarizeTranscriptForUi(pollResult.newMessages, settings, pollResult.newMessagesTruncated)}`
+    : emptySummary;
+  ctx.ui?.notify?.(`${statusNote}${summary}`, isWarning ? "warning" : "info");
 }
 
 interface AttachedTurnLock {
@@ -709,7 +743,6 @@ export interface OpenAsSubagentOptions {
   ctx: CosmosCommandContextLike;
   opSignal: AbortSignal;
   expertName?: string;
-  initialMessages?: readonly CosmosMessage[];
   transport?: CosmosTransport;
   settings?: CosmosSettings;
 }
@@ -778,7 +811,6 @@ export async function runOpenAsSubagent(
     expertName: opts.expertName,
     transport,
     settings,
-    initialMessages: opts.initialMessages,
     getOwnerContext: opts.deps.runtime.getOwnerContext,
     getSessionEpoch: opts.deps.runtime.getSessionEpoch,
     getLifecycleSignal: () => opts.deps.runtime.getLifecycleSignal(),

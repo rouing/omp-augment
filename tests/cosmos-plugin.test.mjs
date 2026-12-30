@@ -5241,9 +5241,14 @@ test("cosmos/wave3: startCosmosSubagent attach mode handles idle and omits onFol
   const termRes = await startCosmosSubagent({
     mode: "attach",
     agent: makeAgent({ status: "TERMINATED" }),
-    transport: makeMockClient(),
+    transport: makeMockClient({
+      getMessages: async () => ({
+        messages: [makeMessage("a-term", "assistant", "Done forever")],
+        hasNext: false,
+        hasNewer: false,
+      }),
+    }),
     settings: makeSettings(),
-    initialMessages: [makeMessage("a-term", "assistant", "Done forever")],
     getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: termHost.startAgent }),
     getSessionEpoch: () => 0,
   });
@@ -5288,7 +5293,6 @@ test("cosmos/wave3: subagent auth gates operator, peer approval/denial/broadcast
     agent: makeAgent({ status: "IDLE" }),
     transport: client,
     settings: makeSettings({ pollIntervalSeconds: 1 }),
-    initialMessages: [makeMessage("a0", "assistant", "Initial")],
     getOwnerContext: () => ownerCtx,
     getSessionEpoch: () => epoch,
   });
@@ -6139,6 +6143,9 @@ test("cosmos/wave3: attached composer shape width invariants, syncAttachedCompos
   assert.equal(host.startedRecords.length, 1);
   assert.equal(host.startedRecords[0].closed, false);
   await host.startedRecords[0].runPromise;
+  const subagentMsgCalls = rtClient.calls.filter((c) => c.endpoint === "/cloud-agents/agents/get-messages");
+  assert.equal(subagentMsgCalls.length, 1);
+  assert.equal(subagentMsgCalls[0].args[0].limit, 100);
   await rtMock.state.hooks.get("session_switch")[0]({}, rtCtx);
   assert.equal(host.startedRecords[0].closed, true);
 });
@@ -6175,9 +6182,14 @@ test("cosmos/wave3 reviews: tracker cleanup, attach TERMINATED close, session-sw
     const res = await startCosmosSubagent({
       mode: "attach",
       agent: makeAgent({ status: "TERMINATED" }),
-      client: makeMockClient(),
+      transport: makeMockClient({
+        getMessages: async () => ({
+          messages: [makeMessage("t1", "assistant", "Done")],
+          hasNext: false,
+          hasNewer: false,
+        }),
+      }),
       settings: makeSettings(),
-      initialMessages: [makeMessage("t1", "assistant", "Done")],
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
       tracker,
@@ -6756,24 +6768,35 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
       agent: makeAgent({ status: "PROCESSING" }),
       transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
-      initialMessages: [],
       getOwnerContext: () => ({ agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent }),
       getSessionEpoch: () => 0,
     });
     assert.equal(res.supported, true);
     await host.startedRecords[0].runPromise;
-    assert.equal(getMessagesCalls, 3);
+    assert.equal(getMessagesCalls, 4);
   }
 
   // R3-1 Case 1 & Case 2: Follow-up "continue" + mid-turn "continue" before first echo (IDLE on poll 1),
   // plus a third "continue" sent during the re-poll before the second echo arrives.
   {
     const host = makeStartAgentHost();
+    let bootstrapped = false;
     let followPoll = 0;
     const ownerCtx = { agent: { kind: "main" }, hasUI: true, mode: "tui", startAgent: host.startAgent };
     const client = makeMockClient({
       getAgent: async () => makeAgent({ status: "IDLE" }),
       getMessages: async () => {
+        if (!bootstrapped) {
+          bootstrapped = true;
+          return {
+            messages: [
+              makeMessage("u-init", "user", "init"),
+              makeMessage("a-init", "assistant", "init reply"),
+            ],
+            hasNext: false,
+            hasNewer: false,
+          };
+        }
         followPoll += 1;
         if (followPoll === 1) {
           // Case 1: send mid-turn "continue" before poll 1 returns u-c1/a-c1 with IDLE.
@@ -6827,7 +6850,6 @@ test("cosmos/wave3 round2b regressions: reopen expert disclosure, kill during fo
       agent: makeAgent({ status: "IDLE" }),
       transport: client,
       settings: makeSettings({ pollIntervalSeconds: 1 }),
-      initialMessages: [makeMessage("u-init", "user", "init"), makeMessage("a-init", "assistant", "init reply")],
       getOwnerContext: () => ownerCtx,
       getSessionEpoch: () => 0,
     });

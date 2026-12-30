@@ -328,6 +328,11 @@ export interface CosmosPollResult {
   settled: boolean;
   aborted: boolean;
   timedOut: boolean;
+  unknownStateCutoff: boolean;
+  messagesTruncated: boolean;
+  newMessagesTruncated: boolean;
+  vmStatus?: string;
+  vmErrorMessage?: string;
   messages: CosmosMessage[];
   newMessages: CosmosMessage[];
 }

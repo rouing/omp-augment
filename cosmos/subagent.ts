@@ -16,23 +16,32 @@ import type {
   ExtensionAgentStarted,
   ExtensionContext,
 } from "@oh-my-pi/pi-coding-agent";
-import { CosmosApiError, sanitizeErrorSnippet, type CosmosTransport } from "./client-core.ts";
+import {
+  CosmosApiError,
+  MAX_AGENT_NAME_CHARS,
+  sanitizeErrorSnippet,
+  scrubSecretStrings,
+  type CosmosTransport,
+} from "./client-core.ts";
 import { getMessages, listWorkerSessions, sendMessage } from "./client/agents.ts";
 import { getExpert } from "./client/experts.ts";
 import {
   DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK,
+  buildActionApprovalPrompt,
   cleanOneLine,
   clipBlock,
   clipTextToBudget,
-  formatApprovalPrompt,
   formatSessionTranscript,
+  neutralizeUntrustedMarkers,
   sanitizeBlock,
+  type ApprovalPromptField,
 } from "./format.ts";
 import {
   isInteractiveTuiMainSession,
   requestOneShotApproval,
   type CosmosExtensionContextLike,
 } from "./guards.ts";
+import { buildExpertLaunchDisclosureFields } from "./mutations/types.ts";
 import { pollAgentUntilSettled } from "./poller.ts";
 import type { CosmosSettings } from "./settings.ts";
 import { combineSignals, formatErrorMessage, neutralizeText } from "./tools-shared.ts";
@@ -43,12 +52,17 @@ import {
   type CosmosContentBlock,
   type CosmosExpert,
   type CosmosMessage,
+  type CosmosPollResult,
+  type CosmosRoutingTarget,
   type CosmosSubagentHandleInfo,
 } from "./types.ts";
 
-const SUBAGENT_POLL_TIMEOUT_MS = 2_147_483_647;
+// Fixed poll window independent of settings.defaultListLimit (which may be as low as 5).
+export const SUBAGENT_POLL_MESSAGE_LIMIT = 100;
+const SUBAGENT_OMISSION_NOTICE = `[messages omitted to fit ${SUBAGENT_POLL_MESSAGE_LIMIT}-message poll window]`;
 const SUBAGENT_MAX_RETRYABLE_ERRORS = 5;
 const MID_TURN_IDLE_POLLS = 3;
+const PEER_MESSAGE_ACTION_LABEL = "Cosmos Subagent Peer Message";
 const MAX_SUBAGENT_NAME_CHARS = 32;
 const SUBAGENT_SUMMARY_MAX_MESSAGES = 50;
 const MAX_WORKER_FOOTER_LINKS = 20;
@@ -93,16 +107,14 @@ export interface ConvertCosmosMessagesOptions {
   transcriptMaxCharsPerBlock?: number;
 }
 
-function makeZeroUsage(): CosmosExtensionAssistantMessage["usage"] {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
+const ZERO_USAGE: CosmosExtensionAssistantMessage["usage"] = Object.freeze({
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }),
+});
 
 function messageDedupKey(msg: CosmosMessage): string {
   if (msg.id.length > 0) return msg.id;
@@ -318,37 +330,37 @@ function buildRawToolArgs(inputJson: string, maxChars: number): Record<string, u
 
 // Parse raw JSON before clipping so valid payloads keep structure and \u001b escapes are sanitized after decode.
 function parseToolCallArguments(inputJson: string, maxChars: number): Record<string, unknown> {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(inputJson);
-    if (isRecord(parsed)) {
-      const truncKey = pickTruncatedMarkerKey(parsed);
-      const truncEntryLen = `,${JSON.stringify(truncKey)}:true`.length;
-      const reserve = maxChars >= truncEntryLen + 4 ? truncEntryLen : 0;
-      const budget: JsonBudget = { remaining: Math.max(0, maxChars - reserve), truncated: false };
-      const result = sanitizeAndClipJsonValue(parsed, budget);
-      if (isRecord(result)) {
-        if (budget.truncated) {
-          const finalKey = Object.prototype.hasOwnProperty.call(result, truncKey)
-            ? uniqueObjectKey(result, "_truncated", "_truncated\0marker")
-            : truncKey;
-          const finalEntryLen = `,${JSON.stringify(finalKey)}:true`.length;
-          if (JSON.stringify(result).length + finalEntryLen <= maxChars) {
-            Object.defineProperty(result, finalKey, {
-              value: true,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
-          }
-        }
-        return result;
-      }
-      return maxChars >= TRUNCATED_FIELD_RESERVE + 1 ? { _truncated: true } : {};
-    }
-    return buildRawToolArgs(inputJson, maxChars);
+    parsed = JSON.parse(inputJson);
   } catch {
     return buildRawToolArgs(inputJson, maxChars);
   }
+  if (!isRecord(parsed)) return buildRawToolArgs(inputJson, maxChars);
+
+  const truncKey = pickTruncatedMarkerKey(parsed);
+  const truncEntryLen = `,${JSON.stringify(truncKey)}:true`.length;
+  const reserve = maxChars >= truncEntryLen + 4 ? truncEntryLen : 0;
+  const budget: JsonBudget = { remaining: Math.max(0, maxChars - reserve), truncated: false };
+  const result = sanitizeAndClipJsonValue(parsed, budget);
+  if (!isRecord(result)) {
+    return maxChars >= TRUNCATED_FIELD_RESERVE + 1 ? { _truncated: true } : {};
+  }
+  if (budget.truncated) {
+    const finalKey = Object.prototype.hasOwnProperty.call(result, truncKey)
+      ? uniqueObjectKey(result, "_truncated", "_truncated\0marker")
+      : truncKey;
+    const finalEntryLen = `,${JSON.stringify(finalKey)}:true`.length;
+    if (JSON.stringify(result).length + finalEntryLen <= maxChars) {
+      Object.defineProperty(result, finalKey, {
+        value: true,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return result;
 }
 
 function sanitizeAndClipBlock(block: CosmosContentBlock, maxChars: number): CosmosContentBlock | null {
@@ -376,6 +388,114 @@ function toToolResultMessage(
     isError: block.isError,
     timestamp,
   };
+}
+
+function convertUserMessage(
+  msg: CosmosMessage,
+  maxCharsPerBlock: number,
+  toolNameByCallId: ReadonlyMap<string, string>,
+  timestamp: number,
+): CosmosExtensionAgentMessage[] {
+  const parts: string[] = [];
+  const toolResults: CosmosExtensionToolResultMessage[] = [];
+  for (const block of msg.blocks) {
+    const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
+    if (!clean) continue;
+    if (clean.kind === "text") {
+      if (clean.text.length > 0) parts.push(clean.text);
+      continue;
+    }
+    if (clean.kind === "external_event") {
+      parts.push(formatExternalEvent(clean));
+      continue;
+    }
+    if (clean.kind === "tool_result" && block.kind === "tool_result") {
+      toolResults.push(toToolResultMessage(clean, block.toolUseId, toolNameByCallId, timestamp));
+    }
+  }
+  const out: CosmosExtensionAgentMessage[] = [...toolResults];
+  const content = msg.blocks.length > 0
+    ? parts.join("\n\n")
+    : sanitizeAndClipText(msg.text, maxCharsPerBlock);
+  if (content.length > 0) {
+    out.push({ role: "user", content, timestamp });
+  }
+  return out;
+}
+
+function convertAssistantMessage(
+  msg: CosmosMessage,
+  model: string,
+  maxCharsPerBlock: number,
+  toolNameByCallId: Map<string, string>,
+  timestamp: number,
+): CosmosExtensionAgentMessage[] {
+  const content: CosmosExtensionAssistantBlock[] = [];
+  const toolResults: CosmosExtensionToolResultMessage[] = [];
+  let hasToolCalls = false;
+
+  for (const block of msg.blocks) {
+    if (block.kind === "tool_use") {
+      const sanitizedMeta = sanitizeBlock({ ...block, inputJson: "" }, true, true);
+      if (!sanitizedMeta || sanitizedMeta.kind !== "tool_use") continue;
+      const toolName = sanitizedMeta.toolName || "cosmos_tool";
+      const toolUseId = block.toolUseId.length > 0 ? cleanToolId(block.toolUseId) : "";
+      if (toolUseId.length > 0) toolNameByCallId.set(toolUseId, toolName);
+      content.push({
+        type: "toolCall",
+        id: toolUseId,
+        name: toolName,
+        arguments: parseToolCallArguments(block.inputJson, maxCharsPerBlock),
+      });
+      hasToolCalls = true;
+      continue;
+    }
+    const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
+    if (!clean) continue;
+    if (clean.kind === "text") content.push({ type: "text", text: clean.text });
+    else if (clean.kind === "thinking") content.push({ type: "thinking", thinking: clean.content });
+    else if (clean.kind === "tool_result" && block.kind === "tool_result") {
+      toolResults.push(toToolResultMessage(clean, block.toolUseId, toolNameByCallId, timestamp));
+    } else if (clean.kind === "external_event") {
+      content.push({ type: "text", text: formatExternalEvent(clean) });
+    }
+  }
+
+  if (content.length === 0 && msg.text.length > 0) {
+    const fallbackText = sanitizeAndClipText(msg.text, maxCharsPerBlock);
+    if (fallbackText.length > 0) content.push({ type: "text", text: fallbackText });
+  }
+  const out: CosmosExtensionAgentMessage[] = [];
+  if (content.length > 0) {
+    out.push({
+      role: "assistant",
+      content,
+      api: "augment-chat",
+      provider: "augment",
+      model,
+      usage: ZERO_USAGE,
+      stopReason: hasToolCalls ? "toolUse" : "stop",
+      timestamp,
+    });
+  }
+  out.push(...toolResults);
+  return out;
+}
+
+function convertToolMessage(
+  msg: CosmosMessage,
+  maxCharsPerBlock: number,
+  toolNameByCallId: ReadonlyMap<string, string>,
+  timestamp: number,
+): CosmosExtensionToolResultMessage[] {
+  const out: CosmosExtensionToolResultMessage[] = [];
+  for (const block of msg.blocks) {
+    if (block.kind !== "tool_result") continue;
+    const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
+    if (!clean || clean.kind !== "tool_result") continue;
+    out.push(toToolResultMessage(clean, block.toolUseId, toolNameByCallId, timestamp));
+  }
+  return out;
 }
 
 // Converts Cosmos messages into OMP ExtensionAgentMessage entries, deduplicating by ID/hash and
@@ -408,107 +528,9 @@ export function convertCosmosMessagesToExtensionMessages(
 
     const role = msg.role.toLowerCase();
     const timestamp = parseTimestamp(msg.createdAt);
-
-    if (role === "user") {
-      const parts: string[] = [];
-      const toolResults: CosmosExtensionToolResultMessage[] = [];
-      for (const block of msg.blocks) {
-        const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
-        if (!clean) continue;
-        if (clean.kind === "text") {
-          if (clean.text.length > 0) parts.push(clean.text);
-          continue;
-        }
-        if (clean.kind === "external_event") {
-          parts.push(formatExternalEvent(clean));
-          continue;
-        }
-        if (clean.kind === "tool_result" && block.kind === "tool_result") {
-          toolResults.push(toToolResultMessage(clean, block.toolUseId, opts.toolNameByCallId, timestamp));
-        }
-      }
-      out.push(...toolResults);
-      const content = msg.blocks.length > 0
-        ? parts.join("\n\n")
-        : sanitizeAndClipText(msg.text, maxCharsPerBlock);
-      if (content.length > 0) {
-        out.push({ role: "user", content, timestamp });
-      }
-      continue;
-    }
-
-    if (role === "assistant") {
-      const content: CosmosExtensionAssistantBlock[] = [];
-      const toolResults: CosmosExtensionToolResultMessage[] = [];
-      let hasToolCalls = false;
-
-      for (const block of msg.blocks) {
-        if (block.kind === "tool_use") {
-          const sanitizedMeta = sanitizeBlock({ ...block, inputJson: "" }, true, true);
-          if (!sanitizedMeta || sanitizedMeta.kind !== "tool_use") continue;
-          const toolName = sanitizedMeta.toolName || "cosmos_tool";
-          const toolUseId = block.toolUseId.length > 0 ? cleanToolId(block.toolUseId) : "";
-          if (toolUseId.length > 0) {
-            opts.toolNameByCallId.set(toolUseId, toolName);
-          }
-          content.push({
-            type: "toolCall",
-            id: toolUseId,
-            name: toolName,
-            arguments: parseToolCallArguments(block.inputJson, maxCharsPerBlock),
-          });
-          hasToolCalls = true;
-          continue;
-        }
-        const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
-        if (!clean) continue;
-        if (clean.kind === "text") {
-          content.push({ type: "text", text: clean.text });
-          continue;
-        }
-        if (clean.kind === "thinking") {
-          content.push({ type: "thinking", thinking: clean.content });
-          continue;
-        }
-        if (clean.kind === "tool_result" && block.kind === "tool_result") {
-          toolResults.push(toToolResultMessage(clean, block.toolUseId, opts.toolNameByCallId, timestamp));
-          continue;
-        }
-        if (clean.kind === "external_event") {
-          content.push({ type: "text", text: formatExternalEvent(clean) });
-        }
-      }
-
-      if (content.length === 0 && msg.text.length > 0) {
-        const fallbackText = sanitizeAndClipText(msg.text, maxCharsPerBlock);
-        if (fallbackText.length > 0) {
-          content.push({ type: "text", text: fallbackText });
-        }
-      }
-      if (content.length > 0) {
-        out.push({
-          role: "assistant",
-          content,
-          api: "augment-chat",
-          provider: "augment",
-          model,
-          usage: makeZeroUsage(),
-          stopReason: hasToolCalls ? "toolUse" : "stop",
-          timestamp,
-        });
-      }
-      out.push(...toolResults);
-      continue;
-    }
-
-    if (role === "tool") {
-      for (const block of msg.blocks) {
-        if (block.kind !== "tool_result") continue;
-        const clean = sanitizeAndClipBlock(block, maxCharsPerBlock);
-        if (!clean || clean.kind !== "tool_result") continue;
-        out.push(toToolResultMessage(clean, block.toolUseId, opts.toolNameByCallId, timestamp));
-      }
-    }
+    if (role === "user") out.push(...convertUserMessage(msg, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
+    else if (role === "assistant") out.push(...convertAssistantMessage(msg, model, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
+    else if (role === "tool") out.push(...convertToolMessage(msg, maxCharsPerBlock, opts.toolNameByCallId, timestamp));
   }
 
   return out;
@@ -569,8 +591,6 @@ export interface StartCosmosSubagentOptions {
   expertName?: string;
   transport: CosmosTransport;
   settings: CosmosSettings;
-  initialMessages?: readonly CosmosMessage[];
-  previousMessageIds?: ReadonlySet<string>;
   hasInitialMessage?: boolean;
   getOwnerContext: () => CosmosStartAgentContextLike | undefined;
   getSessionEpoch: () => number;
@@ -652,12 +672,183 @@ function wrapSubagentError(err: unknown): unknown {
   return err instanceof CosmosApiError ? new Error(formatErrorMessage(err)) : err;
 }
 
+interface SubagentState {
+  readonly opts: StartCosmosSubagentOptions;
+  readonly originEpoch: number;
+  readonly isAttachedTerminated: boolean;
+  readonly pollIntervalMs: number;
+  readonly seenIds: Set<string>;
+  readonly toolNameByCallId: Map<string, string>;
+  readonly allKnownMessageIds: Set<string>;
+  readonly observedUserMessageKeys: Set<string>;
+  readonly midTurnInFlight: Set<Promise<void>>;
+  readonly expectedEchoCounts: Map<string, number>;
+  currentAgent: CosmosAgent;
+  latestMessages: CosmosMessage[];
+  started: CosmosExtensionAgentStarted | undefined;
+  permanentlyClosed: boolean;
+  closeScheduled: boolean;
+  turnActive: boolean;
+  activeTurnId: number;
+  activeTurnSignal: AbortSignal | undefined;
+  pendingMidTurnSend: PendingMidTurnSend | null;
+  messagesTruncated: boolean;
+}
+
+function decrementExpectedEcho(expectedEchoCounts: Map<string, number>, normalizedText: string): void {
+  const pending = expectedEchoCounts.get(normalizedText);
+  if (pending === undefined) return;
+  if (pending <= 1) expectedEchoCounts.delete(normalizedText);
+  else expectedEchoCounts.set(normalizedText, pending - 1);
+}
+
+function isSessionStale(state: SubagentState): boolean {
+  return state.opts.getSessionEpoch() !== state.originEpoch;
+}
+
+function recordObservedMessages(state: SubagentState, messages: readonly CosmosMessage[]): void {
+  for (const msg of messages) {
+    if (msg.role.toLowerCase() === "user") {
+      const key = messageDedupKey(msg);
+      if (!state.observedUserMessageKeys.has(key)) {
+        state.observedUserMessageKeys.add(key);
+        decrementExpectedEcho(state.expectedEchoCounts, getUserMessageText(msg));
+      }
+    }
+    if (msg.id.length > 0) state.allKnownMessageIds.add(msg.id);
+  }
+  if (messages.length > 0) state.latestMessages = [...messages];
+}
+
+function markPermanentlyClosed(state: SubagentState, turnId?: string): void {
+  state.permanentlyClosed = true;
+  const id = state.started?.id ?? turnId;
+  if (id) state.opts.tracker?.remove(id);
+}
+
+// Invariant: markPermanentlyClosed runs synchronously so admission rejects immediately,
+// while handle.close() is deferred via setImmediate so <id>.md persists before close cancels the turn.
+function scheduleClose(state: SubagentState, turnId?: string): void {
+  markPermanentlyClosed(state, turnId);
+  if (state.closeScheduled) return;
+  state.closeScheduled = true;
+  setImmediate(() => {
+    const handle = state.started;
+    if (!handle) return;
+    state.opts.tracker?.remove(handle.id);
+    void handle.close().catch(() => {});
+  });
+}
+
+function appendConverted(
+  state: SubagentState,
+  turn: CosmosExtensionAgentRunContext,
+  messages: readonly CosmosMessage[],
+  status: CosmosAgentStatus,
+): void {
+  const converted = convertCosmosMessagesToExtensionMessages(messages, {
+    seenIds: state.seenIds,
+    status,
+    model: state.currentAgent.model,
+    toolNameByCallId: state.toolNameByCallId,
+    transcriptMaxCharsPerBlock: state.opts.settings.transcriptMaxCharsPerBlock,
+  });
+  if (converted.length > 0) turn.append(converted);
+}
+
+function setSubagentStatus(state: SubagentState, status: CosmosAgentStatus): void {
+  if (status === state.currentAgent.status) return;
+  state.currentAgent = { ...state.currentAgent, status };
+  state.opts.onAgentUpdate?.(state.currentAgent);
+  if (state.started) state.opts.tracker?.updateStatus(state.started.id, status);
+}
+
+async function drainMidTurn(state: SubagentState): Promise<void> {
+  while (state.midTurnInFlight.size > 0) {
+    await Promise.allSettled([...state.midTurnInFlight]);
+  }
+}
+
+function formatUnknownStateCutoffError(
+  pollResult: CosmosPollResult,
+  messagesTruncated: boolean,
+): Error {
+  const details: string[] = [];
+  if (pollResult.vmStatus) {
+    const cleaned = neutralizeUntrustedMarkers(
+      cleanOneLine(scrubSecretStrings(pollResult.vmStatus), "", 120),
+    );
+    if (cleaned) details.push(`vmStatus=${cleaned}`);
+  }
+  if (pollResult.vmErrorMessage) {
+    const cleaned = neutralizeUntrustedMarkers(
+      cleanOneLine(scrubSecretStrings(pollResult.vmErrorMessage), "", 500),
+    );
+    if (cleaned) details.push(cleaned);
+  }
+  const suffix = details.length > 0 ? `: ${details.join(" — ")}` : ".";
+  const omission = messagesTruncated ? `\n\n${SUBAGENT_OMISSION_NOTICE}` : "";
+  return new Error(`Cosmos subagent stopped after repeated UNKNOWN status responses${suffix}${omission}`);
+}
+
+function buildPeerMessageApprovalPrompt(
+  agent: CosmosAgent,
+  expert: CosmosExpert | undefined,
+  incoming: CosmosExtensionAgentIncomingMessage,
+) {
+  const hasBoundExpertId = Boolean(agent.expertId && agent.expertId.trim().length > 0);
+  if (hasBoundExpertId && !expert) {
+    throw new Error(
+      `Cannot format peer message approval prompt: session is bound to Expert ${agent.expertId} but Expert details were not provided.`,
+    );
+  }
+  const routingTarget: CosmosRoutingTarget | undefined = agent.daemonPoolId
+    ? { poolId: agent.daemonPoolId }
+    : agent.daemonId
+      ? { daemonVmId: agent.daemonId }
+      : undefined;
+  const fields: ApprovalPromptField[] = [
+    { label: "Sender", value: incoming.from || "unknown", kind: "exact" },
+  ];
+  if (!expert) {
+    fields.push({ label: "Bound Expert", value: "none (standalone cloud session)" });
+  }
+  fields.push({ label: "Target Session ID", value: agent.agentId, kind: "exact" });
+  if (agent.agentName) {
+    fields.push({ label: "Session Name", value: cleanOneLine(agent.agentName, "(unnamed)", MAX_AGENT_NAME_CHARS) });
+  }
+  if (expert) {
+    fields.push(
+      ...buildExpertLaunchDisclosureFields(expert, {
+        expertId: expert.expertId,
+        spaceId: agent.spaceId,
+        routingTarget,
+      }),
+    );
+  } else {
+    fields.push({
+      label: "Effective Space",
+      value: agent.spaceId ? cleanOneLine(agent.spaceId) : "default (unpinned)",
+    });
+    const target = [
+      `env=${agent.executionEnvironment ? cleanOneLine(agent.executionEnvironment) : "unknown"}`,
+      `pool=${cleanOneLine(agent.daemonPoolId, "unknown")}`,
+      `daemon=${cleanOneLine(agent.daemonId, "unknown")}`,
+      `environmentId=${cleanOneLine(agent.environmentId, "unknown")}`,
+    ].join(", ");
+    fields.push({ label: "Effective Target", value: target });
+  }
+  fields.push({ label: "Message", value: incoming.text, kind: "payload" });
+  return buildActionApprovalPrompt(PEER_MESSAGE_ACTION_LABEL, fields);
+}
+
 async function formatSubagentSummary(
   messages: readonly CosmosMessage[],
   settings: CosmosSettings,
   transport: CosmosTransport,
   agentId: string,
   signal: AbortSignal | undefined,
+  messagesTruncated: boolean,
 ): Promise<string> {
   const base = formatSessionTranscript(messages, {
     maxMessages: SUBAGENT_SUMMARY_MAX_MESSAGES,
@@ -665,6 +856,8 @@ async function formatSubagentSummary(
     includeThinking: false,
     includeToolBlocks: true,
   }).formatted;
+  const omissionNotice = messagesTruncated ? `\n\n${SUBAGENT_OMISSION_NOTICE}` : "";
+  const summaryBase = `${base}${omissionNotice}`;
 
   try {
     const workersRes = await listWorkerSessions(transport, agentId, { signal });
@@ -673,13 +866,393 @@ async function formatSubagentSummary(
       .filter((id) => WORKER_ID_RE.test(id))
       .slice(0, MAX_WORKER_FOOTER_LINKS)
       .map((id) => `- cosmos:session/${id}`);
-    if (links.length === 0) return base;
+    if (links.length === 0) return summaryBase;
     const omittedCount = Math.max(0, workersRes.workers.length - links.length);
     const tail = workersRes.truncated || omittedCount > 0 ? "\n- (additional worker sessions omitted)" : "";
-    return `${base}\n\nChild worker sessions:\n${links.join("\n")}${tail}`;
+    return `${summaryBase}\n\nChild worker sessions:\n${links.join("\n")}${tail}`;
   } catch {
-    return base;
+    return summaryBase;
   }
+}
+
+async function authorizePeerMessage(
+  state: SubagentState,
+  incoming: CosmosExtensionAgentIncomingMessage,
+  liveCtx: CosmosStartAgentContextLike,
+  sendSignal: AbortSignal | undefined,
+  isStaleMidTurn: () => boolean,
+): Promise<void> {
+  let expert: CosmosExpert | undefined;
+  const expertId = state.currentAgent.expertId?.trim();
+  if (expertId) {
+    try {
+      expert = await getExpert(state.opts.transport, expertId, sendSignal);
+    } catch (err) {
+      if (isSessionStale(state) || isStaleMidTurn()) {
+        throw new Error("turn ended; retry", { cause: err });
+      }
+      throw err;
+    }
+  }
+  if (isSessionStale(state) || isStaleMidTurn()) {
+    throw new Error("turn ended; retry");
+  }
+  const prompt = buildPeerMessageApprovalPrompt(state.currentAgent, expert, incoming);
+  const approval = await requestOneShotApproval(liveCtx, prompt, sendSignal);
+  // Check epoch/turn state before denial so mid-approval settles or switches surface a retryable error.
+  if (isSessionStale(state) || isStaleMidTurn()) {
+    throw new Error("turn ended; retry");
+  }
+  if (!approval.approved) {
+    throw new Error("Cosmos subagent message denied.");
+  }
+  const postCtx = state.opts.getOwnerContext();
+  if (!isInteractiveTuiMainSession(postCtx) || isSessionStale(state)) {
+    throw new Error("Blocked Cosmos subagent message: interactive TUI main session is no longer active.");
+  }
+}
+
+async function sendAuthorizedMessage(
+  state: SubagentState,
+  incoming: CosmosExtensionAgentIncomingMessage,
+  phase: "onMessage" | "onFollowUp",
+  turnSignal?: AbortSignal,
+  messageTurnId?: number,
+): Promise<void> {
+  if (incoming.broadcast === true) return;
+  if (state.permanentlyClosed) {
+    throw new Error("Cosmos subagent is closed; message rejected.");
+  }
+  const isStaleMidTurn = (): boolean =>
+    phase === "onMessage" && (!state.turnActive || messageTurnId !== state.activeTurnId);
+
+  if (isSessionStale(state)) {
+    throw new Error(phase === "onMessage" ? "turn ended; retry" : "Cosmos subagent session changed; message rejected.");
+  }
+  const liveCtx = state.opts.getOwnerContext();
+  if (!liveCtx || !isInteractiveTuiMainSession(liveCtx)) {
+    throw new Error("Blocked Cosmos subagent message: requires an active interactive TUI main session.");
+  }
+  if (isStaleMidTurn()) {
+    throw new Error("turn ended; retry");
+  }
+
+  const sendSignal = combineSignals(state.opts.getLifecycleSignal?.(), turnSignal ?? state.activeTurnSignal);
+  if (!incoming.operator) {
+    await authorizePeerMessage(state, incoming, liveCtx, sendSignal, isStaleMidTurn);
+  }
+  if (state.permanentlyClosed) {
+    throw new Error("Cosmos subagent is closed; message rejected.");
+  }
+  if (isStaleMidTurn()) {
+    throw new Error("turn ended; retry");
+  }
+
+  const previousPending = state.pendingMidTurnSend;
+  const trimmedText = incoming.text.trim();
+  const knownSameText = countMatchingUserText(state.latestMessages, trimmedText);
+  const pendingEchoCount = state.expectedEchoCounts.get(trimmedText) ?? 0;
+  const priorSameTextCount = knownSameText + pendingEchoCount;
+  state.expectedEchoCounts.set(trimmedText, pendingEchoCount + 1);
+  const preSendSnapshot: PendingMidTurnSend | null = phase === "onMessage"
+    ? { text: incoming.text, priorSameTextCount }
+    : null;
+  if (preSendSnapshot) state.pendingMidTurnSend = preSendSnapshot;
+
+  let sendTask: Promise<void> | undefined;
+  try {
+    sendTask = sendMessage(state.opts.transport, {
+      agentId: state.currentAgent.agentId,
+      message: incoming.text,
+      signal: sendSignal,
+    });
+    if (phase === "onMessage") state.midTurnInFlight.add(sendTask);
+    await sendTask;
+  } catch (err) {
+    decrementExpectedEcho(state.expectedEchoCounts, trimmedText);
+    if (preSendSnapshot && state.pendingMidTurnSend === preSendSnapshot) {
+      state.pendingMidTurnSend = previousPending;
+    }
+    throw err;
+  } finally {
+    if (phase === "onMessage" && sendTask) state.midTurnInFlight.delete(sendTask);
+  }
+}
+
+function checkTurnInterrupted(state: SubagentState, turn: CosmosExtensionAgentRunContext): string | undefined {
+  if (turn.isShutdown()) {
+    markPermanentlyClosed(state, turn.id);
+    return "";
+  }
+  if (turn.signal.aborted || isSessionStale(state)) {
+    markPermanentlyClosed(state, turn.id);
+    return "Cosmos subagent poll canceled (remote session remains active).";
+  }
+  return undefined;
+}
+
+async function runSubagentPoll(
+  state: SubagentState,
+  turn: CosmosExtensionAgentRunContext,
+  turnController: AbortController,
+  baseline: ReadonlySet<string>,
+  maxIdleWithoutProgressPolls?: number,
+): Promise<{ earlyExit?: string; shouldClose?: true }> {
+  const pollSignal = AbortSignal.any([turn.signal, turnController.signal]);
+  // Omit timeoutMs so poller runs in unbounded-deadline mode guarded by unknownStateCutoff, epoch & turn signals.
+  const pollResult = await pollAgentUntilSettled({
+    transport: state.opts.transport,
+    agentId: state.currentAgent.agentId,
+    previousMessageIds: baseline,
+    pollIntervalMs: state.pollIntervalMs,
+    maxConsecutiveRetryableErrors: SUBAGENT_MAX_RETRYABLE_ERRORS,
+    maxIdleWithoutProgressPolls,
+    messageLimit: SUBAGENT_POLL_MESSAGE_LIMIT,
+    signal: pollSignal,
+    onProgress: (event) => {
+      if (isSessionStale(state)) {
+        turnController.abort("session switched");
+        return;
+      }
+      recordObservedMessages(state, event.messages);
+      setSubagentStatus(state, event.status);
+      appendConverted(state, turn, event.messages, event.status);
+      turn.setActivity(formatSubagentActivity(event.status));
+    },
+  });
+
+  if (!isSessionStale(state)) {
+    if (pollResult.messagesTruncated) state.messagesTruncated = true;
+    recordObservedMessages(state, pollResult.messages);
+    setSubagentStatus(state, pollResult.status);
+    appendConverted(state, turn, pollResult.messages, pollResult.status);
+    turn.setActivity(formatSubagentActivity(pollResult.status));
+  }
+
+  if (turn.isShutdown()) {
+    markPermanentlyClosed(state, turn.id);
+    return { earlyExit: "" };
+  }
+  if (pollResult.aborted || turn.signal.aborted || isSessionStale(state)) {
+    markPermanentlyClosed(state, turn.id);
+    return { earlyExit: "Cosmos subagent poll canceled (remote session remains active)." };
+  }
+  if (pollResult.unknownStateCutoff) {
+    throw formatUnknownStateCutoffError(pollResult, state.messagesTruncated);
+  }
+  if (pollResult.timedOut) {
+    throw new Error("Cosmos subagent poll timed out.");
+  }
+  if (pollResult.status === "TERMINATED") {
+    state.turnActive = false;
+    const summary = await formatSubagentSummary(
+      state.latestMessages,
+      state.opts.settings,
+      state.opts.transport,
+      state.currentAgent.agentId,
+      turn.signal,
+      state.messagesTruncated,
+    );
+    return { earlyExit: summary, shouldClose: true };
+  }
+  return {};
+}
+
+async function executeSubagentTurn(
+  state: SubagentState,
+  turn: CosmosExtensionAgentRunContext,
+  baseline: ReadonlySet<string>,
+  initialMaxIdlePolls?: number,
+): Promise<string> {
+  const turnId = ++state.activeTurnId;
+  const turnAbort = new AbortController();
+  state.turnActive = true;
+  state.activeTurnSignal = combineSignals(turn.signal, turnAbort.signal);
+  let shouldClose = false;
+  try {
+    const initial = await runSubagentPoll(state, turn, turnAbort, baseline, initialMaxIdlePolls);
+    if (initial.earlyExit !== undefined) {
+      shouldClose = initial.shouldClose === true;
+      return initial.earlyExit;
+    }
+
+    await drainMidTurn(state);
+    const interrupted = checkTurnInterrupted(state, turn);
+    if (interrupted !== undefined) return interrupted;
+
+    while (state.pendingMidTurnSend !== null) {
+      const pending = state.pendingMidTurnSend;
+      state.pendingMidTurnSend = null;
+      if (hasReplyToPendingSteer(state.latestMessages, pending)) {
+        await drainMidTurn(state);
+        continue;
+      }
+      const repoll = await runSubagentPoll(state, turn, turnAbort, new Set(state.allKnownMessageIds), MID_TURN_IDLE_POLLS);
+      if (repoll.earlyExit !== undefined) {
+        shouldClose = repoll.shouldClose === true;
+        return repoll.earlyExit;
+      }
+      await drainMidTurn(state);
+      const repollInterrupted = checkTurnInterrupted(state, turn);
+      if (repollInterrupted !== undefined) return repollInterrupted;
+    }
+
+    state.turnActive = false;
+    if (!turnAbort.signal.aborted) turnAbort.abort(new Error("turn ended; retry"));
+    return await formatSubagentSummary(
+      state.latestMessages,
+      state.opts.settings,
+      state.opts.transport,
+      state.currentAgent.agentId,
+      turn.signal,
+      state.messagesTruncated,
+    );
+  } finally {
+    // Close admission, clear residual echoes, and drain sends before returning or scheduling close.
+    state.turnActive = false;
+    state.activeTurnSignal = undefined;
+    state.pendingMidTurnSend = null;
+    state.expectedEchoCounts.clear();
+    if (!turnAbort.signal.aborted) turnAbort.abort(new Error("turn ended; retry"));
+    if (turnId === state.activeTurnId) await drainMidTurn(state);
+    if (shouldClose) scheduleClose(state, turn.id);
+  }
+}
+
+async function bootstrapAttachMode(
+  state: SubagentState,
+  turn: CosmosExtensionAgentRunContext,
+): Promise<string | undefined> {
+  try {
+    const res = await getMessages(state.opts.transport, {
+      agentId: state.currentAgent.agentId,
+      limit: SUBAGENT_POLL_MESSAGE_LIMIT,
+      signal: turn.signal,
+    });
+    const postFetchInterrupted = checkTurnInterrupted(state, turn);
+    if (postFetchInterrupted !== undefined) return postFetchInterrupted;
+    if (res.hasNext || res.hasNewer) state.messagesTruncated = true;
+    recordObservedMessages(state, res.messages);
+    if (res.agentStatus && res.agentStatus !== "UNKNOWN") {
+      setSubagentStatus(state, res.agentStatus);
+    }
+  } catch (err) {
+    const interrupted = checkTurnInterrupted(state, turn);
+    if (interrupted !== undefined) return interrupted;
+    throw err;
+  }
+  appendConverted(state, turn, state.latestMessages, state.currentAgent.status);
+  turn.setActivity(formatSubagentActivity(state.currentAgent.status));
+  if (!SETTLED_STATUS_MAP[state.currentAgent.status]) return undefined;
+
+  const isTerminated = state.currentAgent.status === "TERMINATED";
+  const summary = await formatSubagentSummary(
+    state.latestMessages,
+    state.opts.settings,
+    state.opts.transport,
+    state.currentAgent.agentId,
+    turn.signal,
+    state.messagesTruncated,
+  );
+  const postSummaryInterrupted = checkTurnInterrupted(state, turn);
+  if (postSummaryInterrupted !== undefined) return postSummaryInterrupted;
+  if (isTerminated) {
+    markPermanentlyClosed(state, turn.id);
+    if (!state.isAttachedTerminated) scheduleClose(state, turn.id);
+  }
+  return summary;
+}
+
+async function bootstrapSubagentRun(
+  state: SubagentState,
+  turn: CosmosExtensionAgentRunContext,
+): Promise<string> {
+  if (state.opts.mode === "attach") {
+    const earlySummary = await bootstrapAttachMode(state, turn);
+    if (earlySummary !== undefined) return earlySummary;
+  }
+
+  const shouldCapFirstTurnIdle =
+    (state.opts.mode === "launch" && state.opts.hasInitialMessage === false) ||
+    (state.opts.mode === "attach" && state.latestMessages.length === 0);
+  return await executeSubagentTurn(
+    state,
+    turn,
+    new Set(),
+    shouldCapFirstTurnIdle ? MID_TURN_IDLE_POLLS : undefined,
+  );
+}
+
+function createSubagentState(opts: StartCosmosSubagentOptions): SubagentState {
+  return {
+    opts,
+    originEpoch: opts.getSessionEpoch(),
+    isAttachedTerminated: opts.mode === "attach" && opts.agent.status === "TERMINATED",
+    pollIntervalMs: Math.max(1_000, opts.settings.pollIntervalSeconds * 1_000),
+    seenIds: new Set<string>(),
+    toolNameByCallId: new Map<string, string>(),
+    allKnownMessageIds: new Set<string>(),
+    observedUserMessageKeys: new Set<string>(),
+    midTurnInFlight: new Set<Promise<void>>(),
+    expectedEchoCounts: new Map<string, number>(),
+    currentAgent: opts.agent,
+    latestMessages: [],
+    started: undefined,
+    permanentlyClosed: false,
+    closeScheduled: false,
+    turnActive: false,
+    activeTurnId: 0,
+    activeTurnSignal: undefined,
+    pendingMidTurnSend: null,
+    messagesTruncated: false,
+  };
+}
+
+function createSubagentHandlers(state: SubagentState): {
+  onMessage: (incoming: CosmosExtensionAgentIncomingMessage) => Promise<void>;
+  onFollowUp: (
+    incoming: CosmosExtensionAgentIncomingMessage,
+    turn: CosmosExtensionAgentRunContext,
+  ) => Promise<string>;
+  run: (turn: CosmosExtensionAgentRunContext) => Promise<string>;
+} {
+  const onMessage = async (incoming: CosmosExtensionAgentIncomingMessage): Promise<void> => {
+    if (incoming.broadcast === true) return;
+    try {
+      await sendAuthorizedMessage(state, incoming, "onMessage", undefined, state.activeTurnId);
+    } catch (err) {
+      throw wrapSubagentError(err);
+    }
+  };
+
+  const onFollowUp = async (
+    incoming: CosmosExtensionAgentIncomingMessage,
+    turn: CosmosExtensionAgentRunContext,
+  ): Promise<string> => {
+    try {
+      if (incoming.broadcast === true) return "";
+      const baseline = new Set(state.allKnownMessageIds);
+      await sendAuthorizedMessage(state, incoming, "onFollowUp", turn.signal);
+      state.messagesTruncated = false;
+      return await executeSubagentTurn(state, turn, baseline);
+    } catch (err) {
+      throw wrapSubagentError(err);
+    } finally {
+      if (turn.signal.aborted) markPermanentlyClosed(state, turn.id);
+    }
+  };
+
+  const run = async (turn: CosmosExtensionAgentRunContext): Promise<string> => {
+    try {
+      return await bootstrapSubagentRun(state, turn);
+    } catch (err) {
+      throw wrapSubagentError(err);
+    } finally {
+      if (turn.signal.aborted) markPermanentlyClosed(state, turn.id);
+    }
+  };
+
+  return { onMessage, onFollowUp, run };
 }
 
 export async function startCosmosSubagent(
@@ -700,7 +1273,6 @@ export async function startCosmosSubagent(
     };
   }
 
-  const originEpoch = opts.getSessionEpoch();
   const subagentName = deriveSubagentName(opts.agent, opts.expertName);
   const description = cleanOneLine(
     opts.expertName
@@ -709,347 +1281,8 @@ export async function startCosmosSubagent(
     "Cosmos cloud session",
     120,
   );
-  const isAttachedTerminated = opts.mode === "attach" && opts.agent.status === "TERMINATED";
-  const pollIntervalMs = Math.max(1_000, opts.settings.pollIntervalSeconds * 1_000);
-
-  let currentAgent: CosmosAgent = opts.agent;
-  const seenIds = new Set<string>();
-  const toolNameByCallId = new Map<string, string>();
-  const allKnownMessageIds = new Set<string>(opts.previousMessageIds ?? []);
-  let latestMessages: CosmosMessage[] = opts.initialMessages ? [...opts.initialMessages] : [];
-  let startedRef: CosmosExtensionAgentStarted | undefined;
-  let permanentlyClosed = false;
-  let closeScheduled = false;
-  let turnActive = false;
-  let activeTurnId = 0;
-  let activeTurnSignal: AbortSignal | undefined;
-  const midTurnInFlight = new Set<Promise<void>>();
-  const expectedEchoCounts = new Map<string, number>();
-  let pendingMidTurnSend: PendingMidTurnSend | null = null;
-
-  const recordKnownMessages = (messages: readonly CosmosMessage[]): void => {
-    if (messages.length > 0) {
-      latestMessages = [...messages];
-    }
-    for (const msg of messages) {
-      if (msg.id.length > 0) allKnownMessageIds.add(msg.id);
-    }
-  };
-
-  const markPermanentlyClosed = (turnId?: string): void => {
-    permanentlyClosed = true;
-    const id = startedRef?.id ?? turnId;
-    if (id) opts.tracker?.remove(id);
-  };
-
-  const appendConverted = (
-    turn: CosmosExtensionAgentRunContext,
-    messages: readonly CosmosMessage[],
-    status: CosmosAgentStatus,
-  ): void => {
-    const converted = convertCosmosMessagesToExtensionMessages(messages, {
-      seenIds,
-      status,
-      model: currentAgent.model,
-      toolNameByCallId,
-      transcriptMaxCharsPerBlock: opts.settings.transcriptMaxCharsPerBlock,
-    });
-    if (converted.length > 0) {
-      turn.append(converted);
-    }
-  };
-
-  const setStatus = (status: CosmosAgentStatus): void => {
-    if (status === currentAgent.status) return;
-    currentAgent = { ...currentAgent, status };
-    opts.onAgentUpdate?.(currentAgent);
-    if (startedRef) {
-      opts.tracker?.updateStatus(startedRef.id, status);
-    }
-  };
-
-  // Deferred via setImmediate so started.close() never cancels the active turn before <id>.md persists.
-  const scheduleClose = (turnId?: string): void => {
-    markPermanentlyClosed(turnId);
-    if (closeScheduled) return;
-    closeScheduled = true;
-    setImmediate(() => {
-      const handle = startedRef;
-      if (!handle) return;
-      opts.tracker?.remove(handle.id);
-      void handle.close().catch(() => {});
-    });
-  };
-
-  const drainMidTurn = async (): Promise<void> => {
-    while (midTurnInFlight.size > 0) {
-      await Promise.allSettled([...midTurnInFlight]);
-    }
-  };
-
-  const sendAuthorizedMessage = async (
-    incoming: CosmosExtensionAgentIncomingMessage,
-    phase: "onMessage" | "onFollowUp",
-    turnSignal?: AbortSignal,
-    messageTurnId?: number,
-  ): Promise<void> => {
-    if (incoming.broadcast === true) return;
-    const isStaleMidTurn = (): boolean =>
-      phase === "onMessage" && (!turnActive || messageTurnId !== activeTurnId);
-
-    if (opts.getSessionEpoch() !== originEpoch) {
-      throw new Error(phase === "onMessage" ? "turn ended; retry" : "Cosmos subagent session changed; message rejected.");
-    }
-    const liveCtx = opts.getOwnerContext();
-    if (!isInteractiveTuiMainSession(liveCtx)) {
-      throw new Error("Blocked Cosmos subagent message: requires an active interactive TUI main session.");
-    }
-    if (isStaleMidTurn()) {
-      throw new Error("turn ended; retry");
-    }
-
-    const sendSignal = combineSignals(opts.getLifecycleSignal?.(), turnSignal ?? activeTurnSignal);
-
-    if (!incoming.operator) {
-      let expert: CosmosExpert | undefined;
-      if (currentAgent.expertId && currentAgent.expertId.trim().length > 0) {
-        try {
-          expert = await getExpert(opts.transport, currentAgent.expertId, sendSignal);
-        } catch (err) {
-          if (opts.getSessionEpoch() !== originEpoch || isStaleMidTurn()) {
-            throw new Error("turn ended; retry");
-          }
-          throw err;
-        }
-      }
-      if (opts.getSessionEpoch() !== originEpoch || isStaleMidTurn()) {
-        throw new Error("turn ended; retry");
-      }
-      const prompt = formatApprovalPrompt({
-        action: "send_message",
-        agent: currentAgent,
-        expert,
-        message: incoming.text,
-      });
-      const approval = await requestOneShotApproval(liveCtx, prompt, sendSignal);
-      // Check epoch/turn state before denial so mid-approval settles or switches surface a retryable error.
-      if (opts.getSessionEpoch() !== originEpoch || isStaleMidTurn()) {
-        throw new Error("turn ended; retry");
-      }
-      if (!approval.approved) {
-        throw new Error("Cosmos subagent message denied.");
-      }
-      const postCtx = opts.getOwnerContext();
-      if (!isInteractiveTuiMainSession(postCtx) || opts.getSessionEpoch() !== originEpoch) {
-        throw new Error("Blocked Cosmos subagent message: interactive TUI main session is no longer active.");
-      }
-    }
-
-    if (isStaleMidTurn()) {
-      throw new Error("turn ended; retry");
-    }
-
-    const previousPending = pendingMidTurnSend;
-    const trimmedText = incoming.text.trim();
-    const knownSameText = countMatchingUserText(latestMessages, trimmedText);
-    const previousExpected = expectedEchoCounts.get(trimmedText);
-    const priorSameTextCount = Math.max(knownSameText, previousExpected ?? 0);
-    expectedEchoCounts.set(trimmedText, priorSameTextCount + 1);
-    const preSendSnapshot: PendingMidTurnSend | null = phase === "onMessage"
-      ? { text: incoming.text, priorSameTextCount }
-      : null;
-    if (preSendSnapshot) {
-      pendingMidTurnSend = preSendSnapshot;
-    }
-
-    let sendTask: Promise<void> | undefined;
-    try {
-      sendTask = sendMessage(opts.transport, {
-        agentId: currentAgent.agentId,
-        message: incoming.text,
-        signal: sendSignal,
-      });
-      if (phase === "onMessage") {
-        midTurnInFlight.add(sendTask);
-      }
-      await sendTask;
-    } catch (err) {
-      if (expectedEchoCounts.get(trimmedText) === priorSameTextCount + 1) {
-        if (previousExpected === undefined) {
-          expectedEchoCounts.delete(trimmedText);
-        }
-        if (previousExpected !== undefined) {
-          expectedEchoCounts.set(trimmedText, previousExpected);
-        }
-      }
-      if (preSendSnapshot && pendingMidTurnSend === preSendSnapshot) {
-        pendingMidTurnSend = previousPending;
-      }
-      throw err;
-    } finally {
-      if (phase === "onMessage" && sendTask) {
-        midTurnInFlight.delete(sendTask);
-      }
-    }
-  };
-
-  const runPoll = async (
-    turn: CosmosExtensionAgentRunContext,
-    baseline: ReadonlySet<string>,
-    maxIdleWithoutProgressPolls?: number,
-  ): Promise<{ earlyExit?: string; shouldClose?: true }> => {
-    const pollResult = await pollAgentUntilSettled({
-      transport: opts.transport,
-      agentId: currentAgent.agentId,
-      previousMessageIds: baseline,
-      pollIntervalMs,
-      timeoutMs: SUBAGENT_POLL_TIMEOUT_MS,
-      maxConsecutiveRetryableErrors: SUBAGENT_MAX_RETRYABLE_ERRORS,
-      maxIdleWithoutProgressPolls,
-      signal: turn.signal,
-      onProgress: (event) => {
-        recordKnownMessages(event.messages);
-        setStatus(event.status);
-        appendConverted(turn, event.messages, event.status);
-        turn.setActivity(formatSubagentActivity(event.status));
-      },
-    });
-
-    recordKnownMessages(pollResult.messages);
-    setStatus(pollResult.status);
-    appendConverted(turn, pollResult.messages, pollResult.status);
-    turn.setActivity(formatSubagentActivity(pollResult.status));
-
-    if (turn.isShutdown()) {
-      markPermanentlyClosed(turn.id);
-      return { earlyExit: "" };
-    }
-    if (pollResult.aborted || (turn.signal.aborted && !turn.isShutdown())) {
-      markPermanentlyClosed(turn.id);
-      return { earlyExit: "Cosmos subagent poll canceled (remote session remains active)." };
-    }
-    if (pollResult.timedOut) {
-      throw new Error("Cosmos subagent poll timed out.");
-    }
-    if (pollResult.status === "TERMINATED") {
-      turnActive = false;
-      const summary = await formatSubagentSummary(
-        latestMessages,
-        opts.settings,
-        opts.transport,
-        currentAgent.agentId,
-        turn.signal,
-      );
-      return { earlyExit: summary, shouldClose: true };
-    }
-    return {};
-  };
-
-  const executeTurn = async (
-    turn: CosmosExtensionAgentRunContext,
-    baseline: ReadonlySet<string>,
-    initialMaxIdlePolls?: number,
-  ): Promise<string> => {
-    const turnId = ++activeTurnId;
-    const turnAbort = new AbortController();
-    turnActive = true;
-    activeTurnSignal = combineSignals(turn.signal, turnAbort.signal);
-    let shouldClose = false;
-    try {
-      const initial = await runPoll(turn, baseline, initialMaxIdlePolls);
-      if (initial.earlyExit !== undefined) {
-        shouldClose = initial.shouldClose === true;
-        return initial.earlyExit;
-      }
-
-      await drainMidTurn();
-      if (turn.isShutdown()) {
-        markPermanentlyClosed(turn.id);
-        return "";
-      }
-      if (turn.signal.aborted) {
-        markPermanentlyClosed(turn.id);
-        return "Cosmos subagent poll canceled (remote session remains active).";
-      }
-
-      while (pendingMidTurnSend !== null) {
-        const pending = pendingMidTurnSend;
-        pendingMidTurnSend = null;
-        if (hasReplyToPendingSteer(latestMessages, pending)) {
-          await drainMidTurn();
-          continue;
-        }
-        const repollBaseline = new Set(allKnownMessageIds);
-        const repoll = await runPoll(turn, repollBaseline, MID_TURN_IDLE_POLLS);
-        if (repoll.earlyExit !== undefined) {
-          shouldClose = repoll.shouldClose === true;
-          return repoll.earlyExit;
-        }
-        await drainMidTurn();
-        if (turn.isShutdown()) {
-          markPermanentlyClosed(turn.id);
-          return "";
-        }
-        if (turn.signal.aborted) {
-          markPermanentlyClosed(turn.id);
-          return "Cosmos subagent poll canceled (remote session remains active).";
-        }
-      }
-
-      turnActive = false;
-      if (!turnAbort.signal.aborted) {
-        turnAbort.abort(new Error("turn ended; retry"));
-      }
-      return await formatSubagentSummary(
-        latestMessages,
-        opts.settings,
-        opts.transport,
-        currentAgent.agentId,
-        turn.signal,
-      );
-    } finally {
-      // Close admission first and drain outstanding sends before returning or scheduling close.
-      turnActive = false;
-      activeTurnSignal = undefined;
-      pendingMidTurnSend = null;
-      if (!turnAbort.signal.aborted) {
-        turnAbort.abort(new Error("turn ended; retry"));
-      }
-      if (turnId === activeTurnId) {
-        await drainMidTurn();
-      }
-      if (shouldClose) {
-        scheduleClose(turn.id);
-      }
-    }
-  };
-
-  const onMessage = async (incoming: CosmosExtensionAgentIncomingMessage): Promise<void> => {
-    if (incoming.broadcast === true) return;
-    try {
-      await sendAuthorizedMessage(incoming, "onMessage", undefined, activeTurnId);
-    } catch (err) {
-      throw wrapSubagentError(err);
-    }
-  };
-
-  const onFollowUp = async (
-    incoming: CosmosExtensionAgentIncomingMessage,
-    turn: CosmosExtensionAgentRunContext,
-  ): Promise<string> => {
-    try {
-      if (incoming.broadcast === true) return "";
-      const baseline = new Set(allKnownMessageIds);
-      await sendAuthorizedMessage(incoming, "onFollowUp", turn.signal);
-      return await executeTurn(turn, baseline);
-    } catch (err) {
-      throw wrapSubagentError(err);
-    } finally {
-      if (turn.signal.aborted) {
-        markPermanentlyClosed(turn.id);
-      }
-    }
-  };
+  const state = createSubagentState(opts);
+  const { onMessage, onFollowUp, run } = createSubagentHandlers(state);
 
   // Omit spec.task so Cosmos message echoes remain the sole source of user turns.
   const spec: CosmosExtensionAgentSpec = {
@@ -1058,78 +1291,7 @@ export async function startCosmosSubagent(
     description,
     model: opts.agent.model,
     recordOperatorMessages: false,
-    ...(isAttachedTerminated ? {} : { onMessage, onFollowUp }),
-  };
-
-  const run = async (turn: CosmosExtensionAgentRunContext): Promise<string> => {
-    try {
-      if (opts.mode === "attach") {
-        if (opts.initialMessages !== undefined) {
-          recordKnownMessages(opts.initialMessages);
-        }
-        if (opts.initialMessages === undefined) {
-          try {
-            const res = await getMessages(opts.transport, {
-              agentId: currentAgent.agentId,
-              signal: turn.signal,
-            });
-            recordKnownMessages(res.messages);
-            if (res.agentStatus && res.agentStatus !== "UNKNOWN") {
-              setStatus(res.agentStatus);
-            }
-          } catch (err) {
-            if (turn.isShutdown()) {
-              markPermanentlyClosed(turn.id);
-              return "";
-            }
-            if (turn.signal.aborted) {
-              markPermanentlyClosed(turn.id);
-              return "Cosmos subagent poll canceled (remote session remains active).";
-            }
-            throw err;
-          }
-        }
-        appendConverted(turn, latestMessages, currentAgent.status);
-        turn.setActivity(formatSubagentActivity(currentAgent.status));
-        if (SETTLED_STATUS_MAP[currentAgent.status]) {
-          const isTerminated = currentAgent.status === "TERMINATED";
-          const summary = await formatSubagentSummary(
-            latestMessages,
-            opts.settings,
-            opts.transport,
-            currentAgent.agentId,
-            turn.signal,
-          );
-          if (isTerminated) {
-            markPermanentlyClosed(turn.id);
-            if (!isAttachedTerminated) {
-              scheduleClose(turn.id);
-            }
-          }
-          return summary;
-        }
-      }
-
-      if (opts.mode === "launch" && opts.initialMessages && opts.initialMessages.length > 0) {
-        recordKnownMessages(opts.initialMessages);
-        appendConverted(turn, latestMessages, currentAgent.status);
-      }
-
-      const shouldCapFirstTurnIdle =
-        (opts.mode === "launch" && opts.hasInitialMessage === false) ||
-        (opts.mode === "attach" && latestMessages.length === 0);
-      return await executeTurn(
-        turn,
-        new Set(opts.previousMessageIds ?? []),
-        shouldCapFirstTurnIdle ? MID_TURN_IDLE_POLLS : undefined,
-      );
-    } catch (err) {
-      throw wrapSubagentError(err);
-    } finally {
-      if (turn.signal.aborted) {
-        markPermanentlyClosed(turn.id);
-      }
-    }
+    ...(state.isAttachedTerminated ? {} : { onMessage, onFollowUp }),
   };
 
   let started: CosmosExtensionAgentStarted;
@@ -1142,8 +1304,8 @@ export async function startCosmosSubagent(
     };
   }
 
-  if (opts.getSessionEpoch() !== originEpoch) {
-    permanentlyClosed = true;
+  if (isSessionStale(state)) {
+    state.permanentlyClosed = true;
     void started.close().catch(() => {});
     return {
       supported: false,
@@ -1152,17 +1314,17 @@ export async function startCosmosSubagent(
     };
   }
 
-  startedRef = started;
+  state.started = started;
   const info: CosmosSubagentHandleInfo = {
     id: started.id,
     jobId: started.jobId,
-    agentId: currentAgent.agentId,
+    agentId: state.currentAgent.agentId,
     name: subagentName,
-    ...(currentAgent.expertId ? { expertId: currentAgent.expertId } : {}),
-    status: currentAgent.status,
+    ...(state.currentAgent.expertId ? { expertId: state.currentAgent.expertId } : {}),
+    status: state.currentAgent.status,
     startedAt: new Date().toISOString(),
   };
-  if (!permanentlyClosed && !isAttachedTerminated) {
+  if (!state.permanentlyClosed && !state.isAttachedTerminated) {
     opts.tracker?.register(info, started);
   }
 

@@ -1284,7 +1284,9 @@ export function formatSessionTranscript(
   const includeThinking = opts.includeThinking === true;
   const includeToolBlocks = opts.includeToolBlocks !== false;
 
-  const noticeText = "[older messages omitted to fit size/message cap]\n";
+  const localNoticeText = "[older messages omitted to fit size/message cap]\n";
+  const externalNoticeText = "[some messages omitted to fit size/message cap]\n";
+  const maxNoticeLen = Math.max(localNoticeText.length, externalNoticeText.length);
   const markerOverhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + 1;
   if (maxTotalChars < markerOverhead) {
     return {
@@ -1294,7 +1296,7 @@ export function formatSessionTranscript(
       totalTruncated: true,
     };
   }
-  const overhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + noticeText.length + 2;
+  const overhead = UNTRUSTED_TRANSCRIPT_HEADER.length + UNTRUSTED_TRANSCRIPT_FOOTER.length + maxNoticeLen + 2;
   const bodyBudget = Math.max(0, maxTotalChars - overhead);
 
   const maxMessages = opts.maxMessages !== undefined && Number.isFinite(opts.maxMessages)
@@ -1308,7 +1310,7 @@ export function formatSessionTranscript(
   const includedRev: Omit<CosmosMessage, "text" | "createdAt">[] = [];
   let usedChars = 0;
   let truncatedCount = 0;
-  let totalTruncated = slicedByCount || opts.forceTotalTruncated === true;
+  let localTruncated = slicedByCount;
 
   for (let i = candidateMessages.length - 1; i >= 0; i--) {
     const msg = candidateMessages[i];
@@ -1329,7 +1331,7 @@ export function formatSessionTranscript(
     if (sanitizedBlocks.length === 0) {
       if (msgTruncated > 0) {
         truncatedCount += msgTruncated;
-        totalTruncated = true;
+        localTruncated = true;
       }
       continue;
     }
@@ -1349,10 +1351,10 @@ export function formatSessionTranscript(
       }
       if (chunksRev.length === 0 && header.length > bodyBudget) {
         truncatedCount += msgTruncated + 1;
-        totalTruncated = true;
+        localTruncated = true;
         continue;
       }
-      totalTruncated = true;
+      localTruncated = true;
       break;
     }
 
@@ -1364,6 +1366,8 @@ export function formatSessionTranscript(
 
   const chunks = chunksRev.reverse();
   const included = includedRev.reverse();
+  const totalTruncated = localTruncated || opts.forceTotalTruncated === true;
+  const noticeText = localTruncated ? localNoticeText : externalNoticeText;
   const notice = totalTruncated && maxTotalChars >= overhead ? noticeText : "";
   const body = chunks.join("\n\n");
   const safeBody = neutralizeUntrustedMarkers(notice + body);
