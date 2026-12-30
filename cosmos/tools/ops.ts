@@ -1,5 +1,13 @@
-// Acyclic Cosmos tool registrations: environments, session lifecycle, expert versions, skills, triggers, and events.
-// Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/tools/ops
+ * Tool registrations for environments, session lifecycle, Expert versions,
+ * skills, triggers, and events, plus shared dependency contracts for domain
+ * tool registrars.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/*`, `format`,
+ * `mutations/core`, `settings`, `tools-shared`, and `types` (no runtime import
+ * of `client.ts`, `tools.ts`, or `ui.ts`).
+ */
 
 import { requireNonNegativeSafeInt, type CosmosTransport } from "../client-core.ts";
 import { listCloudEnvironments, listPoolDaemons } from "../client/env.ts";
@@ -93,6 +101,7 @@ const ENVIRONMENT_KIND_CODES: Readonly<Record<"base_image" | "daemon_pool" | "da
   daemon: [3],
 };
 
+/** Input for the post-creation session lifecycle hook (optional attachment and bounded turn polling). */
 export interface FinishCreatedSessionInput {
   transport: CosmosTransport;
   agentId: string;
@@ -111,6 +120,7 @@ export interface FinishCreatedSessionInput {
   ctx?: CosmosUxContextLike;
 }
 
+/** Shared tool registrars and attachment callbacks injected by `tools/core` into domain tool modules. */
 export interface CosmosOpsToolsDeps<TSchema = unknown, TObject extends TSchema = TSchema> {
   registerReadTool: CosmosReadToolRegistrar<TObject>;
   registerMutatingTool: CosmosMutatingToolRegistrar<TObject>;
@@ -900,6 +910,7 @@ function registerSessionOpsTool<TSchema, TObject extends TSchema>(
   });
 }
 
+/** Registers environment listing, session lifecycle/ops, Expert versions, and skill/trigger/event read tools. */
 export function registerCosmosOpsTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: CosmosOpsToolsDeps<TSchema, TObject>,

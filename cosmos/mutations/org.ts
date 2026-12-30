@@ -1,5 +1,10 @@
-// Shared mutation specification for Cosmos organization spaces, projects, and groups.
-// Acyclic: never imports cosmos/tools/*, cosmos/tools.ts, cosmos/ui*.ts, cosmos/client.ts, or @oh-my-pi/*.
+/**
+ * @module cosmos/mutations/org
+ * Shared mutation specification for Cosmos organization spaces, projects, and groups.
+ *
+ * Layer boundary: acyclic; never imports `cosmos/tools/*`, `cosmos/tools.ts`,
+ * `cosmos/ui*.ts`, `cosmos/client.ts`, or `@oh-my-pi/*`.
+ */
 
 import { CosmosApiError, REDACTED_VALUE, type CosmosTransport } from "../client-core.ts";
 import { getAgent } from "../client/agents.ts";
@@ -49,10 +54,12 @@ import {
   type PreparedCosmosMutation,
 } from "./types.ts";
 
+/** Raw parameter envelope validated inside `manageOrgMutationSpec.prepare`. */
 export interface ManageOrgInput {
   readonly params: Record<string, unknown>;
 }
 
+/** Discriminated result union returned by `manageOrgMutationSpec`. */
 export type ManageOrgResult =
   | { readonly action: "create_space" | "update_space"; readonly space: CosmosSpace }
   | {
@@ -81,6 +88,7 @@ function rejectRedacted(value: string, fieldName: string): string {
   return value;
 }
 
+/** Validates a required single-line org resource ID and rejects {@link REDACTED_VALUE} placeholders. */
 export function validateOrgId(raw: unknown, fieldName: string): string {
   return rejectRedacted(
     validateSingleLineInput(raw, fieldName, { required: true, maxLength: MAX_RESOURCE_ID_CHARS }),
@@ -88,6 +96,7 @@ export function validateOrgId(raw: unknown, fieldName: string): string {
   );
 }
 
+/** Validates an optional org resource ID via {@link validateOrgId}, returning `undefined` when absent. */
 export function validateOptionalOrgId(raw: unknown, fieldName: string): string | undefined {
   if (raw === undefined) return undefined;
   return validateOrgId(raw, fieldName);
@@ -515,6 +524,10 @@ async function prepareGroupMembersMutation(
   });
 }
 
+/**
+ * Shared mutation spec for org spaces, projects, groups, and group membership.
+ * Flags group membership mutations with an access-change warning header in the approval prompt.
+ */
 export const manageOrgMutationSpec: CosmosMutationSpec<ManageOrgInput, ManageOrgResult> = {
   channel: "shared",
   actionLabel: "Cosmos org mutation",

@@ -1,4 +1,11 @@
-// Shared mutation specification contracts, approval prompt input, error classifiers, and disclosure helpers.
+/**
+ * @module cosmos/mutations/types
+ * Shared mutation specification contracts, approval prompt input, error
+ * classification, and Expert launch disclosure helpers.
+ *
+ * Layer boundary: sits above `client-core`, `format`, `tools-shared`, and
+ * `types`; never imports `cosmos/tools/*` or TUI/facade modules.
+ */
 
 import {
   CosmosApiError,
@@ -21,10 +28,14 @@ import type {
   CosmosRoutingTarget,
 } from "../types.ts";
 
+/** Sentinel shown in approval prompts when a preflight lookup returned 404 / no match. */
 export const LOOKUP_NOT_FOUND = "(not found)";
+/** Sentinel shown in approval prompts when a preflight lookup failed transiently. */
 export const LOOKUP_UNAVAILABLE = "(lookup unavailable)";
+/** Sentinel shown in approval prompts when a preflight list lookup was truncated. */
 export const LOOKUP_TRUNCATED = "(search truncated)";
 
+/** Structured approval prompt payload prior to rendering/truncating for display. */
 export interface ActionApprovalPromptInput {
   readonly actionLabel: string;
   readonly fields: readonly ApprovalPromptField[];
@@ -32,6 +43,7 @@ export interface ActionApprovalPromptInput {
   readonly maxDisplayChars?: number;
 }
 
+/** Renders an {@link ActionApprovalPromptInput} into a display-bounded {@link CosmosApprovalPrompt}. */
 export function renderActionApprovalPromptInput(
   input: ActionApprovalPromptInput,
 ): CosmosApprovalPrompt {
@@ -41,14 +53,17 @@ export function renderActionApprovalPromptInput(
   });
 }
 
+/** Result of a mutation `prepare` step: either ready for approval or cancelled before dispatch. */
 export type MutationPrepareOutcome<TPrepared> =
   | { readonly ok: true; readonly prepared: TPrepared }
   | { readonly ok: false; readonly cancelled: true; readonly reason: string };
 
+/** Wraps a prepared mutation for approval and dispatch. */
 export function preparedMutation<TPrepared>(prepared: TPrepared): MutationPrepareOutcome<TPrepared> {
   return { ok: true, prepared };
 }
 
+/** Cancels a mutation during preflight without prompting or dispatching. */
 export function cancelledMutation(reason: string): MutationPrepareOutcome<never> {
   return { ok: false, cancelled: true, reason };
 }
@@ -58,12 +73,16 @@ interface PreparedMutationBase {
   readonly ambiguousNote: string;
 }
 
+/** Asynchronous dispatch or follow-up step receiving freshly loaded settings and the op abort signal. */
 export type MutationStep<TIn extends readonly unknown[], TOut> = (
   ...args: [...TIn, freshSettings: CosmosSettings, opSignal: AbortSignal]
 ) => Promise<TOut>;
 
-// Discriminated union: omitting afterApplied is valid only when dispatch returns TResult;
-// whenever TApplied !== TResult, afterApplied is required at compile time.
+/**
+ * Approval-ready mutation plan.
+ * Discriminated union: omitting `afterApplied` is valid only when `dispatch` returns `TResult`;
+ * whenever `TApplied !== TResult`, `afterApplied` is required at compile time.
+ */
 export type PreparedCosmosMutation<TResult, TApplied = TResult> = PreparedMutationBase & (
   | {
       readonly dispatch: MutationStep<[], TResult>;
@@ -86,21 +105,27 @@ interface MutationSpecBase<TInput, TResult, TApplied = TResult> {
   }) => Promise<MutationPrepareOutcome<PreparedCosmosMutation<TResult, TApplied>>>;
 }
 
+/** Mutation spec shared between LLM tools and interactive TUI commands. */
 export interface CosmosMutationSpec<TInput, TResult, TApplied = TResult>
   extends MutationSpecBase<TInput, TResult, TApplied> {
   readonly channel: "shared";
 }
 
+/** Mutation spec restricted to interactive TUI secret flows; never registered as an LLM tool. */
 export interface TuiOnlyMutationSpec<TInput, TResult, TApplied = TResult>
   extends MutationSpecBase<TInput, TResult, TApplied> {
   readonly channel: "tui-secret";
 }
 
-// Strict precedence:
-// 1. notDispatched -> never sent
-// 2. MUTATION_REJECTED at any HTTP status -> rejected (not applied)
-// 3. fromServer HTTP 4xx except 408/429 -> rejected (not applied)
-// 4. Everything else -> ambiguous (avoid duplicating "may already have taken effect")
+/**
+ * Classifies a failed mutation error into a user-facing message.
+ *
+ * Strict precedence:
+ * 1. `notDispatched === true` -> never sent (not applied)
+ * 2. `MUTATION_REJECTED` at any HTTP status -> rejected (not applied)
+ * 3. `fromServer` HTTP 4xx except 408/429 -> rejected (not applied)
+ * 4. Everything else -> ambiguous (avoids duplicating "may already have taken effect")
+ */
 export function formatMutationError(
   err: unknown,
   actionLabel: string,
@@ -119,15 +144,18 @@ export function formatMutationError(
   return `${actionLabel} failed (${ambiguousNote}): ${msg}`;
 }
 
+/** Formats an error thrown by `afterApplied` after the remote mutation already succeeded. */
 export function formatFollowUpError(err: unknown, actionLabel: string): string {
   return `${actionLabel} applied, but follow-up failed: ${formatErrorMessage(err)}`;
 }
 
+/** Returns an irreversible-deletion disclosure banner when `deletes` is non-empty. */
 export function formatEnvVarDeletesWarning(deletes: readonly string[]): string | undefined {
   if (deletes.length === 0) return undefined;
   return `WARNING: Irreversible deletion of ${deletes.length} environment variable(s) (deleted secret values cannot be recovered).`;
 }
 
+/** Options describing how an Expert or Resident session launch will be routed and run. */
 export interface ExpertLaunchDisclosureOptions {
   readonly expertId: string;
   readonly spaceId?: string;
@@ -140,6 +168,7 @@ export interface ExpertLaunchDisclosureOptions {
   readonly wait?: boolean;
 }
 
+/** Formats a resident environment override (`pool`, `daemon`, or `base_image`) as a single-line disclosure value. */
 export function formatResidentEnvironmentOverrideTarget(
   envOverride: CosmosResidentEnvironmentOverride,
 ): string {
@@ -201,6 +230,7 @@ function formatExpertLaunchPosture(expert: CosmosExpert | undefined): {
   };
 }
 
+/** Builds approval-prompt identity fields (Expert name/slug/ID and scope) for an Expert-backed action. */
 export function buildExpertIdentityDisclosureFields(
   expert: CosmosExpert,
 ): ApprovalPromptField[] {
@@ -216,6 +246,10 @@ export function buildExpertIdentityDisclosureFields(
   ];
 }
 
+/**
+ * Builds security-posture disclosure fields (git credentials, user secrets, capabilities,
+ * env var names without values, and worker Experts). Emits `"unknown"` when `expert` config is absent.
+ */
 export function buildExpertPostureDisclosureFields(
   expert: CosmosExpert | undefined,
 ): ApprovalPromptField[] {
@@ -236,6 +270,7 @@ export function buildExpertPostureDisclosureFields(
   ];
 }
 
+/** Builds full approval-prompt disclosure fields for launching an Expert or Expert-backed Resident session. */
 export function buildExpertLaunchDisclosureFields(
   expert: CosmosExpert | undefined,
   opts: ExpertLaunchDisclosureOptions,

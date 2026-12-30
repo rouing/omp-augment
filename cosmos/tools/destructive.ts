@@ -1,4 +1,8 @@
-// Acyclic destructive-admin tool module: single owner of approval-gated cosmos_delete_resource.
+/**
+ * @module cosmos/tools/destructive
+ * Acyclic destructive-admin tool module: single owner of the opt-in,
+ * approval-gated `cosmos_delete_resource` tool.
+ */
 
 import {
   COSMOS_DESTRUCTIVE_RESOURCE_TYPES,
@@ -49,6 +53,11 @@ function buildDeleteResourceSchema<TSchema, TObject extends TSchema>(
   );
 }
 
+/**
+ * Registers `cosmos_delete_resource` (opt-in via `enableDestructiveAdminTools`,
+ * requiring interactive TUI one-shot approval). Experts and non-hard-delete
+ * Residents soft-delete; all other resource types are permanent/irreversible.
+ */
 export function registerCosmosDestructiveTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: Pick<CosmosOpsToolsDeps<TSchema, TObject>, "registerMutatingTool"> & CosmosSpaceFilterState,

@@ -1,4 +1,8 @@
-// Interactive UI flows for Cosmos cloud environments, daemon pools, tunnels, and private networks.
+/**
+ * @module cosmos/ui/env-net
+ * Interactive UI flows and read-only link inspectors for Cosmos cloud environments,
+ * daemon pools, loopback tunnels, and private networks.
+ */
 
 import { randomUUID } from "node:crypto";
 import {
@@ -477,6 +481,10 @@ async function pickPoolExecutionTarget(
   return pickedDaemon && !opSignal.aborted ? { daemonVmId: pickedDaemon.vmId } : undefined;
 }
 
+/**
+ * Interactive picker for selecting a daemon pool or unpooled daemon routing target.
+ * Falls back to manual ID entry if cloud environments are unavailable, empty, or fail to load.
+ */
 export async function pickExecutionTarget(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -2179,6 +2187,10 @@ async function runCheckOperationByIdFlow(
   }
 }
 
+/**
+ * Interactive browser for Cosmos cloud environments (base images, daemon pools, daemons),
+ * creation flows, and operation-by-ID inspection/polling/cancellation.
+ */
 export async function browseEnvironments(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -2329,6 +2341,10 @@ async function runOpenTunnelFlow(
   });
 }
 
+/**
+ * Interactive browser for loopback tunnels attached to an agent.
+ * Validates `initialAgentId` if supplied, otherwise falls back to the attached session or a prompt.
+ */
 export async function browseTunnels(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -2601,7 +2617,11 @@ function buildCreateInstallTokenSpec(
   };
 }
 
-// Strict TUI-only one-time install token flow: enforces ephemeral display, discloses conditional auto-revoke, never persists token.
+/**
+ * Strict TUI-only one-time private network install token flow.
+ * Enforces `requireEphemeralDisplay: true`, clears `installToken` in `finally` blocks so it is never
+ * persisted, and attempts automatic revocation if the ephemeral secret dialog is not shown.
+ */
 export async function runCreateNetworkInstallTokenFlow(
   tunnelId: string,
   ctx: CosmosCommandContextLike,
@@ -3436,6 +3456,10 @@ async function runNetworkDetailFlow(
   }
 }
 
+/**
+ * Interactive browser for Cosmos private networks, connector policy viewing, network creation
+ * (with same-key idempotency retry), and per-network management flows.
+ */
 export async function browseNetworks(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -3530,7 +3554,10 @@ function formatEnvironmentSummaryDetailLines(env: EnvironmentSummaryDisplay): st
   return lines;
 }
 
-// Strictly read-only: displays base image, pool, or daemon metadata; never exposes env var values.
+/**
+ * Read-only link inspector for a Cosmos base image, daemon pool, or daemon.
+ * Redacts secret leaves, renders inside untrusted card framing, and never exposes env var values.
+ */
 export function inspectCosmosEnvironment(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -3622,7 +3649,11 @@ function appendInspectedNetworkRoutes(lines: string[], rawRoutes: unknown): void
   }
 }
 
-// Strictly read-only: displays allowlisted private network metadata and route summary; never exposes tokens/setupUrl/PEM/JWKS.
+/**
+ * Read-only link inspector for a Cosmos private network.
+ * Displays allowlisted metadata and up to `MAX_INSPECT_ROUTES` routes inside untrusted card framing;
+ * never exposes install tokens, `setupUrl`, PEM material, or JWKS data.
+ */
 export function inspectCosmosNetwork(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,

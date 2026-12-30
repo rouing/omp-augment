@@ -1,5 +1,11 @@
-// Shared mutation specifications for Cosmos environments, operations, tunnels, and private networks.
-// Acyclic over client-core/client/format/tools-shared/types (never imports tools/* or facades).
+/**
+ * @module cosmos/mutations/env-net
+ * Shared mutation specifications for Cosmos environments, operations,
+ * Poseidon tunnels, and private networks.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/*`, `format`,
+ * `tools-shared`, `types`, and `./types` (never imports `tools/*` or facades).
+ */
 
 import { X509Certificate, createHash, randomUUID } from "node:crypto";
 import {
@@ -96,6 +102,7 @@ import {
   type PreparedCosmosMutation,
 } from "./types.ts";
 
+/** Maximum valid TCP port number for loopback Poseidon tunnels. */
 export const MAX_PORT = 65_535;
 const MAX_RESOURCE_VERSION_CHARS = 128;
 const MAX_DISCLOSED_JWKS_KEYS = 20;
@@ -234,6 +241,7 @@ const NET_SET_DEFAULT_GRANTS_KEYS = new Set([
   "principals",
 ]);
 
+/** Discriminated result union for `manageEnvironmentMutationSpec` (`operation` for async LROs, `*_sync` for synchronous completion). */
 export type ManageEnvironmentResult =
   | { readonly kind: "base_image"; readonly image: CosmosBaseImage }
   | {
@@ -252,10 +260,12 @@ export type ManageEnvironmentResult =
     }
   | { readonly kind: "pool"; readonly pool: CosmosDaemonPool };
 
+/** Discriminated result union for `manageTunnelMutationSpec`. */
 export type ManageTunnelResult =
   | { readonly kind: "opened"; readonly tunnel: CosmosTunnel }
   | { readonly kind: "closed"; readonly tunnelId: string; readonly tunnel?: CosmosTunnel };
 
+/** Discriminated result union for `manageNetworkMutationSpec`, carrying `idempotencyKey` when supplied or generated. */
 export type ManageNetworkResult =
   | { readonly kind: "network"; readonly network: CosmosPrivateNetwork; readonly idempotencyKey?: string }
   | {
@@ -323,6 +333,7 @@ function parseWorkspaceIsolation(raw: unknown): CosmosPoolWorkspaceIsolation | u
   throw new Error('Invalid workspaceIsolationPolicy: expected "unspecified", "isolated", or "shared".');
 }
 
+/** Validates an optimistic-concurrency resource version (non-negative safe integer or bounded single-line string). */
 export function parseResourceVersion(raw: unknown, fieldName: string): string | number {
   if (typeof raw === "number") {
     return requireNonNegativeSafeInt(raw, fieldName, "tool");
@@ -1329,6 +1340,11 @@ async function prepareUpdatePool({ input, transport, signal }: EnvPrepareArgs): 
   });
 }
 
+/**
+ * Shared mutation spec for base images, snapshots, repository reconciliation, operations, and daemon pools.
+ * Rejects redaction/secret placeholders (including env secrets) before dispatch and discloses
+ * script SHA-256 digests and sizes in approval prompts.
+ */
 export const manageEnvironmentMutationSpec: CosmosMutationSpec<
   Record<string, unknown>,
   ManageEnvironmentResult
@@ -1434,6 +1450,7 @@ function prepareCloseTunnel({ input, transport }: TunnelPrepareArgs): TunnelPrep
   });
 }
 
+/** Shared mutation spec for opening and closing loopback-restricted Poseidon tunnels. */
 export const manageTunnelMutationSpec: CosmosMutationSpec<
   Record<string, unknown>,
   ManageTunnelResult
@@ -2070,6 +2087,11 @@ async function prepareSetDefaultGrants({ input, transport, signal }: NetworkPrep
   });
 }
 
+/**
+ * Shared mutation spec for private network configuration, CAs, certificates, federation rules,
+ * route grants, and default grants. Discloses parsed X.509/JWKS fields in approval prompts;
+ * install-token creation remains TUI-only via `/cosmos networks`.
+ */
 export const manageNetworkMutationSpec: CosmosMutationSpec<
   Record<string, unknown>,
   ManageNetworkResult

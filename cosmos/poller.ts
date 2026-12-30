@@ -1,3 +1,10 @@
+/**
+ * @module cosmos/poller
+ * Deadline-bounded polling loops for Cosmos agents and environment operations.
+ * Depends on `client-core`, `client/agents`, and `client/env`; retries wrap only snapshot fetches
+ * and never extend past the caller abort signal or finite deadline.
+ */
+
 import { setTimeout as delay } from "node:timers/promises";
 import { CosmosApiError, scrubSecretStrings, type CosmosTransport } from "./client-core.ts";
 import { getAgent, getMessages } from "./client/agents.ts";
@@ -12,6 +19,7 @@ import type {
 
 const TERMINATED_FINAL_FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_SETTLED_GRACE_POLLS = 2;
+/** Default consecutive `UNKNOWN`/`unknown` polls allowed before terminating with a cutoff/limit outcome. */
 export const DEFAULT_MAX_CONSECUTIVE_UNKNOWN_STATES = 3;
 const MAX_RETRY_BACKOFF_MS = 30_000;
 const RETRYABLE_NETWORK_CODES: Readonly<Partial<Record<string, true>>> = {
@@ -158,6 +166,7 @@ async function runDeadlinePollLoop<S, T>(opts: DeadlinePollLoopOptions<S, T>): P
   }
 }
 
+/** Progress snapshot emitted after each non-aborted agent poll step. */
 export interface PollProgressEvent {
   agentId: string;
   status: CosmosAgentStatus;
@@ -166,27 +175,39 @@ export interface PollProgressEvent {
   sawProgress: boolean;
 }
 
+/** Options for {@link pollAgentUntilSettled}. Intervals and timeouts are in milliseconds. */
 export interface PollAgentOptions {
   transport: CosmosTransport;
   agentId: string;
   previousMessageIds: ReadonlySet<string>;
+  /** Minimum delay between polls in milliseconds (clamped to >= 1ms). */
   pollIntervalMs: number;
+  /** Optional finite deadline in milliseconds; `undefined` or `Infinity` polls without a deadline timer. */
   timeoutMs?: number;
+  /** Consecutive settled polls to wait after `PROCESSING` without a new assistant reply (default 2, min 1). */
   settledGracePolls?: number;
+  /** Consecutive retryable fetch errors allowed before rethrowing (default 0). */
   maxConsecutiveRetryableErrors?: number;
+  /** Consecutive `UNKNOWN` status polls before returning `unknownStateCutoff` (default 3, min 1). */
   maxConsecutiveUnknownStates?: number;
+  /** Optional cap on idle polls when neither `PROCESSING` nor an assistant reply has been observed. */
   maxIdleWithoutProgressPolls?: number;
   signal?: AbortSignal;
   onProgress?: (event: PollProgressEvent) => void;
   messageLimit?: number;
 }
 
+/** Result of diffing an ascending message window against previously seen baseline IDs. */
 export interface NewMessagesDiff {
   messages: CosmosMessage[];
+  /** `true` when `previousMessageIds` was non-empty but none appeared in the fetched window. */
   baselineLost: boolean;
 }
 
-// Returns messages strictly after the last baseline ID in the ascending window, plus whether the baseline fell out of range.
+/**
+ * Returns messages strictly after the last baseline ID in the ascending window,
+ * plus whether the baseline fell out of range.
+ */
 export function computeNewMessages(
   messages: CosmosMessage[],
   previousMessageIds: ReadonlySet<string>,
@@ -325,8 +346,12 @@ function evaluateAgentPollTransition(
   return { status, sawProgress, outcome };
 }
 
-// Polls until TERMINATED, unknown-state cutoff, or IDLE/COMPLETED/WAITING_FOR_INPUT after PROCESSING or a new assistant reply.
-// STARTING/UNKNOWN never establish turn progress; PROCESSING->IDLE without an assistant reply waits settledGracePolls.
+/**
+ * Polls an agent until `TERMINATED`, unknown-state cutoff, or `IDLE`/`COMPLETED`/`WAITING_FOR_INPUT`
+ * after `PROCESSING` or a new assistant reply.
+ * `STARTING`/`UNKNOWN` never establish turn progress; `PROCESSING` -> idle without an assistant
+ * reply waits `settledGracePolls`. Scrubs `vmStatus` and `vmErrorMessage` before returning.
+ */
 export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<CosmosPollResult> {
   const maxIdle = opts.maxIdleWithoutProgressPolls;
   const thresholds: AgentPollThresholds = {
@@ -413,6 +438,7 @@ export async function pollAgentUntilSettled(opts: PollAgentOptions): Promise<Cos
   });
 }
 
+/** Terminal outcome of {@link pollEnvironmentOperation}. */
 export type PollEnvironmentOperationOutcome =
   | "succeeded"
   | "failed"
@@ -421,10 +447,13 @@ export type PollEnvironmentOperationOutcome =
   | "timedOut"
   | "unknownStateLimit";
 
+/** Options for {@link pollEnvironmentOperation}. Intervals and timeouts are in milliseconds. */
 export interface PollEnvironmentOperationOptions {
   transport: CosmosTransport;
   operationId: string;
+  /** Minimum delay between polls in milliseconds (clamped to >= 1ms). */
   pollIntervalMs: number;
+  /** Optional finite deadline in milliseconds; `undefined` or `Infinity` polls without a deadline timer. */
   timeoutMs?: number;
   maxConsecutiveUnknownStates?: number;
   maxConsecutiveRetryableErrors?: number;
@@ -432,6 +461,7 @@ export interface PollEnvironmentOperationOptions {
   onProgress?: (operation: CosmosEnvironmentOperation) => void;
 }
 
+/** Final snapshot and outcome returned by {@link pollEnvironmentOperation}. */
 export interface PollEnvironmentOperationResult {
   operationId: string;
   outcome: PollEnvironmentOperationOutcome;
@@ -439,7 +469,7 @@ export interface PollEnvironmentOperationResult {
   consecutiveUnknownStates: number;
 }
 
-// Polls an environment operation until terminal state, caller abort, timeout, or unknown-state limit.
+/** Polls an environment operation until terminal state, caller abort, timeout, or unknown-state limit. */
 export async function pollEnvironmentOperation(
   opts: PollEnvironmentOperationOptions,
 ): Promise<PollEnvironmentOperationResult> {

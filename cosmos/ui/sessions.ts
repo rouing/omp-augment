@@ -1,4 +1,8 @@
-// UI domain module: attached chat input/dispatch, session browsing/lifecycle/worker actions, upload, and standalone launch.
+/**
+ * @module cosmos/ui/sessions
+ * Attached chat input/dispatch, turn-lock-coordinated background polling, session browsing,
+ * lifecycle/worker actions, local file uploads, standalone launch, and read-only session inspection.
+ */
 
 import { resolve } from "node:path";
 import {
@@ -112,7 +116,9 @@ import {
   type PreparedUploadPayload,
 } from "../uploads.ts";
 
+/** Notice shown after attaching to a Cosmos session explaining prompt routing and `/cosmos detach`. */
 export const ATTACHED_HINT = "Plain prompts now route to this attached Cosmos session (use /cosmos detach to return to the local model).";
+/** Upper bound on recent messages rendered in session detail transcripts. */
 export const MAX_DETAIL_TRANSCRIPT_MESSAGES = 20;
 const TRUNCATED_WORKERS_NOTE = "(showing first 20 pages — results truncated)";
 const DEFAULT_ENV_DISCLOSURE = "Runs on the default Cosmos environment.";
@@ -282,6 +288,7 @@ function hasEditorPaste(
   );
 }
 
+/** Formats a `CosmosAgent` as a sanitized picker row with optional pin badge and message count. */
 export function formatSessionListItem(
   agent: CosmosAgent,
   messageCount?: number,
@@ -303,6 +310,7 @@ export function formatSessionListItem(
   };
 }
 
+/** Prompts for non-empty message text; notifies and returns `undefined` if cancelled, aborted, or blank. */
 export async function promptMessage(
   ctx: CosmosCommandContextLike,
   title: string,
@@ -317,6 +325,7 @@ export async function promptMessage(
   return raw;
 }
 
+/** Formats session messages bounded by `MAX_DETAIL_TRANSCRIPT_MESSAGES`, `settings.defaultListLimit`, and `settings.transcriptMaxCharsPerBlock`. */
 export function summarizeTranscriptForUi(
   messages: readonly CosmosMessage[],
   settings: CosmosSettings,
@@ -330,6 +339,7 @@ export function summarizeTranscriptForUi(
   return formatted.formatted;
 }
 
+/** Formats a message's content blocks for display, clipping text blocks to `maxPerBlock` chars. */
 export function formatMessageBlocks(msg: CosmosMessage, maxPerBlock: number): { text: string; hasText: boolean } {
   const lines: string[] = [];
   let hasText = false;
@@ -396,6 +406,7 @@ function formatCosmosReplyBody(
   return sanitizeForDisplay(summarizeTranscriptForUi(messages, settings));
 }
 
+/** Updates the `"cosmos"` status bar slot for the current attachment, or clears it when `settings.showStatusBar` is false. */
 export function setFooter(
   ctx: CosmosCommandContextLike,
   settings: CosmosSettings,
@@ -405,6 +416,7 @@ export function setFooter(
   ctx.ui?.setStatus?.("cosmos", text);
 }
 
+/** Updates the `"cosmos"` status bar slot with live polling/sending/uploading status and elapsed seconds. */
 export function setPollingFooter(
   ctx: CosmosCommandContextLike,
   settings: CosmosSettings,
@@ -432,6 +444,7 @@ function formatUnknownCutoffDetail(pollResult: CosmosPollResult): string {
   return parts.length > 0 ? ` (${parts.join("; ")})` : "";
 }
 
+/** Posts a settled poll's new messages as a `cosmos-reply` message and surfaces truncation or VM cutoff warnings. */
 export function postCosmosPollOutcome(
   pi: CosmosCommandApiLike,
   ctx: CosmosCommandContextLike,
@@ -708,6 +721,11 @@ export interface PollRunOptions {
   model?: string;
 }
 
+/**
+ * Creates a poll runner that updates the footer only while it owns the lease (unattached polls
+ * never overwrite an attached session's status bar), persists best-effort metadata sync on settle,
+ * and posts the outcome only if `opts.lease` is still current.
+ */
 export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRuntime) {
   return async (opts: PollRunOptions): Promise<void> => {
     const startedAt = Date.now();
@@ -783,6 +801,10 @@ export function createPollRunner(pi: CosmosCommandApiLike, runtime: CosmosUiRunt
   };
 }
 
+/**
+ * Starts a background poll under an acquired `AttachedTurnLease`, releasing the lease immediately
+ * if `lease.signal` is already aborted.
+ */
 export function createBackgroundPollStarter(runPoll: (opts: PollRunOptions) => Promise<void>) {
   return (opts: CosmosBackgroundPollOptions): void => {
     const lease = opts.lease;
@@ -826,6 +848,11 @@ export function createBackgroundPollStarter(runPoll: (opts: PollRunOptions) => P
   };
 }
 
+/**
+ * Creates a dispatcher that acquires `runtime.turnLock` for the attached agent before decoding
+ * images, sending the prompt, and starting background polling. Image uploads are gated on
+ * `isInteractiveTuiMainSession(ctx)`.
+ */
 export function createAttachedMessageDispatcher(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
@@ -961,7 +988,11 @@ function handleBusyInteractivePrompt(
   return { handled: true };
 }
 
-// Intercepts plain interactive main-TUI prompts while attached to a Cosmos session and forwards them without blocking input.
+/**
+ * Intercepts plain interactive main-TUI prompts while attached to a Cosmos session and dispatches
+ * them asynchronously so OMP's input-handler timeout never fires during approval, upload, or polling.
+ * Registers a queued-prompt drainer on `runtime` to replay prompts queued while `turnLock` is held.
+ */
 export function createCosmosInputHandlerCore(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
@@ -1020,6 +1051,10 @@ export type OpenAsSubagentResult =
   | StartCosmosSubagentResult
   | { supported: true; reused: true; id: string };
 
+/**
+ * Opens a Cosmos session as an OMP subagent, reusing an active tracked subagent when present.
+ * Requires `isInteractiveTuiMainSession(opts.ctx)`.
+ */
 export async function runOpenAsSubagent(
   agent: CosmosAgent,
   opts: OpenAsSubagentOptions,
@@ -1104,6 +1139,10 @@ export async function runOpenAsSubagent(
   return result;
 }
 
+/**
+ * Read-only link inspector for a Cosmos session.
+ * Renders metadata and up to 5 recent messages (capped at 400 chars/block) inside untrusted framing.
+ */
 export async function inspectCosmosSession(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -1153,6 +1192,7 @@ export async function inspectCosmosSession(
   });
 }
 
+/** Best-effort loader returning pinned session IDs, or an empty set when unavailable or on error. */
 export async function loadPinnedSessionIds(
   transport: CosmosTransport,
   signal: AbortSignal,
@@ -1166,6 +1206,7 @@ export async function loadPinnedSessionIds(
   }
 }
 
+/** Displays worker sessions spawned by `parentAgentId` (bounded to the first 20 pages). */
 export async function runViewWorkerSessions(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -1232,6 +1273,9 @@ export async function runViewWorkerSessions(
   await deps.attachSession(ctx, picked.agentId, opSignal);
 }
 
+/**
+ * Renames a Cosmos session. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runRenameSession(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -1299,6 +1343,9 @@ export async function runRenameSession(
   );
 }
 
+/**
+ * Archives or unarchives a Cosmos session. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runArchiveSession(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -1325,6 +1372,9 @@ export async function runArchiveSession(
   ctx.ui?.notify?.(`${archive ? "Archived" : "Unarchived"} Cosmos session ${cleanOneLine(validAgentId)}.`, "info");
 }
 
+/**
+ * Pins or unpins a Cosmos session. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runPinSession(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -1351,7 +1401,11 @@ export async function runPinSession(
   ctx.ui?.notify?.(`${pin ? "Pinned" : "Unpinned"} Cosmos session ${cleanOneLine(validAgentId)}.`, "info");
 }
 
-// Always requires one-shot ctx.ui.approve (no confirm fallback) and auto-detaches if deleting the attached session.
+/**
+ * Deletes a Cosmos session via `deleteSessionMutationSpec`.
+ * Always requires one-shot `ctx.ui.approve` (no confirm fallback), auto-detaches if deleting
+ * the attached session, and requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runDeleteSession(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -1485,6 +1539,10 @@ function attachAndStartStandalonePoll(opts: {
   });
 }
 
+/**
+ * Launches a standalone Cosmos session on the default environment.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runStandaloneLaunch(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -1651,7 +1709,11 @@ async function uploadAndSendSingleFile(opts: {
   }
 }
 
-// Uploads a local file with one-shot approval; if attached, sends its markdown link to the session.
+/**
+ * Uploads a local file with one-shot approval; if attached, coordinates with `runtime.turnLock`
+ * and sends the uploaded artifact's markdown link to the session. Cleans up uploaded artifacts
+ * on abort or session drift before send. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runUploadFile(
   filePath: string,
   ctx: CosmosCommandContextLike,
@@ -2526,6 +2588,10 @@ async function promptSessionFiltersImpl(
   });
 }
 
+/**
+ * Creates the full set of session UI flows (`flowDeps`, attach/detach, transcript, actions,
+ * browse, filters, tags, MCP request, git refresh) sharing `deps.runtime.turnLock`.
+ */
 export function createSessionFlows(deps: SessionFlowsDeps) {
   const turnLock = deps.runtime.turnLock;
   const attachSession = (ctx: CosmosCommandContextLike, rawAgentId: string, opSignal: AbortSignal) =>

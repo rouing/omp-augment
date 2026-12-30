@@ -1,5 +1,12 @@
-// Acyclic VFS, KB, and LLM local file upload tool registrations.
-// Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/tools/vfs-kb
+ * VFS read/write/comment/versioning, KB preview/sync, and LLM local file upload
+ * tool registrations.
+ *
+ * Layer boundary: acyclic over `client/vfs-kb`, `format`, `mutations/vfs-kb`,
+ * `tools-shared`, `types/vfs-kb`, and `uploads` (no runtime import of `client.ts`,
+ * `tools.ts`, or `ui.ts`).
+ */
 
 import { realpath } from "node:fs/promises";
 import path from "node:path";
@@ -610,6 +617,7 @@ function buildUploadParameters<TSchema, TObject extends TSchema>(
   );
 }
 
+/** Registers VFS, KB, and local file upload tools with confined root resolution and untrusted payload framing. */
 export function registerCosmosVfsKbTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: Pick<CosmosOpsToolsDeps<TSchema, TObject>, "registerReadTool" | "registerMutatingTool">,

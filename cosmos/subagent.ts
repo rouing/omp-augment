@@ -1,4 +1,8 @@
-// Native OMP agent://<id> subagent lifecycle bridge (zero runtime facade or @oh-my-pi/* imports).
+/**
+ * @module cosmos/subagent
+ * Native OMP `agent://<id>` subagent lifecycle bridge.
+ * Uses only type-only `@oh-my-pi/*` imports (zero runtime facade or `@oh-my-pi/*` runtime imports).
+ */
 
 import { createHash } from "node:crypto";
 import type {
@@ -57,7 +61,7 @@ import {
   type CosmosSubagentHandleInfo,
 } from "./types.ts";
 
-// Fixed poll window independent of settings.defaultListLimit (which may be as low as 5).
+/** Fixed message poll window size, independent of `settings.defaultListLimit` (which may be as low as 5). */
 export const SUBAGENT_POLL_MESSAGE_LIMIT = 100;
 const SUBAGENT_OMISSION_NOTICE = `[messages omitted to fit ${SUBAGENT_POLL_MESSAGE_LIMIT}-message poll window]`;
 const SUBAGENT_MAX_RETRYABLE_ERRORS = 5;
@@ -498,8 +502,11 @@ function convertToolMessage(
   return out;
 }
 
-// Converts Cosmos messages into OMP ExtensionAgentMessage entries, deduplicating by ID/hash and
-// holding back the newest assistant message while PROCESSING so partial replies never emit twice.
+/**
+ * Converts Cosmos messages into OMP `ExtensionAgentMessage` entries, deduplicating by ID/hash
+ * via `opts.seenIds` and holding back the newest assistant message while `PROCESSING` so partial
+ * replies are not emitted twice.
+ */
 export function convertCosmosMessagesToExtensionMessages(
   messages: readonly CosmosMessage[],
   opts: ConvertCosmosMessagesOptions,
@@ -536,11 +543,13 @@ export function convertCosmosMessagesToExtensionMessages(
   return out;
 }
 
+/** Active subagent metadata paired with its OMP {@link CosmosExtensionAgentStarted} handle. */
 export interface CosmosSubagentTrackerEntry {
   info: CosmosSubagentHandleInfo;
   started: CosmosExtensionAgentStarted;
 }
 
+/** Tracks active Cosmos subagent handles for lookup, status updates, and idempotent teardown. */
 export class CosmosSubagentTracker {
   readonly #entries = new Map<string, CosmosSubagentTrackerEntry>();
 
@@ -585,6 +594,7 @@ export class CosmosSubagentTracker {
   }
 }
 
+/** Configuration for launching or attaching a native OMP subagent via {@link startCosmosSubagent}. */
 export interface StartCosmosSubagentOptions {
   mode: "launch" | "attach";
   agent: CosmosAgent;
@@ -599,6 +609,7 @@ export interface StartCosmosSubagentOptions {
   onAgentUpdate?: (agent: CosmosAgent) => void;
 }
 
+/** Outcome of {@link startCosmosSubagent}; `sessionChanged: true` indicates the owning session epoch changed during startup. */
 export type StartCosmosSubagentResult =
   | { supported: true; started: CosmosExtensionAgentStarted; info: CosmosSubagentHandleInfo }
   | { supported: false; reason: string; sessionChanged?: true };
@@ -1255,6 +1266,11 @@ function createSubagentHandlers(state: SubagentState): {
   return { onMessage, onFollowUp, run };
 }
 
+/**
+ * Starts or attaches a native OMP `agent://<id>` subagent handle backed by a Cosmos cloud session.
+ * Returns `{ supported: false, reason }` when outside an interactive TUI main session or when
+ * `ctx.startAgent` is unavailable.
+ */
 export async function startCosmosSubagent(
   opts: StartCosmosSubagentOptions,
 ): Promise<StartCosmosSubagentResult> {

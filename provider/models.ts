@@ -1,3 +1,9 @@
+/**
+ * @module provider/models
+ * Fetches and parses Augment's live `feature_flags.model_info_registry` from `/get-models`,
+ * resolving OMP effort levels, token limits, LA-timezone deprecations, and base USD/1M pricing.
+ */
+
 import { randomUUID } from "node:crypto";
 import type { ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 import { AUGMENT_USER_AGENT, validateTenantUrl, type AugmentCredentials } from "../shared/auth.ts";
@@ -16,10 +22,14 @@ const EFFORT_ORDER = {
   max: true,
   persistent: true,
 } satisfies Record<`${OmpEffort}`, true>;
+/** Canonical ordered list of OMP reasoning effort levels supported by the host. */
 export const OMP_EFFORTS = Object.keys(EFFORT_ORDER) as readonly OmpEffort[];
 
+/** Fallback context window in tokens when registry limits are missing or invalid. */
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
+/** Fallback maximum output tokens when registry limits are missing or invalid. */
 export const DEFAULT_MAX_TOKENS = 64_000;
+/** Default HTTP timeout in milliseconds for `POST <tenantURL>/get-models`. */
 export const GET_MODELS_TIMEOUT_MS = 12_000;
 
 const LA_DATE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
@@ -131,7 +141,7 @@ for (const entry of PRICING_ENTRIES) {
   }
 }
 
-// Resolves published USD/1M base token rates by model id, then display name, else zero (e.g. routed Prism).
+/** Resolves published USD per 1M base token rates by model id, then display name, else zero (e.g. routed Prism). */
 export function resolveModelCost(id: string, displayName?: string): AugmentModelCost {
   const byId = MODEL_COST_BY_ID.get(id);
   if (byId) {
@@ -159,7 +169,7 @@ export interface FetchAugmentModelsOptions {
   signal?: AbortSignal;
 }
 
-// Returns true when deprecationDate is a real YYYY-MM-DD calendar date on or before today in America/Los_Angeles.
+/** Returns `true` when `deprecationDate` is a real `YYYY-MM-DD` calendar date on or before today in `America/Los_Angeles`. */
 export function isDeprecatedInLA(deprecationDate: unknown, now: Date = new Date()): boolean {
   if (typeof deprecationDate !== "string") {
     return false;
@@ -182,7 +192,7 @@ export function isDeprecatedInLA(deprecationDate: unknown, now: Date = new Date(
   return deprecationDate <= LA_DATE_FORMATTER.format(now);
 }
 
-// Resolves contextWindow and maxTokens all-or-nothing, falling back to defaults unless both are valid and context > output.
+/** Resolves `contextWindow` and `maxTokens` all-or-nothing; falls back to defaults unless both are positive safe integers with `context > output`. */
 export function resolveLimits(entry: { maxContextTokens?: unknown; maxOutputTokens?: unknown }): {
   contextWindow: number;
   maxTokens: number;
@@ -203,7 +213,7 @@ export function resolveLimits(entry: { maxContextTokens?: unknown; maxOutputToke
   return { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS };
 }
 
-// Intersects Augment effortLevels with OMP_EFFORTS in canonical order and includes defaultEffortLevel only if valid.
+/** Intersects Augment `effortLevels` with {@link OMP_EFFORTS} in canonical order, keeping `defaultEffortLevel` only if present in that intersection. */
 export function resolveThinkingConfig(
   effortLevels: unknown,
   defaultEffortLevel?: unknown,
@@ -227,7 +237,10 @@ export function resolveThinkingConfig(
     : { mode: "effort", efforts, defaultLevel };
 }
 
-// Parses Augment feature_flags.model_info_registry into active model configs and upgrade mappings.
+/**
+ * Parses `feature_flags.model_info_registry` (object or JSON string) into active model configs sorted by `(priority, id)`
+ * and upgrade mappings. Throws if `tenantURL` is invalid or the registry is not valid JSON object data.
+ */
 export function parseModelRegistry(
   rawRegistryJson: unknown,
   tenantURL: string,
@@ -292,7 +305,10 @@ export function parseModelRegistry(
   return { models: entries.map((item) => item.model), upgrades };
 }
 
-// Fetches live Augment models from POST <tenantURL>/get-models with redirects disabled and a 12s default timeout.
+/**
+ * Fetches live Augment models via `POST <tenantURL>/get-models` with `redirect: "error"` and a 12s default timeout.
+ * Throws on non-2xx responses, invalid JSON, or missing `model_info_registry`.
+ */
 export async function fetchAugmentModels(
   creds: AugmentCredentials,
   opts?: FetchAugmentModelsOptions,

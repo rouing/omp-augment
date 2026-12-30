@@ -1,4 +1,10 @@
-// Error class, field helpers, core wire parsers, validation helpers, and transport contract.
+/**
+ * @module cosmos/client-core
+ * Shared wire/transport contract for Augment Cosmos: {@link CosmosApiError}, {@link CosmosTransport},
+ * capped response reading, error-body suppression prefixes, field coercion helpers, core wire parsers,
+ * and input/response validation utilities.
+ * Depends on `redaction` and `types` (no dependency on `client.ts` or runtime facades).
+ */
 
 import { randomUUID } from "node:crypto";
 import {
@@ -63,13 +69,21 @@ export {
   stripControlChars,
 } from "./redaction.ts";
 
+/** Default per-attempt HTTP timeout in milliseconds. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** Default base delay in milliseconds for exponential retry backoff. */
 export const DEFAULT_RETRY_BASE_DELAY_MS = 200;
+/** Default maximum response body size in bytes (16 MiB). */
 export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+/** Maximum non-suppressed error body bytes read for diagnostics (64 KiB). */
 export const DEFAULT_MAX_ERROR_BODY_BYTES = 64 * 1024;
+/** Default retry count for idempotent read endpoints. */
 export const MAX_READ_RETRIES = 2;
+/** Maximum character length for a Cosmos agent display name. */
 export const MAX_AGENT_NAME_CHARS = 120;
+/** Maximum character length for an environment variable name. */
 export const MAX_ENV_VAR_NAME_CHARS = 128;
+/** POSIX-style environment variable identifier pattern. */
 export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
@@ -101,6 +115,7 @@ export const SUPPRESS_ERROR_BODY_PREFIXES = [
   "/settings/",
 ] as const;
 
+/** Returns `true` if server error bodies for `endpoint` must be discarded to avoid echoing secrets or capability URLs. */
 export function shouldSuppressErrorBody(endpoint: string): boolean {
   return SUPPRESS_ERROR_BODY_PREFIXES.some((prefix) => endpoint.startsWith(prefix));
 }
@@ -143,6 +158,7 @@ export interface CosmosRawResponse {
   bytes: Uint8Array;
 }
 
+/** Origin-pinned HTTP transport abstraction implemented by `cosmos/client.ts`. */
 export interface CosmosTransport {
   readonly tenantOrigin: string;
   postJson: (endpoint: string, body: JsonRecord, opts: CosmosPostOptions) => Promise<JsonRecord>;
@@ -154,6 +170,7 @@ export interface CosmosTransport {
   ) => Promise<CosmosRawResponse>;
 }
 
+/** Initialization fields for {@link CosmosApiError}. `notDispatched` marks errors thrown before any HTTP request was sent. */
 export interface CosmosApiErrorInit {
   message: string;
   readonly remoteDetail?: string;
@@ -165,6 +182,7 @@ export interface CosmosApiErrorInit {
   readonly notDispatched?: boolean;
 }
 
+/** Structured error raised for Cosmos transport, validation, HTTP, and wire-parse failures. */
 export class CosmosApiError extends Error {
   readonly remoteDetail?: string;
   readonly status: number;
@@ -792,6 +810,7 @@ export function makeAbortedError(endpoint: string): CosmosApiError {
   });
 }
 
+/** Builds a non-retryable HTTP 404 `NOT_FOUND` {@link CosmosApiError}. */
 export function makeNotFoundError(kind: string, id: string, endpoint: string): CosmosApiError {
   return new CosmosApiError({
     message: `Cosmos ${kind} not found: ${id}`,
@@ -802,6 +821,7 @@ export function makeNotFoundError(kind: string, id: string, endpoint: string): C
   });
 }
 
+/** Builds a non-retryable `INVALID_RESPONSE` {@link CosmosApiError} for malformed or unexpected server payloads. */
 export function makeInvalidResponseError(message: string, status: number, endpoint: string): CosmosApiError {
   return new CosmosApiError({
     message,
@@ -812,6 +832,7 @@ export function makeInvalidResponseError(message: string, status: number, endpoi
   });
 }
 
+/** Builds a non-retryable `INVALID_INPUT` {@link CosmosApiError} with `notDispatched: true` (default HTTP status 400). */
 export function makeValidationError(message: string, endpoint: string, status = 400): CosmosApiError {
   return new CosmosApiError({
     message,
@@ -823,6 +844,7 @@ export function makeValidationError(message: string, endpoint: string, status = 
   });
 }
 
+/** Builds a client-side `INVALID_INPUT` {@link CosmosApiError} with `status: 0` and `notDispatched: true`. */
 export function makeInputError(message: string, endpoint: string): CosmosApiError {
   return makeValidationError(message, endpoint, 0);
 }
@@ -830,6 +852,10 @@ export function makeInputError(message: string, endpoint: string): CosmosApiErro
 const POST_WRITE_HINT =
   "The change may already have taken effect; inspect the resource before retrying.";
 
+/**
+ * Runs a response parser after a mutating request.
+ * On dispatched `INVALID_RESPONSE` errors, appends a hint warning that the write may already have taken effect.
+ */
 export function parsePostWriteResponse<T>(parse: () => T): T {
   try {
     return parse();
@@ -866,6 +892,10 @@ export function parsePostWriteResponse<T>(parse: () => T): T {
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 
+/**
+ * Validates that `rawPath` is a non-empty POSIX relative path within {@link MAX_VFS_PATH_CHARS}
+ * with no control chars, leading slash, backslashes, Windows drive prefix, empty segments, or `.`/`..`.
+ */
 export function assertStructuralVfsPath(rawPath: string, endpoint: string): void {
   if (typeof rawPath !== "string" || rawPath.length === 0) {
     throw makeInputError("Invalid VFS path: must be a non-empty POSIX relative path.", endpoint);
@@ -944,10 +974,12 @@ function validateSingleLine(
   return trimmed;
 }
 
+/** Validates a required single-line string (optional `maxChars` cap); throws `INVALID_INPUT` when missing or invalid. */
 export function requireSingleLineText(raw: unknown, field: string, endpoint: string, maxChars?: number): string {
   return validateSingleLine(raw, field, endpoint, { required: true, maxChars });
 }
 
+/** Validates an optional single-line string (optional `maxChars` cap); returns `""` when absent. */
 export function validateSingleLineText(raw: unknown, field: string, endpoint: string, maxChars?: number): string {
   return validateSingleLine(raw, field, endpoint, { maxChars });
 }
@@ -962,6 +994,7 @@ export function validateDisplayName(
   return validateSingleLine(raw, field, endpoint, { required: true, maxChars, displayName: true });
 }
 
+/** Asserts `raw` is a safe integer `>= 1`, throwing `INVALID_INPUT` otherwise. */
 export function requirePositiveSafeInt(raw: unknown, field: string, endpoint: string): number {
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw <= 0) {
     throw makeValidationError(`Invalid ${field}: must be a positive safe integer.`, endpoint);
@@ -969,6 +1002,7 @@ export function requirePositiveSafeInt(raw: unknown, field: string, endpoint: st
   return raw;
 }
 
+/** Asserts `raw` is a safe integer `>= 0`, throwing `INVALID_INPUT` otherwise. */
 export function requireNonNegativeSafeInt(raw: unknown, field: string, endpoint: string): number {
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
     throw makeValidationError(`Invalid ${field}: must be a non-negative safe integer.`, endpoint);
@@ -978,6 +1012,7 @@ export function requireNonNegativeSafeInt(raw: unknown, field: string, endpoint:
 
 const WHITESPACE_RE = /\s/;
 
+/** Returns `true` for non-empty `https:` URLs with a hostname and no whitespace, control chars, or userinfo. */
 export function isValidHttpsUrl(raw: string): boolean {
   if (raw.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(raw) || WHITESPACE_RE.test(raw)) return false;
   try {
@@ -993,6 +1028,7 @@ export function isValidHttpsUrl(raw: string): boolean {
   }
 }
 
+/** Options for {@link validateHttpsUrl}. `onError` selects 400 validation vs 502 invalid-response error semantics. */
 export interface ValidateHttpsUrlOptions {
   readonly field: string;
   readonly endpoint: string;
@@ -1000,6 +1036,10 @@ export interface ValidateHttpsUrlOptions {
   readonly onError?: "validation" | "invalid_response";
 }
 
+/**
+ * Validates an `https:` URL free of whitespace, control characters, and userinfo.
+ * Throws a validation error (400) or 502 invalid-response error according to `opts.onError`.
+ */
 export function validateHttpsUrl(raw: unknown, opts: ValidateHttpsUrlOptions): string {
   if (opts.allowEmpty === true && (raw === undefined || raw === null || raw === "")) {
     return "";
@@ -1014,6 +1054,7 @@ export function validateHttpsUrl(raw: unknown, opts: ValidateHttpsUrlOptions): s
   return raw;
 }
 
+/** Returns `raw` if valid (1..128 printable ASCII chars without whitespace), or a fresh UUID when `raw === undefined`. */
 export function validateIdempotencyKey(raw: unknown, endpoint: string): string {
   if (raw === undefined) return randomUUID();
   if (typeof raw !== "string" || !IDEMPOTENCY_KEY_RE.test(raw)) {
@@ -1025,6 +1066,11 @@ export function validateIdempotencyKey(raw: unknown, endpoint: string): string {
   return raw;
 }
 
+/**
+ * Validates a plain-object string-to-string tag record: keys must be non-empty trimmed single-line
+ * text without control/invisible characters, and values must be single-line strings without
+ * control/invisible characters or newlines. Throws `INVALID_INPUT` on violation.
+ */
 export function validateTagRecord(raw: unknown, field: string, endpoint: string): Record<string, string> {
   if (!isPlainObject(raw)) {
     throw makeValidationError(`Invalid ${field}: expected a plain object.`, endpoint);
@@ -1048,6 +1094,7 @@ export function validateTagRecord(raw: unknown, field: string, endpoint: string)
   return Object.fromEntries(entries);
 }
 
+/** Validates a required agent display name up to {@link MAX_AGENT_NAME_CHARS} chars (throws with `status: 0`). */
 export function validateSingleLineName(raw: unknown, fieldName: string, endpoint: string): string {
   return validateSingleLine(raw, fieldName, endpoint, {
     required: true,
@@ -1057,12 +1104,14 @@ export function validateSingleLineName(raw: unknown, fieldName: string, endpoint
   });
 }
 
+/** Recursively clones JSON-compatible arrays and plain records into fresh containers. */
 export function cloneJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(cloneJsonValue);
   if (!isRecord(value)) return value;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cloneJsonValue(v)]));
 }
 
+/** Name/value pair for an environment variable upsert. */
 export interface CosmosEnvVarEntry {
   name: string;
   value: string;
@@ -1083,6 +1132,7 @@ function validateEnvVarName(name: unknown, endpoint: string): string {
   return name;
 }
 
+/** Validates an array of environment variable upserts, rejecting non-objects, invalid names, duplicates, and non-string values. */
 export function validateEnvVarUpserts(
   upserts: readonly CosmosEnvVarEntry[],
   endpoint: string,
@@ -1246,6 +1296,7 @@ export function mergeCanonicalEnvVars(
 
 const CANONICAL_INT64_RE = /^-?(?:0|[1-9][0-9]*)$/;
 
+/** Parses a safe integer number or canonical decimal int64 string, returning `undefined` for unsafe/non-canonical values. */
 export function parseProtoInt64(raw: unknown): number | undefined {
   if (typeof raw === "number") {
     return Number.isSafeInteger(raw) ? raw : undefined;
@@ -1257,6 +1308,7 @@ export function parseProtoInt64(raw: unknown): number | undefined {
   return undefined;
 }
 
+/** Parses a non-negative `resource_version` field (defaulting `undefined`/`null` to `0`); throws 502 if invalid. */
 export function parseVersionField(raw: unknown, endpoint: string): number {
   if (raw === undefined || raw === null) return 0;
   const parsed = parseProtoInt64(raw);
@@ -1266,7 +1318,10 @@ export function parseVersionField(raw: unknown, endpoint: string): number {
   return parsed;
 }
 
-// Reads a response body chunk-by-chunk, canceling the stream if total exceeds maxBytes.
+/**
+ * Reads a response body chunk-by-chunk up to `maxBytes` bytes, canceling the stream on overflow.
+ * Throws `RESPONSE_TOO_LARGE` when `onOverflow === "throw"` (default) or returns the truncated prefix for `"truncate"`.
+ */
 export async function readResponseBytesCapped(
   response: Response,
   maxBytes: number,
@@ -1383,6 +1438,7 @@ export interface FetchResourceVersionsOptions<T> {
   readonly parseVersion: (raw: unknown, endpoint: string) => T;
 }
 
+/** Lists resource versions from `opts.endpoint` using `MAX_READ_RETRIES` and maps entries via `opts.parseVersion`. */
 export async function fetchResourceVersions<T>(
   transport: CosmosTransport,
   opts: FetchResourceVersionsOptions<T>,
@@ -1416,6 +1472,10 @@ export interface FetchResourceVersionOptions<T extends { readonly resourceVersio
   readonly parseVersion: (raw: unknown, endpoint: string) => T;
 }
 
+/**
+ * Fetches a single resource version and verifies that the returned `resourceVersion` matches the request.
+ * Throws a 404 error when `data.version` is absent or a 502 error on version mismatch.
+ */
 export async function fetchResourceVersion<T extends { readonly resourceVersion: number }>(
   transport: CosmosTransport,
   opts: FetchResourceVersionOptions<T>,

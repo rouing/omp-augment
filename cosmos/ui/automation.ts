@@ -1,4 +1,8 @@
-// UI domain module: Cloud Skills, Event Sources/Triggers, Cloud Events, Workflows, Webhooks, and Integrations interactive flows.
+/**
+ * @module cosmos/ui/automation
+ * Interactive UI flows and read-only link inspectors for Cloud Skills, Event Sources/Triggers,
+ * Cloud Events, Workflows, Webhooks, and Integrations.
+ */
 
 import {
   MAX_REDACT_DEPTH,
@@ -315,7 +319,10 @@ async function pickImportCandidatePaths(
   }
 }
 
-// Strictly read-only: displays Cloud Skill metadata (scrubbed) and raw untrusted file previews.
+/**
+ * Read-only link inspector for a Cloud Skill.
+ * Displays scrubbed metadata and untrusted-framed file previews for the active or latest version.
+ */
 export async function inspectCosmosSkill(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -340,7 +347,10 @@ export async function inspectCosmosSkill(
   });
 }
 
-// Strictly read-only: displays redacted Cloud Event Source configuration with zero mutating actions.
+/**
+ * Read-only link inspector for a Cloud Event Source (trigger).
+ * Displays secret-redacted configuration inside untrusted card framing with no mutating actions.
+ */
 export async function inspectCosmosEventSource(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -475,7 +485,10 @@ function formatWebhookInspectLines(webhook: JsonRecord): string[] {
   return lines;
 }
 
-// Strictly read-only: displays Cloud Workflow metadata summary without raw prompt/filter values or mutations.
+/**
+ * Read-only link inspector for a Cloud Workflow.
+ * Displays redacted metadata summary inside untrusted card framing without raw prompt/filter values or mutations.
+ */
 export function inspectCosmosWorkflow(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -497,7 +510,10 @@ export function inspectCosmosWorkflow(
   });
 }
 
-// Strictly read-only: displays allowlisted Cloud Webhook metadata; never exposes secrets, URL, or header values.
+/**
+ * Read-only link inspector for a Cloud Webhook.
+ * Displays allowlisted metadata inside untrusted card framing; never exposes secrets, URLs, or header values.
+ */
 export function inspectCosmosWebhook(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -707,7 +723,9 @@ async function runProposeSkillVersionFlow(
   });
 }
 
-// Browses Cloud Skills with create, repo import, and version proposal flows.
+/**
+ * Interactive browser for Cloud Skills with create, repository import, and version proposal flows.
+ */
 export async function browseSkills(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1013,7 +1031,10 @@ async function runDeleteEventSourceFlow(
   });
 }
 
-// Browses Cloud Triggers (Event Sources) with create, toggle/edit, and destructive delete flows.
+/**
+ * Interactive browser for Cloud Triggers (Event Sources) with create, toggle/edit, and delete flows.
+ * Mutating actions are gated on `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function browseTriggers(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1079,7 +1100,9 @@ export async function browseTriggers(
   }
 }
 
-// Browses recent Cloud Events with sanitized, secret-redacted payload detail cards.
+/**
+ * Interactive read-only browser for recent Cloud Events with secret-redacted payload detail cards.
+ */
 export async function browseEvents(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1284,7 +1307,10 @@ async function collectOptionalWorkflowInputs(
   return { description, initialInstructions, eventFilter, perMinuteCreateAgentLimit };
 }
 
-// Interactively creates a Cloud Workflow via guarded one-shot approval.
+/**
+ * Interactively creates a Cloud Workflow via guarded one-shot approval.
+ * Requires `isInteractiveTuiMainSession(ctx)` and `ctx.ui.input`.
+ */
 export async function runCreateWorkflowFlow(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1514,7 +1540,10 @@ async function applyWorkflowTextEditChoice(
   return true;
 }
 
-// Fetches fresh workflow state, stages edits, and updates with optimistic locking and one-shot approval.
+/**
+ * Fetches fresh workflow state, stages edits, and updates with optimistic locking and one-shot approval.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runEditWorkflowFlow(
   workflowId: string,
   ctx: CosmosCommandContextLike,
@@ -1590,7 +1619,10 @@ export async function runEditWorkflowFlow(
     : undefined;
 }
 
-// Deletes a Cloud Workflow with optimistic concurrency, destructive approval, and honest 3-list reporting.
+/**
+ * Deletes a Cloud Workflow with optimistic concurrency, destructive approval, and 3-list outcome reporting.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runDeleteWorkflowFlow(
   workflowId: string,
   ctx: CosmosCommandContextLike,
@@ -1637,7 +1669,10 @@ export async function runDeleteWorkflowFlow(
   return outcome.executed ? outcome.result.payload : undefined;
 }
 
-// Browses Cloud Workflows (items first, "Create new workflow" at bottom) with detail, edit, and delete flows.
+/**
+ * Interactive browser for Cloud Workflows (items first, create entry at bottom).
+ * Mutating actions are gated on `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function browseWorkflows(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1752,7 +1787,9 @@ function formatWebhookSetupLines(webhookId: string, setup: CosmosWebhookSetupIns
   return clipTextToBudget(lines.join("\n"), MAX_TRANSCRIPT_TOTAL_CHARS).text.split("\n");
 }
 
-// Displays webhook setup instructions with secret fields redacted.
+/**
+ * Displays webhook setup instructions with secret fields redacted, clipped to `MAX_TRANSCRIPT_TOTAL_CHARS`.
+ */
 export async function runViewWebhookSetupInstructionsFlow(
   webhookId: string,
   ctx: CosmosCommandContextLike,
@@ -1859,7 +1896,10 @@ async function presentCreatedWebhookResult(
   });
 }
 
-// Creates a Cloud Webhook from the 55 creatable types and shows any returned secret ephemerally once.
+/**
+ * Creates a Cloud Webhook from `CREATABLE_COSMOS_WEBHOOK_TYPES` and displays any returned secret
+ * ephemerally once. Gated on `isInteractiveTuiMainSession(ctx)` and `hasEphemeralSecretDisplay(ctx)`.
+ */
 export async function runCreateWebhookFlow(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1983,7 +2023,10 @@ async function applyWebhookEditChoice(
   return true;
 }
 
-// Updates webhook description and/or capturedHeaders using ctx.ui.editor prefills and an explicit clear option.
+/**
+ * Updates webhook description and/or `capturedHeaders` using `ctx.ui.editor` prefills and an explicit clear option.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runUpdateWebhookFlow(
   webhookId: string,
   ctx: CosmosCommandContextLike,
@@ -2054,7 +2097,10 @@ export async function runUpdateWebhookFlow(
     : undefined;
 }
 
-// Deletes a Cloud Webhook with destructive approval and reconciles status via deleteResourceMutationSpec.
+/**
+ * Deletes a Cloud Webhook with destructive approval and reconciles status via `deleteResourceMutationSpec`.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runDeleteWebhookFlow(
   webhookId: string,
   ctx: CosmosCommandContextLike,
@@ -2151,7 +2197,11 @@ function buildSetWebhookSecretSpec(
   };
 }
 
-// Strict TUI-only secret boundary: collects secret inside prepare (after owner/epoch checks) and suppresses raw errors.
+/**
+ * Strict TUI-only webhook secret rotation flow.
+ * Collects the secret inside `prepare` (after owner/epoch checks), clears the reference in `finally`,
+ * and suppresses raw secret errors. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runSetWebhookSecretFlow(
   webhookId: string,
   ctx: CosmosCommandContextLike,
@@ -2192,7 +2242,10 @@ export async function runSetWebhookSecretFlow(
   }
 }
 
-// Browses Cloud Webhooks (items first, "Create new webhook" at bottom) with allowlisted detail and secret-safe actions.
+/**
+ * Interactive browser for Cloud Webhooks (items first, create entry at bottom) with allowlisted
+ * detail views and secret-safe actions gated on `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function browseWebhooks(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -2332,7 +2385,10 @@ async function presentIntegrationActionResult(
   );
 }
 
-// Invokes a server-advertised integration action with guarded approval; never auto-opens a browser.
+/**
+ * Invokes a server-advertised integration action with guarded approval; never auto-opens a browser.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runInvokeIntegrationActionFlow(
   integrationId: string,
   kind: string,
@@ -2392,7 +2448,10 @@ export async function runInvokeIntegrationActionFlow(
   return outcome.executed ? { ...outcome.result.result } : undefined;
 }
 
-// Paginated read-only browser for Slack channels (max 20 pages, cycle-guarded nextCursor).
+/**
+ * Paginated read-only browser for Slack channels (capped at `MAX_SLACK_CHANNEL_PAGES` pages with
+ * cycle-guarded `nextCursor`).
+ */
 export async function browseSlackChannels(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -2467,7 +2526,10 @@ export async function browseSlackChannels(
   }
 }
 
-// Browses Cloud Integrations with redacted details, Slack channel browser, and guarded action invocation.
+/**
+ * Interactive browser for Cloud Integrations with redacted details, Slack channel browsing,
+ * and action invocation gated on `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function browseIntegrations(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,

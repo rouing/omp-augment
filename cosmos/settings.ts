@@ -1,3 +1,10 @@
+/**
+ * @module cosmos/settings
+ * Schema, defaults, and layered loader for live Cosmos plugin settings.
+ * Security invariant: keys in {@link GLOBAL_ONLY_ENABLE_SETTINGS} may be disabled (`false`)
+ * by project overrides but never enabled (`true`).
+ */
+
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -79,7 +86,7 @@ export const DEFAULT_COSMOS_SETTINGS: Readonly<CosmosSettings> = Object.freeze({
   transcriptMaxCharsPerBlock: COSMOS_SETTINGS_SCHEMA.transcriptMaxCharsPerBlock.default,
 });
 
-// Privilege opt-in settings that project overrides may disable (false) but never enable (true).
+/** Privilege opt-in settings that project overrides may disable (`false`) but never enable (`true`). */
 export const GLOBAL_ONLY_ENABLE_SETTINGS: ReadonlySet<keyof CosmosSettings> = new Set([
   "enableResidentLifecycleTools",
   "enableDestructiveSessionTools",
@@ -158,8 +165,11 @@ function coerceValue<K extends keyof CosmosSettings>(
   return clamped as CosmosSettings[K];
 }
 
-// Loads live Cosmos settings with precedence: project override (.omp only) > global lockfile > env > default.
-// Keys in GLOBAL_ONLY_ENABLE_SETTINGS may only be disabled (set to false) by project overrides, never enabled.
+/**
+ * Loads live Cosmos settings with precedence: project override (`.omp/plugin-overrides.json`)
+ * > global lockfile (`~/.omp/plugins/omp-plugins.lock.json`) > env > default.
+ * Keys in {@link GLOBAL_ONLY_ENABLE_SETTINGS} may only be disabled (`false`) by project overrides, never enabled.
+ */
 export function loadCosmosSettings(opts?: {
   cwd?: string;
   homeDir?: string;

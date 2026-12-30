@@ -1,4 +1,9 @@
-// Transport-backed agent lifecycle, pinning, and hosted artifact operations for Augment Cosmos.
+/**
+ * @module cosmos/client/agents
+ * Transport-backed agent lifecycle, pinning, session config/tags, and hosted artifact operations
+ * for Augment Cosmos. Depends on `../client-core.ts`, `../../provider/models.ts`, and `../types.ts`.
+ * Non-idempotent mutations run with `maxRetries: 0`.
+ */
 
 import { randomUUID } from "node:crypto";
 
@@ -151,6 +156,10 @@ function resolveRequestId(raw: string | undefined, endpoint: string): string {
   return raw.trim() || randomUUID();
 }
 
+/**
+ * Lists worker sessions under `parentAgentId`, deduplicating by `agentId` and capping pagination
+ * at `MAX_WORKER_PAGES` (20 pages) and `limit` at 100 per page.
+ */
 export async function listWorkerSessions(
   transport: CosmosTransport,
   parentAgentId: string,
@@ -206,7 +215,7 @@ export async function listWorkerSessions(
   }
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Renames an agent; non-idempotent mutation with zero automatic retries. */
 export async function renameAgent(
   transport: CosmosTransport,
   agentId: string,
@@ -237,7 +246,7 @@ export async function renameAgent(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Archives an agent; non-idempotent mutation with zero automatic retries. */
 export async function archiveAgent(
   transport: CosmosTransport,
   agentId: string,
@@ -252,7 +261,7 @@ export async function archiveAgent(
   );
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Unarchives an agent; non-idempotent mutation with zero automatic retries. */
 export async function unarchiveAgent(
   transport: CosmosTransport,
   agentId: string,
@@ -267,7 +276,7 @@ export async function unarchiveAgent(
   );
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Deletes an agent; non-idempotent mutation with zero automatic retries. Throws `DELETE_FAILED` when `success === false`. */
 export async function deleteAgent(
   transport: CosmosTransport,
   agentId: string,
@@ -294,7 +303,7 @@ export async function deleteAgent(
   }
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Pins a Poseidon session; non-idempotent mutation with zero automatic retries. */
 export async function pinSession(
   transport: CosmosTransport,
   sessionId: string,
@@ -309,7 +318,7 @@ export async function pinSession(
   );
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Unpins a Poseidon session; non-idempotent mutation with zero automatic retries. */
 export async function unpinSession(
   transport: CosmosTransport,
   sessionId: string,
@@ -324,6 +333,7 @@ export async function unpinSession(
   );
 }
 
+/** Fetches pinned sessions; returns `{ pinned: [], unavailable: true }` when the endpoint is unsupported. */
 export async function getPinnedSessions(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -350,7 +360,7 @@ export async function getPinnedSessions(
   }
 }
 
-// Non-idempotent mutation: zero automatic retries; strict standalone payload without routing/space/effort.
+/** Creates a standalone agent without routing/space/effort fields; zero automatic retries. */
 export async function createStandaloneAgent(
   transport: CosmosTransport,
   params: CosmosStandaloneAgentParams,
@@ -423,7 +433,7 @@ function parseRequiredHeaders(raw: unknown, endpoint: string): Record<string, st
   return Object.fromEntries(entries);
 }
 
-// Non-idempotent mutation: zero automatic retries; always creates secret-url (visibility: 1) uploads.
+/** Initializes a `secret-url` (`visibility: 1`) hosted artifact upload; requires 64-char hex SHA-256 and zero retries. */
 export async function createArtifactUpload(
   transport: CosmosTransport,
   params: CreateArtifactUploadParams,
@@ -467,7 +477,7 @@ export async function createArtifactUpload(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Finalizes an uploaded hosted artifact and validates its returned `canonical_url` as HTTPS; zero retries. */
 export async function finalizeHostedArtifact(
   transport: CosmosTransport,
   params: FinalizeHostedArtifactParams,
@@ -521,7 +531,7 @@ export async function finalizeHostedArtifact(
   });
 }
 
-// Non-idempotent internal cleanup mutation: zero automatic retries; never exposed as an LLM tool.
+/** Internal cleanup mutation for deleting a hosted artifact by ID or HTTPS canonical URL; zero retries, never exposed as an LLM tool. */
 export async function deleteHostedArtifact(
   transport: CosmosTransport,
   idOrCanonicalUrl: string,
@@ -539,7 +549,7 @@ export async function deleteHostedArtifact(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Sets or deletes a single session tag (`value` must be omitted/empty when `delete` is true); zero retries. */
 export async function updateSessionTag(
   transport: CosmosTransport,
   params: UpdateSessionTagParams,
@@ -585,7 +595,7 @@ export async function updateSessionTag(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Requests attaching an MCP server to a session (10 s timeout); zero automatic retries. */
 export async function requestSessionMcpServer(
   transport: CosmosTransport,
   params: RequestSessionMcpServerParams,
@@ -605,7 +615,7 @@ export async function requestSessionMcpServer(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries; server-side refresh only with hardcoded github.com host.
+/** Refreshes server-side `github.com` git credentials (15 s timeout, 256 B field cap, zero retries); supply exactly one of `agentId` or `daemonVmId`. */
 export async function refreshGitCredentials(
   transport: CosmosTransport,
   params: RefreshGitCredentialsParams,
@@ -663,7 +673,7 @@ export async function refreshGitCredentials(
   return { ok: true, requestId };
 }
 
-// Always sends send_initial_messages: false and reuses the same idempotency_key across retries.
+/** Creates an agent from an expert with `send_initial_messages: false`, reusing `idempotency_key` across retries. */
 export async function createAgentFromExpert(
   transport: CosmosTransport,
   params: CreateAgentFromExpertParams,
@@ -699,6 +709,7 @@ export async function createAgentFromExpert(
   };
 }
 
+/** Lists agents with optional scope/filter criteria and read retries. */
 export async function listAgents(
   transport: CosmosTransport,
   params: ListAgentsParams = {},
@@ -727,6 +738,7 @@ export async function listAgents(
   };
 }
 
+/** Fetches a single agent, verifying the returned `agent_id` matches `agentId`. */
 export async function getAgent(
   transport: CosmosTransport,
   agentId: string,
@@ -742,6 +754,7 @@ export async function getAgent(
   return parseAgent(requireEntityRecord(data.agent, "agent_id", id, "agent", endpoint));
 }
 
+/** Fetches messages for an agent with `include_replay_fidelity: true` and read retries. */
 export async function getMessages(
   transport: CosmosTransport,
   params: GetMessagesParams,
@@ -770,6 +783,7 @@ export async function getMessages(
   };
 }
 
+/** Batch-fetches finite message counts keyed by `agentId`; short-circuits to `{}` for empty input. */
 export async function batchGetMessageCounts(
   transport: CosmosTransport,
   agentIds: readonly string[],
@@ -789,7 +803,7 @@ export async function batchGetMessageCounts(
   return out;
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Sends a message to an agent; non-idempotent mutation with zero automatic retries. */
 export async function sendMessage(
   transport: CosmosTransport,
   params: SendMessageParams,
@@ -803,6 +817,7 @@ export async function sendMessage(
   );
 }
 
+/** Fetches available models, merging `feature_flags.model_info_registry` metadata ahead of `data.models[]`. */
 export async function getModels(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -857,7 +872,7 @@ export async function getModels(
   return { defaultModel, models: [...byId.values()] };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Updates an agent session's model; non-idempotent mutation with zero automatic retries. */
 export async function updateSessionConfig(
   transport: CosmosTransport,
   params: UpdateSessionConfigParams,

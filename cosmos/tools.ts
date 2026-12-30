@@ -1,4 +1,8 @@
-// Facade for Cosmos agent tools: wires defaultCosmosTransportFactory and re-exports all v1/v2/v3 symbols.
+/**
+ * @module cosmos/tools
+ * Facade for Cosmos agent tools: wires {@link defaultCosmosTransportFactory} and re-exports
+ * shared validator, schema, and runtime symbols from `cosmos/tools-shared.ts` and `cosmos/tools/core.ts`.
+ */
 
 import { defaultCosmosTransportFactory } from "./client.ts";
 import { createCosmosToolCallGuard, registerCosmosToolsCore } from "./tools/core.ts";
@@ -41,7 +45,11 @@ export {
   type SingleLineValidationOptions,
 };
 
-// Registers all read-only and mutating Cosmos tools with Layer 1 defaultInactive/loadMode metadata and Layer 3 execute() gates; Layer 1 active-tool sync and Layer 2 tool_call hooks are bound once in cosmos/index.ts.
+/**
+ * Registers all read-only and mutating Cosmos tools with Layer 1 `defaultInactive`/`loadMode`
+ * metadata and Layer 3 `execute()` gates using {@link defaultCosmosTransportFactory}.
+ * Layer 1 active-tool sync and Layer 2 `tool_call` hooks are bound once in `cosmos/index.ts`.
+ */
 export function registerCosmosTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime,

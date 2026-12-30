@@ -1,5 +1,11 @@
-// Acyclic Cosmos tool registrations: workflows, webhooks, integrations, skills, and triggers.
-// Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/tools/automation
+ * Tool registrations for workflows, webhooks, integrations, skills, and triggers.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/automation`, `format`,
+ * `mutations/automation`, `tools-shared`, and `types` (no runtime import of
+ * `client.ts`, `tools.ts`, or `ui.ts`).
+ */
 
 import { REDACTED_VALUE } from "../client-core.ts";
 import {
@@ -766,6 +772,7 @@ function registerAutomationReadTools<TSchema, TObject extends TSchema>(
   });
 }
 
+/** Registers automation read tools and approval-gated skill, trigger, webhook, and integration mutation tools. */
 export function registerCosmosAutomationTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: CosmosOpsToolsDeps<TSchema, TObject>,

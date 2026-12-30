@@ -1,4 +1,8 @@
-// UX helpers over ui-core: display width, attached composer shape, link routing, working message, and hub shortcut.
+/**
+ * @module cosmos/ux
+ * UX helpers over `cosmos/ui-core`: grapheme display width measurement, attached composer shape,
+ * `cosmos:` link parsing/routing, working message helpers, and hub shortcut registration/conflict checks.
+ */
 
 import type {
   ComposerChromeContext as HostComposerChromeContext,
@@ -27,8 +31,10 @@ import {
   type CosmosAttachmentState,
 } from "./ui-core.ts";
 
+/** Composer shape and fallback widget ID used when a Cosmos session is attached. */
 export const COSMOS_ATTACHED_SHAPE_ID = "cosmos-attached";
 const COSMOS_ATTACHED_SHAPE_LABEL = "Cosmos Attached";
+/** URI scheme handled by {@link parseCosmosLinkUrl} and {@link createCosmosLinkActivateHandler}. */
 export const COSMOS_LINK_SCHEME = "cosmos";
 
 const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
@@ -170,6 +176,7 @@ function startsWithRegionalIndicatorPair(segment: string): boolean {
     && second !== undefined && second >= 0x1f1e6 && second <= 0x1f1ff;
 }
 
+/** Returns terminal cell width (0, 1, or 2) for a single grapheme cluster. */
 export function graphemeDisplayWidth(segment: string): number {
   if (segment.length === 0) return 0;
   if (startsWithRegionalIndicatorPair(segment)) return 2;
@@ -185,6 +192,7 @@ export function graphemeDisplayWidth(segment: string): number {
   return width;
 }
 
+/** Strips terminal escape sequences and returns total rendered column width across grapheme clusters. */
 export function measureDisplayWidth(text: string): number {
   const clean = stripTerminalEscapes(text);
   let total = 0;
@@ -229,6 +237,7 @@ function renderBottomBorder(cx: HostComposerChromeContext): string {
   return cx.border(g.bottomLeft + g.horizontal.repeat(width - 2) + g.bottomRight);
 }
 
+/** Builds the custom OMP composer frame displaying the currently attached Cosmos advisor and status. */
 export function createCosmosAttachedComposerShape(
   getAttachment: () => CosmosAttachmentState | null,
 ): ComposerShape & { readonly label: string } {
@@ -306,6 +315,10 @@ export interface CosmosComposerCueState {
   shapeActive: boolean;
 }
 
+/**
+ * Activates or clears the attached-session composer shape (or an `aboveEditor` widget fallback
+ * when `ui.composer.setShape` is unavailable).
+ */
 export function syncAttachedComposerCue(
   ctx: CosmosUxContextLike | undefined,
   attachment: CosmosAttachmentState | null,
@@ -361,6 +374,10 @@ function isValidVfsLinkPath(decodedPath: string): boolean {
   return true;
 }
 
+/**
+ * Parses and validates a `cosmos:<kind>/<id>` or `cosmos:vfs/<scope>/<spaceId|->/<encodedPath>` URL.
+ * Rejects control/single-line disallowed chars, path traversal segments, drive prefixes, and malformed percent-encoding.
+ */
 export function parseCosmosLinkUrl(rawUrl: string): CosmosParsedLink | null {
   if (typeof rawUrl !== "string" || SINGLE_LINE_DISALLOWED_RE.test(rawUrl)) {
     return null;
@@ -417,6 +434,7 @@ const LINK_INSPECTOR_KEYS = {
   env: "inspectEnvironment",
 } as const satisfies Record<CosmosIdLinkKind, keyof Omit<CosmosLinkInspectors, "inspectVfsFile">>;
 
+/** Returns a link-activation handler that dispatches valid `cosmos:` links only in interactive TUI main sessions. */
 export function createCosmosLinkActivateHandler(
   inspectors: CosmosLinkInspectors,
 ): (ev: CosmosLinkActivateEventLike, ctx: CosmosExtensionContextLike) => Promise<void> {
@@ -444,6 +462,7 @@ export function createCosmosLinkActivateHandler(
   };
 }
 
+/** Normalizes and validates a hub shortcut chord (e.g. `ctrl+shift+c`), returning `undefined` for invalid syntax or duplicate modifiers. */
 export function parseHubShortcut(raw: string): KeyId | undefined {
   const normalized = raw.trim().toLowerCase();
   if (normalized.length === 0) return undefined;
@@ -478,6 +497,10 @@ export function parseHubShortcut(raw: string): KeyId | undefined {
   return (mods.length > 0 ? `${mods.join("+")}+${canonicalKey}` : canonicalKey) as KeyId;
 }
 
+/**
+ * Registers the configured hub shortcut if valid and non-empty.
+ * Returns the canonical `KeyId` when registered, the trimmed raw string when invalid, or `""` when disabled/unavailable.
+ */
 export function registerCosmosHubShortcut(
   pi: CosmosShortcutApiLike,
   settings: Pick<CosmosSettings, "hubShortcut">,
@@ -510,6 +533,7 @@ function formatShortcutConflictMessage(
   return `Cosmos hub shortcut "${shortcut}" conflicts with ${holder}. Update hubShortcut in /settings -> Plugins -> omp-augment and restart OMP for the change to take effect.`;
 }
 
+/** Checks the configured hub shortcut for syntax errors or host conflicts; safe to call only after runtime init. */
 export function checkCosmosShortcutConflict(
   pi: CosmosShortcutApiLike,
   settings: Pick<CosmosSettings, "hubShortcut">,

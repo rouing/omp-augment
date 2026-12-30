@@ -1,10 +1,15 @@
-// Normalized core domain and wire types for Augment Cosmos.
+/**
+ * @module cosmos/types/core
+ * Normalized core domain and wire types for Augment Cosmos.
+ * Acyclic base module with no internal imports.
+ */
 
+/** Narrow unknown wire values to non-null, non-array objects. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Index order matches the wire status code (0..6).
+/** Agent lifecycle statuses; index order matches wire status codes `0..6`. */
 export const COSMOS_AGENT_STATUSES = [
   "UNKNOWN",
   "IDLE",
@@ -17,15 +22,18 @@ export const COSMOS_AGENT_STATUSES = [
 
 export type CosmosAgentStatus = (typeof COSMOS_AGENT_STATUSES)[number];
 
+/** Normalized ownership scopes for experts, residents, and related resources. */
 export const COSMOS_SCOPES = ["TENANT", "USER", "UNKNOWN"] as const;
 
 export type CosmosScope = (typeof COSMOS_SCOPES)[number];
 
+/** Numeric wire codes for scope filter parameters. */
 export const COSMOS_SCOPE_WIRE_BY_FILTER: Readonly<Record<"TENANT" | "USER", 1 | 2>> = {
   TENANT: 1,
   USER: 2,
 };
 
+/** Normalized labels for agent execution environments (matching `COSMOS_EXECUTION_ENV_BY_CODE` plus `"unspecified"`). */
 export const COSMOS_EXECUTION_ENVIRONMENTS = [
   "CLI",
   "cloud VM",
@@ -35,6 +43,7 @@ export const COSMOS_EXECUTION_ENVIRONMENTS = [
 
 export type CosmosExecutionEnvironment = (typeof COSMOS_EXECUTION_ENVIRONMENTS)[number];
 
+/** Maps wire execution-environment codes (`1..3`) to normalized labels. */
 export const COSMOS_EXECUTION_ENV_BY_CODE: Readonly<Record<number, CosmosExecutionEnvironment>> = {
   1: "CLI",
   2: "cloud VM",
@@ -57,9 +66,10 @@ export interface CosmosSpace {
   pinnedExpertIds: string[];
 }
 
+/** Marks list/read results that degraded when the upstream endpoint was unavailable or unsupported. */
 export type MaybeUnavailable<T> = T & { readonly unavailable?: true };
 
-// Secret env-var upsert entry; never exposed on LLM tool schemas or returned by parsers.
+/** Secret env-var upsert entry; never exposed on LLM tool schemas or returned by parsers. */
 export interface CosmosEnvVarUpsert {
   name: string;
   value: string;
@@ -77,6 +87,7 @@ export type CosmosListSpacesResult = MaybeUnavailable<{
   spaces: CosmosSpace[];
 }>;
 
+/** Mutually exclusive execution routing target: either a daemon pool or a specific daemon VM. */
 export type CosmosRoutingTarget =
   | { poolId: string; daemonVmId?: never }
   | { daemonVmId: string; poolId?: never };
@@ -101,10 +112,12 @@ export interface CosmosVmConfig {
   memoryMib?: number;
   timeoutSeconds?: number;
   idleTimeoutSeconds?: number;
+  /** `undefined` when omitted by the server (distinct from explicit `false`). */
   installGitCredentials: boolean | undefined;
+  /** `undefined` when omitted by the server (distinct from explicit `false`). */
   installUserSecrets: boolean | undefined;
   cloneRepos?: CosmosCloneRepo[];
-  // Names only: secret env-var values are stripped during parsing.
+  /** Names only: secret env-var values are stripped during parsing. */
   envVarNames: string[];
 }
 

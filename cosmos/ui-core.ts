@@ -1,4 +1,9 @@
-// Shared Cosmos UI layer: types, pickers, detail cards, prompts, mutation runner, tag parsing, and display helpers (depends on guards, tools-shared, mutations/types, client-core, format, settings).
+/**
+ * @module cosmos/ui-core
+ * Shared Cosmos UI layer: types, pickers, detail cards, prompts, mutation runner,
+ * tag parsing, bounded UTF-8 file reading, secret display/input helpers, and display formatting.
+ * Depends on `guards`, `tools-shared`, `mutations/types`, `client-core`, `format`, and `settings`.
+ */
 
 import { constants as fsConstants } from "node:fs";
 import { open, unlink, type FileHandle } from "node:fs/promises";
@@ -74,13 +79,20 @@ import type { DnsLookupAll, HttpsRequestFn } from "./uploads.ts";
 
 export type CosmosAttachmentState = CosmosAttachmentEntry;
 
+/** Maximum character length for picker labels. */
 export const MAX_LABEL_CHARS = 80;
+/** Maximum character length for picker descriptions. */
 export const MAX_PICKER_DESCRIPTION_CHARS = 200;
+/** Maximum character length for advisor names in the footer. */
 export const MAX_FOOTER_NAME_CHARS = 32;
+/** Maximum character length for model names in the footer. */
 export const MAX_FOOTER_MODEL_CHARS = 48;
+/** Maximum character length for detail card descriptions. */
 export const MAX_DESCRIPTION_CHARS = 600;
+/** Minimum item count before pickers enable interactive filtering by default. */
 export const DEFAULT_FILTER_THRESHOLD = 10;
 export const NO_EDITOR_WARNING = "Structured editing requires ctx.ui.editor; value left unchanged.";
+/** Sentinel disabling interactive filtering regardless of list size. */
 export const NO_FILTER_VALUE = Number.POSITIVE_INFINITY;
 export const MASKED_SECRET_APPROVAL_PLACEHOLDER = "[masked secret — never shown or logged]";
 
@@ -104,6 +116,7 @@ const SAFE_FS_ERROR_CODES: ReadonlySet<string> = new Set([
   "EWOULDBLOCK",
 ]);
 
+/** Returns an allowlisted safe filesystem error code (`EINVAL`/`EMFILE`/`ENFILE`/`EAGAIN`/`EWOULDBLOCK`), or `fallback`. */
 export function getSafeFsErrorCode(err: unknown, fallback = "read error"): string {
   const code = err && typeof err === "object" && "code" in err && typeof err.code === "string"
     ? err.code
@@ -147,7 +160,7 @@ function findCsiEnd(text: string, start: number): number {
   return -1;
 }
 
-// Linear O(N) terminal escape stripper covering OSC, DCS, APC, PM, SOS (BEL/ST), CSI, and 2-byte ESC sequences.
+/** Linear O(N) terminal escape stripper covering OSC, DCS, APC, PM, SOS (BEL/ST), CSI, and 2-byte ESC sequences. */
 export function stripTerminalEscapes(text: string): string {
   if (!text.includes("\x1b")) return text;
   const len = text.length;
@@ -600,6 +613,11 @@ export function disambiguateLabels<T>(items: readonly CosmosListItem<T>[]): Arra
   });
 }
 
+/**
+ * Prompts the user to pick an item using `ui.searchSelect` (preferred) or `ui.select` with an
+ * optional pre-filter prompt when `items.length > filterThreshold` (default {@link DEFAULT_FILTER_THRESHOLD}).
+ * Returns `undefined` when aborted, UI is unavailable, no items match, or the user cancels.
+ */
 export async function pickFromList<T>(
   ctx: CosmosCommandContextLike,
   title: string,
@@ -754,6 +772,11 @@ export interface PromptSingleLineInputOptions {
   readonly treatBlankAsCancel?: boolean;
 }
 
+/**
+ * Parses tag edits from either a JSON string-map object (when trimmed input starts with `{`)
+ * or newline-delimited `key=value` lines (rejecting duplicate keys and malformed lines), then
+ * validates via {@link validateTagRecord}. Blank input returns `{}`.
+ */
 export function parseTagsInput(raw: string): Record<string, string> {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return {};
@@ -792,6 +815,7 @@ export function parseTagsInput(raw: string): Record<string, string> {
   return validateTagRecord(candidate, "tags", "tui");
 }
 
+/** Formats a tag map as sanitized `key=value` pairs, or `"(none)"` when absent/empty. */
 export function formatTagsSummary(tags: Readonly<Record<string, string>> | undefined): string {
   if (!tags) return "(none)";
   const entries = Object.entries(tags);
@@ -969,6 +993,10 @@ export async function promptTextContent(
   return undefined;
 }
 
+/**
+ * Reads a non-symlink regular file as strict UTF-8 up to `maxBytes` bytes relative to `ctx.cwd` (or `process.cwd()`).
+ * Rejects aborted signals, empty/NUL-bearing paths, and files exceeding `maxBytes`.
+ */
 export async function readBoundedUtf8File(
   filePath: string,
   maxBytes: number,
@@ -1024,11 +1052,13 @@ export async function readBoundedUtf8File(
   throw new Error(`Failed to read file (${safeReadErrorCode}).`);
 }
 
+/** Discriminated result of {@link runUiMutation}: executed, user-cancelled, or blocked/failed. */
 export type RunUiMutationOutcome<TResult> =
   | { readonly executed: true; readonly result: TResult }
   | { readonly executed: false; readonly cancelled: true; readonly reason: string }
   | { readonly executed: false; readonly cancelled: false; readonly reason: string };
 
+/** Options controlling precondition checks, confirmation, dispatch locking, and presentation in {@link runUiMutation}. */
 export interface RunUiMutationOptions<TInput, TResult, TApplied = TResult> {
   readonly spec: CosmosMutationSpec<TInput, TResult, TApplied> | TuiOnlyMutationSpec<TInput, TResult, TApplied>;
   readonly input: TInput;
@@ -1154,6 +1184,10 @@ async function presentUiMutationResult<TInput, TResult, TApplied>(
   }
 }
 
+/**
+ * Executes a guarded TUI-only mutation flow across precondition check, prepare, confirmation,
+ * transport apply, and notification phases.
+ */
 export async function runUiMutation<TInput, TResult, TApplied = TResult>(
   opts: RunUiMutationOptions<TInput, TResult, TApplied>,
 ): Promise<RunUiMutationOutcome<TResult>> {
@@ -1313,6 +1347,7 @@ export interface LinkInspectionCard {
   lines: string[];
 }
 
+/** Runs a read-only `cosmos:` link inspection in an interactive UI and displays the resulting detail card. */
 export async function runLinkInspection(
   ctx: CosmosCommandContextLike,
   deps: CosmosLinkInspectorDeps,
@@ -1346,15 +1381,17 @@ export async function runLinkInspection(
   }
 }
 
+/** Returns `true` when running in an interactive TUI main session supporting `ctx.ui.custom`. */
 export function hasEphemeralSecretDisplay(ctx: CosmosExtensionContextLike | undefined): boolean {
   return isInteractiveTuiMainSession(ctx) && typeof ctx?.ui?.custom === "function";
 }
 
+/** Result of {@link requestMaskedSecretInput}: captured secret value or refusal/cancel reason. */
 export type MaskedSecretInputOutcome =
   | { ok: true; value: string }
   | { ok: false; reason: string };
 
-// Collects a masked secret in an interactive TUI main session without falling back to unmasked input.
+/** Collects a masked secret in an interactive TUI main session without falling back to unmasked input. */
 export async function requestMaskedSecretInput(
   ctx: CosmosCommandContextLike | undefined,
   title: string,
@@ -1396,6 +1433,7 @@ export async function requestMaskedSecretInput(
   return { ok: true, value: raw };
 }
 
+/** Options for {@link showEphemeralSecretOnce}; when `exportPath` is set, writes atomically with mode `0600`. */
 export interface ShowEphemeralSecretOnceOptions {
   title: string;
   secret: string;
@@ -1404,6 +1442,7 @@ export interface ShowEphemeralSecretOnceOptions {
   signal?: AbortSignal;
 }
 
+/** Result of {@link showEphemeralSecretOnce}: whether the secret was shown/exported or why it was refused. */
 export type ShowEphemeralSecretOnceOutcome =
   | { shown: true; exportedPath?: string }
   | { shown: false; reason: string };
@@ -1591,7 +1630,10 @@ function buildEphemeralSecretPageLayout(params: {
   return { rows: [...headerRows, ...pageRows, ...footerRows], pageIndex, maxPage };
 }
 
-// Displays a newly issued secret once via ctx.ui.custom or exports it atomically at 0600; never accepts pi.
+/**
+ * Displays a newly issued secret once via `ctx.ui.custom` or exports it atomically with mode `0600`.
+ * Requires an interactive TUI main session and never accepts `pi`.
+ */
 export async function showEphemeralSecretOnce(
   ctx: CosmosExtensionContextLike | undefined,
   opts: ShowEphemeralSecretOnceOptions,

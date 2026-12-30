@@ -1,4 +1,8 @@
-// UI domain module: interactive /cosmos vfs and /cosmos kb flows (strictly acyclic over ui-core/mutations/format/client-vfs-kb/uploads/client-core/types).
+/**
+ * @module cosmos/ui/vfs-kb
+ * Interactive `/cosmos vfs` and `/cosmos kb` flows and read-only VFS link inspection.
+ * Strictly acyclic over `ui-core`, `mutations`, `format`, `client/vfs-kb`, `uploads`, `client-core`, and `types`.
+ */
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -938,6 +942,9 @@ async function browseKbFlow(
   }
 }
 
+/**
+ * Creates interactive `/cosmos vfs` and `/cosmos kb` flow entrypoints bound to `deps`.
+ */
 export function createVfsKbFlows(deps: CosmosUiFlowDeps) {
   return {
     browseVfs: (ctx: CosmosCommandContextLike, signal?: AbortSignal, rawArgs?: string) =>
@@ -972,7 +979,11 @@ async function fetchAndFormatVfsFile(
   return { status: "ok" as const, file, formatted };
 }
 
-// Strictly read-only: displays framed untrusted VFS file text or binary metadata without raw bytes.
+/**
+ * Read-only link inspector for a Cosmos VFS file.
+ * Displays secret-redacted, untrusted-framed UTF-8 text (capped at `MAX_VFS_DISPLAY_CHARS`)
+ * or metadata + SHA-256 digest for binary content (raw bytes omitted).
+ */
 export async function inspectCosmosVfsFile(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,

@@ -1,5 +1,9 @@
-// Interactive UI flows for Cosmos Organization: Spaces, Projects, and Groups.
-// Acyclic over client-core/format/mutations/tools-shared/types/ui-core.
+/**
+ * @module cosmos/ui/org
+ * Interactive UI flows and read-only link inspectors for Cosmos Organization resources
+ * (Spaces, Projects, and Groups). Acyclic over `client-core`, `format`, `mutations`,
+ * `tools-shared`, `types`, and `ui-core`.
+ */
 
 import {
   asRawString,
@@ -325,6 +329,10 @@ async function deleteSpaceAction(
   }
 }
 
+/**
+ * Interactive picker for Cosmos Spaces (set/clear active Space filter, create, rename, delete).
+ * Notifies and exits cleanly if Spaces are unavailable on the tenant or `opSignal` aborts.
+ */
 export async function browseSpaces(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -502,6 +510,9 @@ async function handleProjectAction(
   }
 }
 
+/**
+ * Interactive picker for Cosmos Projects (create, inspect, update, link/unlink agents, delete).
+ */
 export async function browseProjects(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -794,6 +805,10 @@ async function handleGroupAction(
   }
 }
 
+/**
+ * Interactive picker for Cosmos Groups (create, inspect, manage members/service accounts, delete).
+ * Warns the user when the backend reports a truncated group list.
+ */
 export async function browseGroups(
   deps: CosmosUiFlowDeps,
   ctx: CosmosCommandContextLike,
@@ -831,7 +846,10 @@ export async function browseGroups(
 
 // --- Link Inspectors ---
 
-// Strictly read-only: displays Cosmos project metadata and bounded sanitized agent list.
+/**
+ * Read-only link inspector for a Cosmos Project.
+ * Redacts secret leaves and renders metadata and a bounded agent list inside untrusted card framing.
+ */
 export function inspectCosmosProject(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -893,7 +911,11 @@ function appendInspectedGroupMembers(
   }
 }
 
-// Strictly read-only: displays Cosmos group metadata and bounded sanitized member summary.
+/**
+ * Read-only link inspector for a Cosmos Group.
+ * Resolves the group via `listGroups` (warning if the list was truncated) and renders redacted
+ * metadata plus up to `MAX_INSPECT_GROUP_MEMBERS` members inside untrusted card framing.
+ */
 export function inspectCosmosGroup(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,

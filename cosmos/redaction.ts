@@ -1,19 +1,28 @@
-// Pure root-leaf module: zero runtime imports (local or external).
-// Simple 4-stage O(N) structured redaction engine:
-// - Stage 0: ANSI/control/format normalizer with soft/hard boundary map.
-// - Stage 1: PEM block & clamped URL userinfo scanners.
-// - Stage 2: Strict RFC 8259 JSON span redactor (flat iterative stack + JSON.parse/stringify
-//   for decoded string wrappers up to MAX_JSON_WRAP_DEPTH — zero backslash-level math).
-// - Stage 3: Plain-text KV/YAML/header/Bearer/JWT scrubber with coarse fail-closed fallback
-//   on broken/malformed JSON.
-// - Stage 4: Unified key classifier & prototype-safe object/error redactor.
+/**
+ * @module cosmos/redaction
+ * Zero-import structured redaction engine shared by Cosmos formatting, logging, and error handling.
+ * Implements a 4-stage $O(N)$ pipeline:
+ * - Stage 0: ANSI/control/format normalizer with soft/hard boundary map.
+ * - Stage 1: PEM block & clamped URL userinfo scanners.
+ * - Stage 2: Strict RFC 8259 JSON span redactor (flat iterative stack + `JSON.parse`/`stringify`
+ *   for decoded string wrappers up to `MAX_JSON_WRAP_DEPTH` — zero backslash-level math).
+ * - Stage 3: Plain-text KV/YAML/header/Bearer/JWT scrubber with coarse fail-closed fallback
+ *   on broken/malformed JSON.
+ * - Stage 4: Unified key classifier & prototype-safe object/error redactor.
+ */
 
 // Section 1: Constants, Key Sets & Stage 0 Normalizer
+/** Default recursion depth limit for object redaction before emitting `[TRUNCATED_DEPTH]`. */
 export const MAX_REDACT_DEPTH = 32;
+/** Maximum length in characters returned by {@link sanitizeErrorSnippet}. */
 export const MAX_ERROR_SNIPPET_CHARS = 300;
+/** Generic placeholder substituted for redacted object values and tokens. */
 export const REDACTED_VALUE = "[REDACTED]";
+/** Matches any redaction or depth-truncation sentinel emitted by this engine. */
 export const REDACTION_MARKER_RE = /\[(?:REDACTED(?:_(?:HEADER|SECRET|JWT|NON_PLAIN_OBJECT))?|TRUNCATED_DEPTH)\]/;
+/** Matches Unicode control characters (`\p{Cc}`). */
 export const CONTROL_CHAR_RE = /\p{Cc}/u;
+/** Matches characters forbidden in single-line display names (control, format, default-ignorable, LS/PS). */
 export const SINGLE_LINE_DISALLOWED_RE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
 
 // Literal mirror of REDACTION_MARKER_RE with /g flag (satisfies security/detect-non-literal-regexp).
@@ -114,6 +123,7 @@ function buildCanonicalKeySet(predicate: (spec: SecretWordSpec) => boolean): Rea
   return Object.freeze(Object.fromEntries(entries));
 }
 
+/** Frozen lookup table of canonicalized object keys (lowercase, no underscores) always redacted in outbound output. */
 export const REDACTED_SECRET_KEYS: Readonly<Record<string, true>> = buildCanonicalKeySet((s) => s.secretKey === true);
 const FORBIDDEN_CONFIG_SECRET_KEYS: Readonly<Record<string, true>> = buildCanonicalKeySet((s) => s.forbiddenConfig === true);
 const HEADER_NAMES: readonly string[] = SECRET_WORD_SPECS.flatMap((s) => (s.header !== undefined ? [s.header] : []));
@@ -222,7 +232,7 @@ function endsWithAsciiCI(text: string, start: number, end: number, suffixLower: 
   return true;
 }
 
-// Surrogate-safe UTF-16 prefix truncation; backs off 1 unit to avoid splitting a surrogate pair.
+/** Surrogate-safe UTF-16 prefix truncation; backs off 1 code unit to avoid splitting a surrogate pair. */
 export function sliceSafeUtf16(text: string, maxChars: number): string {
   if (maxChars <= 0) return "";
   if (text.length <= maxChars) return text;
@@ -246,7 +256,7 @@ function isAllowedDisplayFormatChar(cp: number, prevCp: number, nextCp: number, 
   return cp === 0x200c && JOINING_SCRIPT_RE.test(prevStr) && JOINING_SCRIPT_RE.test(nextStr);
 }
 
-// Human-facing display-name validator: keeps SINGLE_LINE_DISALLOWED_RE strict except ZWNJ/ZWJ/VS16 in valid contexts.
+/** Validates human-facing display names against {@link SINGLE_LINE_DISALLOWED_RE}, permitting ZWNJ/ZWJ/VS16 only in valid joining/emoji contexts. */
 export function hasDisallowedDisplayNameChars(value: string): boolean {
   if (!SINGLE_LINE_DISALLOWED_RE.test(value)) return false;
   let prevCp = -1;
@@ -511,7 +521,9 @@ function replaceLiteralWithBoundaries(clean: string, boundaries: Uint8Array, nee
   return replaceSpansWithBoundaries(clean, boundaries, spans);
 }
 
+/** Strips ANSI escapes and control characters without normalizing format/default-ignorable characters. */
 export function stripControlChars(text: string): string { return normalizeWithBoundaries(text, false).clean; }
+/** Strips ANSI escapes, control chars, and format/default-ignorable characters for safe display or key matching. */
 export function sanitizeForDisplay(text: string): string { return normalizeWithBoundaries(text, true).clean; }
 
 // Section 2: Unified Key Classifier & Stage 4 Object/Error Redactor
@@ -595,7 +607,9 @@ function hasBooleanPredicatePrefix(clean: string, runStart: number, runEnd: numb
   return Object.hasOwn(BOOLEAN_PREDICATE_PREFIXES, clean.slice(runStart, wordEnd).toLowerCase());
 }
 
+/** Lowercases `key` and strips `_` and `-` for uniform key comparisons. */
 export function canonicalizeKey(key: string): string { return key.toLowerCase().replace(/[_-]/g, ""); }
+/** Runs {@link sanitizeForDisplay} before {@link canonicalizeKey} to defeat invisible-char key smuggling. */
 export function canonicalizeSecurityKey(key: string): string { return canonicalizeKey(sanitizeForDisplay(key)); }
 function normalizeAlphaNum(clean: string): string { return clean.toLowerCase().replace(/[^a-z0-9]/g, ""); }
 function isSecretLikeNormalized(normalized: string): boolean {
@@ -757,8 +771,11 @@ function classifyDecodedJsonKey(decoded: string, rawContent: string | null): num
   return FIELD_NONE;
 }
 
+/** Returns `true` when `key` matches any secret-like token or forbidden config key after display sanitization. */
 export function isSecretLikeKey(key: string): boolean { return isSecretLikeNormalized(normalizeAlphaNum(sanitizeForDisplay(key))); }
+/** Returns `true` when `key` should be redacted in outbound structured output. */
 export function isRedactedOutputKey(key: string): boolean { return classifyObjectKey(key).isRedactedOutput; }
+/** Narrows `value` to a non-array object whose prototype is `Object.prototype` or `null`. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
@@ -851,6 +868,7 @@ function redactValue(value: unknown, depth: number, maxDepth: number, isSecretKe
   return Object.fromEntries(outMap);
 }
 
+/** Prototype-safe recursive redactor for objects/arrays bounded by `maxDepth` (default {@link MAX_REDACT_DEPTH}). */
 export function redactCosmosSecretObject(
   value: unknown,
   maxDepth = MAX_REDACT_DEPTH,
@@ -859,10 +877,12 @@ export function redactCosmosSecretObject(
   return redactValue(value, 0, maxDepth, isSecretKey);
 }
 
+/** Redacts embedded secret string values while leaving object keys unredacted (up to {@link MAX_REDACT_DEPTH}). */
 export function redactSecretLeaves(value: unknown): unknown {
   return redactValue(value, 0, MAX_REDACT_DEPTH, () => false);
 }
 
+/** Scrubs `accessToken` (before and after normalization) and embedded secrets, collapses whitespace, and caps output at {@link MAX_ERROR_SNIPPET_CHARS} chars. */
 export function sanitizeErrorSnippet(raw: string, accessToken?: string): string {
   const firstPass = accessToken ? raw.replaceAll(accessToken, REDACTED_VALUE) : raw;
   const normalized = normalizeWithBoundaries(firstPass, true);
@@ -873,6 +893,7 @@ export function sanitizeErrorSnippet(raw: string, accessToken?: string): string 
   return scrubbed.length <= MAX_ERROR_SNIPPET_CHARS ? scrubbed : `${sliceSafeUtf16(scrubbed, MAX_ERROR_SNIPPET_CHARS - 3)}...`;
 }
 
+/** Extracts and sanitizes an error message via {@link sanitizeErrorSnippet}, falling back to `"Unknown Cosmos error."`. */
 export function sanitizeCosmosErrorMessage(err: unknown): string {
   const cleaned = sanitizeErrorSnippet(err instanceof Error ? err.message : String(err));
   return cleaned.length > 0 ? cleaned : "Unknown Cosmos error.";
@@ -3069,6 +3090,10 @@ function scrubNormalizedText(
   return credSpans.length === 0 || !merged.includes("://") ? merged : applyFinalUrlUserinfoPass(merged, truncatedTail);
 }
 
+/**
+ * Runs the full Stage 0–3 secret scrubber over free-form text.
+ * Set `opts.truncatedTail` when the input was truncated mid-stream so trailing incomplete tokens fail closed.
+ */
 export function scrubSecretStrings(raw: string, opts?: { readonly truncatedTail?: boolean }): string {
   const normalized = normalizeWithBoundaries(raw, true);
   return scrubNormalizedText(normalized.clean, normalized.boundaries, opts?.truncatedTail === true, 0, false);

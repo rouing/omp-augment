@@ -1,5 +1,12 @@
-// Acyclic Cosmos tool registrations: cloud environments, operations, tunnels, and private networks.
-// Imports only leaf modules and cosmos/mutations/env-net.ts (no runtime import of client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/tools/env-net
+ * Tool registrations for cloud environments, operations, loopback Poseidon
+ * tunnels, and private networks.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/env`, `client/networks`,
+ * `format`, `mutations/env-net`, `tools-shared`, and `types` (no runtime import
+ * of `client.ts`, `tools.ts`, or `ui.ts`).
+ */
 
 import {
   ENV_VAR_NAME_RE,
@@ -1307,6 +1314,7 @@ function buildManageNetworkSchema<TSchema, TObject extends TSchema>(
 
 // --- Tool Registration ---
 
+/** Registers environment, tunnel, and private-network read and approval-gated mutating tools. */
 export function registerCosmosEnvNetTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: CosmosOpsToolsDeps<TSchema, TObject>,

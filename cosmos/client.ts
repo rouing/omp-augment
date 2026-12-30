@@ -1,3 +1,10 @@
+/**
+ * @module cosmos/client
+ * HTTP transport implementation for Augment Cosmos endpoints.
+ * Enforces tenant-origin pinning, no redirects, capped response/error reads, secret-safe error
+ * body suppression, and bounded `Retry-After` handling on HTTP 429 responses.
+ */
+
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -29,12 +36,15 @@ import {
 } from "./client-core.ts";
 import { isRecord } from "./types.ts";
 
+/** Configuration for {@link createCosmosTransport}. */
 export interface CosmosTransportOptions {
   credentials: AugmentCredentials;
   fetchImpl?: typeof globalThis.fetch;
+  /** Per-attempt HTTP timeout in milliseconds; defaults to `DEFAULT_REQUEST_TIMEOUT_MS`. */
   requestTimeoutMs?: number;
   userAgent?: string;
   sessionId?: string;
+  /** Base exponential backoff delay in milliseconds between retries; defaults to `DEFAULT_RETRY_BASE_DELAY_MS`. */
   retryBaseDelayMs?: number;
 }
 
@@ -91,6 +101,11 @@ async function readErrorText(
   return errorBytes.byteLength > 0 ? utf8Decoder.decode(errorBytes) : "";
 }
 
+/**
+ * Creates a frozen {@link CosmosTransport} pinned to the validated `credentials.tenantURL` origin.
+ * Throws synchronously if `credentials.tenantURL` fails {@link validateTenantUrl}.
+ * `postRaw` rejects non-root-relative, cross-origin, query/hash-bearing endpoints and retryable `ReadableStream` bodies.
+ */
 export function createCosmosTransport(options: CosmosTransportOptions): CosmosTransport {
   const tenantOrigin = validateTenantUrl(options.credentials.tenantURL);
   const accessToken = options.credentials.accessToken;
@@ -311,6 +326,7 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
   });
 }
 
+/** Resolves Augment credentials from the optional model registry and returns a configured {@link CosmosTransport}. */
 export async function defaultCosmosTransportFactory(
   ctx: { modelRegistry?: AugmentModelRegistryLike },
   settings: { requestTimeoutMs: number },

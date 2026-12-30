@@ -1,4 +1,9 @@
-// Normalized domain types for Augment Cosmos ops.
+/**
+ * @module cosmos/types/ops
+ * Normalized domain types for Augment Cosmos operations: pinned sessions, hosted artifacts,
+ * cloud environments, experts, residents, skills, event sources, and subagent handles.
+ * Depends only on `./core.ts`.
+ */
 
 import type {
   CosmosAgentStatus,
@@ -59,7 +64,7 @@ export interface CosmosCloudEnvironment {
     slotsTotal?: number;
     slotsInUse?: number;
   };
-  // Matches vendor vm_id, workspace_path, max_agents, current_agent_count.
+  /** Matches vendor `vm_id`, `workspace_path`, `max_agents`, and `current_agent_count`. */
   unpooled?: {
     vmId?: string;
     workspacePath?: string;
@@ -107,6 +112,7 @@ export interface CosmosExpertVmConfigPatch {
 
 export interface CosmosExpertPatch {
   expertId: string;
+  /** Optimistic concurrency guard; patch fails if server version has moved. */
   expectedResourceVersion: number;
   name?: string;
   description?: string;
@@ -192,8 +198,10 @@ export interface CosmosResidentPresencePatch {
   slack?: CosmosResidentSlackPresencePatch | null;
 }
 
+/** Patch params for a resident; `null` explicitly clears nullable fields while `undefined` leaves them unchanged. */
 export interface CosmosUpdateResidentParams {
   residentId: string;
+  /** Optimistic concurrency guard; update fails if server version has moved. */
   expectedResourceVersion: number;
   scope?: "TENANT" | "USER";
   name?: string;
@@ -223,13 +231,13 @@ export interface CosmosResidentVersion extends CosmosResourceVersion<CosmosResid
   scope: CosmosScope;
 }
 
-// Matches vendor uEs visibility values.
+/** Skill visibility values matching vendor `uEs` enum. */
 export type CosmosSkillVisibility = "private" | "space" | "org" | "shared" | "unknown";
 
-// Matches vendor dEs source values.
+/** Skill provenance values matching vendor `dEs` enum. */
 export type CosmosSkillSource = "authored" | "github" | "skills_sh" | "unknown";
 
-// Matches vendor pEs version state values.
+/** Skill version lifecycle states matching vendor `pEs` enum. */
 export type CosmosSkillVersionState =
   | "draft"
   | "pending_review"
@@ -305,7 +313,7 @@ export interface CosmosSkillImportResult {
   errors: string[];
 }
 
-// Order matches vendor event source type numeric codes (index + 1 => 1..11).
+/** Event source types; index + 1 matches vendor numeric wire codes (`1..11`). */
 export const COSMOS_EVENT_SOURCE_TYPES = [
   "slack",
   "github",
@@ -322,6 +330,7 @@ export const COSMOS_EVENT_SOURCE_TYPES = [
 
 export type CosmosEventSourceType = (typeof COSMOS_EVENT_SOURCE_TYPES)[number] | "unknown";
 
+/** Maps known event source types to vendor numeric wire codes (`1..11`). */
 export const COSMOS_EVENT_SOURCE_TYPE_CODE: Readonly<
   Record<Exclude<CosmosEventSourceType, "unknown">, number>
 > = Object.freeze(
@@ -343,6 +352,7 @@ export interface CosmosEventSource {
 
 export interface CosmosEventSourcePatch {
   eventSourceId: string;
+  /** Optimistic concurrency guard; patch fails if server version has moved. */
   expectedResourceVersion: number;
   name?: string;
   active?: boolean;

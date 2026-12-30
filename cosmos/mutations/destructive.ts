@@ -1,4 +1,11 @@
-// Shared destructive-admin mutation specification: single owner of deleteResourceMutationSpec.
+/**
+ * @module cosmos/mutations/destructive
+ * Shared destructive-admin mutation specification: single owner of
+ * `deleteResourceMutationSpec` and per-resource parameter allowlists.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/*`, `format`,
+ * `tools-shared`, `types`, and `./types`.
+ */
 
 import { CosmosApiError, type CosmosTransport } from "../client-core.ts";
 import {
@@ -81,6 +88,7 @@ import {
   type PreparedCosmosMutation,
 } from "./types.ts";
 
+/** Supported resource types accepted by `cosmos_delete_resource` (strict per-type param allowlists). */
 export const COSMOS_DESTRUCTIVE_RESOURCE_TYPES = [
   "vfs_file",
   "vfs_comment",
@@ -98,8 +106,10 @@ export const COSMOS_DESTRUCTIVE_RESOURCE_TYPES = [
   "network_archive",
 ] as const;
 
+/** Union of supported destructive/archival resource types from {@link COSMOS_DESTRUCTIVE_RESOURCE_TYPES}. */
 export type CosmosDestructiveResourceType = (typeof COSMOS_DESTRUCTIVE_RESOURCE_TYPES)[number];
 
+/** Per-resource-type allowlist of accepted parameter keys; any unexpected key fails validation before lookup. */
 export const DESTRUCTIVE_ALLOWED_PARAMS: Readonly<
   Record<CosmosDestructiveResourceType, ReadonlySet<string>>
 > = {
@@ -131,6 +141,10 @@ const DESTRUCTIVE_RESOURCE_TYPE_SET: ReadonlySet<string> = new Set(
   COSMOS_DESTRUCTIVE_RESOURCE_TYPES,
 );
 
+/**
+ * Input for `deleteResourceMutationSpec`.
+ * `spaceFilterState` is inspected when deleting a `space` so active space filters are reset afterward.
+ */
 export interface DeleteResourceInput {
   readonly params: Readonly<Record<string, unknown>>;
   readonly spaceFilterState?: CosmosSpaceFilterState;
@@ -147,6 +161,11 @@ interface ParsedDeleteResourceInput {
   readonly hardDelete?: boolean;
 }
 
+/**
+ * Outcome of a destructive mutation dispatch.
+ * When `errorMessage` is set (e.g. unconfirmed batch deletion), callers surface an error result
+ * and attach `payload` as details only if `includeErrorDetails` is true.
+ */
 export interface DeleteResourceResult {
   readonly payload: Record<string, unknown>;
   readonly errorMessage?: string;
@@ -1076,6 +1095,12 @@ const DESTRUCTIVE_PREPARE_HANDLERS: Readonly<
   network_archive: prepareNetworkArchive,
 };
 
+/**
+ * Shared mutation spec for approval-gated deletion or archival across all
+ * {@link COSMOS_DESTRUCTIVE_RESOURCE_TYPES}.
+ * Discloses irreversible vs soft-delete posture, access changes (groups), and
+ * reconciles batch delete IDs against confirmed/failed lists.
+ */
 export const deleteResourceMutationSpec: CosmosMutationSpec<
   DeleteResourceInput,
   DeleteResourceResult

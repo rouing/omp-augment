@@ -1,18 +1,33 @@
-// Domain types for Cloud Environments (Base Images, Pools, Operations), Tunnels & Private Networks.
-// Strictly acyclic leaf module; never imports client, tools, or UI modules.
+/**
+ * @module cosmos/types/env-net
+ * Domain types and limits for Cloud Environments (Base Images, Pools, Operations),
+ * Cloud Tunnels, and Private Networks.
+ * Depends only on `./core.ts` (never imports client, tools, or UI modules).
+ */
 
 import type { CosmosCloneRepo, CosmosEnvVarUpsert, CosmosResourceVersion } from "./core.ts";
 
+/** Default timeout in milliseconds for private-network control-plane requests. */
 export const COSMOS_NETWORK_REQUEST_TIMEOUT_MS = 15_000;
+/** Overall timeout in milliseconds for base-image build and snapshot operations (10 min). */
 export const COSMOS_IMAGE_BUILD_TIMEOUT_MS = 600_000;
+/** Maximum versions returned per base-image version list request. */
 export const MAX_ENVIRONMENT_VERSIONS_LIMIT = 200;
+/** Maximum build entries returned per base-image build list request. */
 export const MAX_ENVIRONMENT_BUILDS = 200;
+/** Maximum clone repositories configured on a base image. */
 export const MAX_ENVIRONMENT_REPOS = 100;
+/** Maximum tag key/value entries configured on a base image. */
 export const MAX_ENVIRONMENT_TAGS = 64;
+/** Maximum source CIDR entries configured on a private network. */
 export const MAX_SOURCE_CIDRS = 128;
+/** Maximum principal entries accepted in a private-network grant list. */
 export const MAX_NETWORK_PRINCIPALS = 128;
+/** Maximum CA certificate PEM payload size in bytes (64 KiB). */
 export const MAX_NETWORK_PEM_BYTES = 64 * 1024;
+/** Maximum JWKS JSON payload size in bytes (64 KiB). */
 export const MAX_NETWORK_JWKS_BYTES = 64 * 1024;
+/** Printable ASCII idempotency key (`!`-`~`, 1–128 chars, no whitespace). */
 export const IDEMPOTENCY_KEY_RE = /^[!-~]{1,128}$/;
 
 export type CosmosBaseImageVisibility = "tenant" | "user";
@@ -155,9 +170,9 @@ export interface BaseImageMutationFields {
   baseImage?: string;
   refreshEnabled?: boolean;
   repos?: CosmosBaseImageRepo[];
-  // TUI-only secret env-var values; LLM tools must never supply this field.
+  /** TUI-only secret env-var values; LLM tools must never supply this field. */
   envVarUpserts?: CosmosEnvVarUpsert[];
-  // Names-only deletion supported by both TUI and LLM via raw RMW.
+  /** Names-only deletion supported by both TUI and LLM via raw read-modify-write. */
   envVarDeletes?: string[];
   tags?: Record<string, string>;
   spaceId?: string;
@@ -296,7 +311,7 @@ export interface UpdatePoolParams {
 
 // --- Cloud Tunnels (Poseidon) ---
 
-// Index order matches the wire tunnel status code (0..7).
+/** Tunnel lifecycle statuses; index order matches wire status codes `0..7`. */
 export const COSMOS_TUNNEL_STATUSES = [
   "unspecified",
   "pending",
@@ -310,6 +325,7 @@ export const COSMOS_TUNNEL_STATUSES = [
 
 export type CosmosTunnelStatus = (typeof COSMOS_TUNNEL_STATUSES)[number];
 
+/** Maps wire tunnel status codes (`0..7`) to normalized `CosmosTunnelStatus` labels. */
 export const COSMOS_TUNNEL_STATUS_BY_CODE: Readonly<Record<number, CosmosTunnelStatus>> = Object.freeze(
   Object.fromEntries(COSMOS_TUNNEL_STATUSES.map((status, code) => [code, status])),
 );
@@ -345,6 +361,7 @@ export interface CloseTunnelParams {
 
 // --- Private Networks (/cloud-networks/*) ---
 
+/** Allowed ACL principal kinds for private-network route and default grants (`SELF` and `TENANT` take an empty `principalId`). */
 export const COSMOS_NETWORK_PRINCIPAL_TYPES = [
   "SELF",
   "USER",
@@ -447,7 +464,7 @@ export interface CosmosPrivateNetworkInstallTokenMeta {
   status?: string;
 }
 
-// TUI-only secret result from /cloud-networks/install-tokens/create; NEVER returned to LLM tools.
+/** TUI-only secret result from `/cloud-networks/install-tokens/create`; NEVER returned to LLM tools. */
 export interface CosmosPrivateNetworkInstallTokenSecret {
   installToken: string;
   tokenId?: string;
@@ -506,6 +523,7 @@ export interface CreatePrivateNetworkResult {
 
 export interface UpdatePrivateNetworkParams {
   tunnelId: string;
+  /** Optimistic concurrency guard; update fails if network version has moved. */
   expectedVersion: number;
   name?: string;
   autoApproveCa?: boolean;
@@ -515,6 +533,7 @@ export interface UpdatePrivateNetworkParams {
 export interface SetPrivateNetworkSourceCidrsParams {
   tunnelId: string;
   sourceCidrs: string[];
+  /** Optimistic concurrency guard; update fails if network version has moved. */
   expectedVersion: number;
   signal?: AbortSignal;
 }
@@ -561,12 +580,14 @@ export interface GrantPrivateNetworkRouteParams {
   route: string;
   principal: CosmosNetworkPrincipal;
   granted: boolean;
+  /** Optimistic concurrency guard for the route ACL generation. */
   expectedRouteGeneration: number;
   signal?: AbortSignal;
 }
 
 export interface SetPrivateNetworkDefaultGrantsParams {
   tunnelId: string;
+  /** Optimistic concurrency guard; update fails if network version has moved. */
   expectedVersion: number;
   principals: CosmosNetworkPrincipal[];
   signal?: AbortSignal;

@@ -1,4 +1,8 @@
-// Re-export barrel for Augment Cosmos domain and wire types.
+/**
+ * @module cosmos/types
+ * Re-export barrel for Augment Cosmos domain and wire types.
+ * Aggregates core, ops, env-net, automation, vfs-kb, and org modules with no runtime side effects.
+ */
 
 export * from "./types/core.ts";
 export * from "./types/ops.ts";

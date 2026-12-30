@@ -1,3 +1,10 @@
+/**
+ * @module cosmos/guards
+ * Tool tier registry, session-mode authorization checks, one-shot TUI approval gating,
+ * and Layer 1/2 active-tool & `tool_call` enforcement for Cosmos.
+ * Security invariant: mutations fail closed outside an interactive TUI main session with no `confirm()` fallback.
+ */
+
 import type {
   ExtensionAgentIdentity,
   ExtensionAPI,
@@ -18,6 +25,7 @@ export type CosmosToolTier =
   | "infra_network"
   | "local_file_upload";
 
+/** Frozen map from every registered Cosmos tool name to its authorization tier. */
 export const COSMOS_TOOL_TIERS: Readonly<Record<string, CosmosToolTier>> = Object.freeze({
   cosmos_list_spaces: "read",
   cosmos_list_experts: "read",
@@ -67,6 +75,7 @@ export const COSMOS_TOOL_TIERS: Readonly<Record<string, CosmosToolTier>> = Objec
   cosmos_upload_local_file: "local_file_upload",
 });
 
+/** Returns `true` when `toolName` is an own key in {@link COSMOS_TOOL_TIERS}. */
 export function isCosmosToolName(toolName: string): boolean {
   return Object.hasOwn(COSMOS_TOOL_TIERS, toolName);
 }
@@ -127,15 +136,17 @@ export interface RunGuardedTuiOnlyMutationOptions<T, TPrepared = undefined> {
   execute: (prepared: TPrepared) => Promise<T> | T;
 }
 
+/** Returns `true` only when `ctx.agent.kind === "main"` (excludes subagents, advisors, and unknown callers). */
 export function isMainSession(ctx: CosmosExtensionContextLike | undefined): boolean {
   return ctx?.agent?.kind === "main";
 }
 
-// Strictly excludes RPC, ACP (mode === "rpc" even with hasUI === true), headless, print, missing mode, subagents, and advisors.
+/** Strictly excludes RPC, ACP (`mode === "rpc"` even with `hasUI === true`), headless, print, missing mode, subagents, and advisors. */
 export function isInteractiveTuiMainSession(ctx: CosmosExtensionContextLike | undefined): boolean {
   return ctx?.agent?.kind === "main" && ctx?.hasUI === true && ctx?.mode === "tui";
 }
 
+/** Guard wrapper around {@link isMainSession} returning a descriptive block reason on denial. */
 export function assertMainSession(
   ctx: CosmosExtensionContextLike | undefined,
   action: string,
@@ -150,6 +161,7 @@ export function assertMainSession(
   };
 }
 
+/** Guard wrapper around {@link isInteractiveTuiMainSession} returning agent kind, mode, and `hasUI` details on denial. */
 export function assertInteractiveTuiMainSession(
   ctx: CosmosExtensionContextLike | undefined,
   action: string,
@@ -166,7 +178,7 @@ export function assertInteractiveTuiMainSession(
   };
 }
 
-// Fails closed without any confirm() fallback and omits session/grants so approval is strictly one-shot.
+/** Requests strictly one-shot approval via `ctx.ui.approve`; fails closed with no `confirm()` fallback or persistent grant options. */
 export async function requestOneShotApproval(
   ctx: CosmosExtensionContextLike | undefined,
   prompt: CosmosApprovalPrompt,
@@ -213,7 +225,10 @@ export async function requestOneShotApproval(
   };
 }
 
-// Independent guard for TUI-only mutations outside ALL_COSMOS_TOOLS (validates before prepare and after approval).
+/**
+ * Independent guard for TUI-only mutations outside `ALL_COSMOS_TOOLS`.
+ * Validates interactive TUI main session and session epoch before `prepare`, before approval, and after approval.
+ */
 export async function runGuardedTuiOnlyMutation<T, TPrepared = undefined>(
   opts: RunGuardedTuiOnlyMutationOptions<T, TPrepared>,
 ): Promise<CosmosGuardedTuiMutationResult<T>> {
@@ -307,7 +322,7 @@ function computeDesiredCosmosTools(
   return desired;
 }
 
-// Reconciles active Cosmos tools while preserving every non-Cosmos tool verbatim.
+/** Reconciles active Cosmos tools on `pi` against session mode and opt-in settings while preserving every non-Cosmos tool verbatim. */
 export async function syncCosmosActiveTools(
   pi: CosmosExtensionApiLike,
   ctx: CosmosExtensionContextLike | undefined,
@@ -327,7 +342,7 @@ export async function syncCosmosActiveTools(
   return next;
 }
 
-// Layer 2 guard for tool_call hooks: rejects non-main, non-TUI, and disabled opt-in calls for registered Cosmos tools.
+/** Layer 2 `tool_call` guard: blocks non-main, non-TUI, and disabled opt-in calls for registered Cosmos tools. */
 export function checkCosmosToolCall(
   toolName: string,
   ctx: CosmosExtensionContextLike | undefined,

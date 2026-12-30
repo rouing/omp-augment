@@ -1,4 +1,9 @@
-// Transport-backed cloud skills, event sources (triggers), and cloud events operations for Augment Cosmos.
+/**
+ * @module cosmos/client/skills-triggers
+ * Transport-backed cloud skills, event sources (triggers), and cloud events operations
+ * for Augment Cosmos. Depends on `../client-core.ts` and `../types.ts`.
+ * Rejects URL userinfo credentials on skill imports and redaction markers / prototype keys on event-source patches.
+ */
 
 import {
   CosmosApiError,
@@ -293,6 +298,7 @@ function validateSkillSpaceScope(
   return { space_ids: wantsAll ? [] : trimmedIds, all_spaces: wantsAll };
 }
 
+/** Lists skills; returns `{ skills: [], unavailable: true }` when the endpoint is unsupported. */
 export async function listSkills(
   transport: CosmosTransport,
   params?: ListSkillsParams,
@@ -313,6 +319,7 @@ export async function listSkills(
   }
 }
 
+/** Fetches a skill with optional current version and version history, verifying returned `skill_id`. */
 export async function getSkill(
   transport: CosmosTransport,
   skillId: string,
@@ -333,7 +340,7 @@ export async function getSkill(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Creates a skill scoped to either `allSpaces: true` or a non-empty `spaceIds` list; zero automatic retries. */
 export async function createSkill(
   transport: CosmosTransport,
   params: CreateSkillParams,
@@ -383,7 +390,7 @@ function hasDisallowedSourceUserinfo(source: string): boolean {
   return lastAt !== -1 && authority.slice(0, lastAt).includes(":");
 }
 
-// Non-idempotent mutation: zero automatic retries; vendor 190s timeout.
+/** Previews a skill import (190 s timeout, zero retries); rejects URL userinfo credentials in `source`. */
 export async function previewSkillImport(
   transport: CosmosTransport,
   source: string,
@@ -420,7 +427,7 @@ export async function previewSkillImport(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries; vendor 190s timeout.
+/** Imports selected skill paths (190 s timeout, zero retries); rejects URL userinfo credentials in `source`. */
 export async function importSkills(
   transport: CosmosTransport,
   params: ImportSkillsParams,
@@ -451,7 +458,7 @@ export async function importSkills(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Proposes a new skill version with optional `expectedResourceVersion` guard; zero automatic retries. */
 export async function proposeSkillVersion(
   transport: CosmosTransport,
   params: ProposeSkillVersionParams,
@@ -625,6 +632,7 @@ function parseEventSource(raw: JsonRecord): CosmosEventSource {
   };
 }
 
+/** Lists event sources; parses `event_sources_json` and returns `{ eventSources: [], unavailable: true }` when unsupported. */
 export async function listEventSources(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -661,6 +669,7 @@ export async function listEventSources(
   }
 }
 
+/** Fetches an event source from `event_source_json`, verifying returned ID matches `eventSourceId`. */
 export async function getEventSource(
   transport: CosmosTransport,
   eventSourceId: string,
@@ -678,7 +687,7 @@ export async function getEventSource(
   return parseEventSource(rawSource);
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Creates an event source after rejecting reserved, prototype, and redaction-marker keys; zero retries. */
 export async function createEventSource(
   transport: CosmosTransport,
   params: CreateEventSourceParams,
@@ -707,7 +716,7 @@ export async function createEventSource(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries; raw read-modify-write preserves hidden secrets and unknown fields.
+/** Patches an event source via optimistic-locked raw read-modify-write (`expectedResourceVersion`) preserving hidden secrets; zero retries on write. */
 export async function patchEventSource(
   transport: CosmosTransport,
   params: CosmosEventSourcePatch,
@@ -789,7 +798,7 @@ export async function patchEventSource(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Deletes one or more event sources; zero automatic retries. `success` is true only when `data.success !== false` and `failedIds` is empty. */
 export async function deleteEventSources(
   transport: CosmosTransport,
   eventSourceIds: readonly string[],
@@ -848,6 +857,7 @@ function parseCloudEvent(raw: unknown): CosmosCloudEvent {
   };
 }
 
+/** Lists cloud events with secret-redacted `payloadJson` (omits `webhook_id`); returns `unavailable: true` when unsupported. */
 export async function listEvents(
   transport: CosmosTransport,
   params?: ListEventsParams,

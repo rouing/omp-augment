@@ -1,4 +1,9 @@
-// Async local Knowledge Base sync with recursive dead-lock claims, digest-bound approval, and identity-checked atomic swaps.
+/**
+ * @module cosmos/kb-sync
+ * Async local Knowledge Base sync with recursive dead-lock claims, digest-bound approval,
+ * and identity-checked atomic directory swaps.
+ * Depends on `client-core` and `types`; enforces path containment and refuses symlink/root/home targets.
+ */
 
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, type BigIntStats, type Stats } from "node:fs";
@@ -233,6 +238,11 @@ async function writeExclusiveFile(
   }
 }
 
+/**
+ * Validates that a KB sync relative path avoids the reserved state file, disallowed
+ * control/bidi/format characters, and leading-dot segments.
+ * Throws a 502 invalid-response error for `errorKind: "response"` or an input error for `"input"`.
+ */
 export function assertSafeKbSyncRelativePath(
   validPath: string,
   label: string,
@@ -349,6 +359,11 @@ async function resolveKbParentReal(parentDir: string): Promise<string> {
   }
 }
 
+/**
+ * Validates and resolves a KB sync target directory, rejecting empty/control-char paths,
+ * filesystem root, home directory, symlinks, non-directories, and (when `restrictToRoot` is true)
+ * paths escaping `allowedRoot`.
+ */
 export async function validateKbTargetDir(
   targetDir: string,
   options?: { allowedRoot?: string; restrictToRoot?: boolean; signal?: AbortSignal },
@@ -605,6 +620,11 @@ function makeMissingSourcePlan(
   };
 }
 
+/**
+ * Computes the local diff and digest-bound approval plan for syncing `snapshot` into `targetDir`,
+ * inspecting any matching backup directory when `targetDir` is absent.
+ * Throws a conflict error if multiple matching backups exist for a missing target.
+ */
 export async function planKbLocalChanges(
   targetDir: string,
   snapshot: CosmosKbSnapshot,
@@ -1145,6 +1165,11 @@ async function stageAndSwapLocked(opts: {
   }
 }
 
+/**
+ * Applies a previously approved KB snapshot to `targetDir` under a recursive sync lock.
+ * Verifies the target path, snapshot non-empty invariant, and approval digest under the lock
+ * before staging and swapping; leaves the local copy unchanged if the remote snapshot is empty.
+ */
 export async function applyKbSnapshotToDir(
   params: ApplyKbSnapshotParams,
 ): Promise<CosmosKbLocalSyncResult> {

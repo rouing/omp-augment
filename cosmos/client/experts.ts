@@ -1,4 +1,9 @@
-// Transport-backed expert patch and version history operations for Augment Cosmos.
+/**
+ * @module cosmos/client/experts
+ * Transport-backed expert CRUD, patch, and version history operations for Augment Cosmos.
+ * Depends on `../client-core.ts`, `../../shared/utils.ts`, and `../types.ts`.
+ * Patches use optimistic concurrency (`expectedResourceVersion`) and raw read-modify-write to preserve hidden fields/secrets.
+ */
 
 import {
   MAX_READ_RETRIES,
@@ -499,7 +504,7 @@ function buildExpertConfigForCreate(
   return config;
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Creates an expert in `TENANT` or `USER` scope; zero automatic retries. */
 export async function createExpert(
   transport: CosmosTransport,
   params: CosmosCreateExpertParams,
@@ -537,7 +542,10 @@ export async function createExpert(
   return parseMutationExpert(data, "create", endpoint);
 }
 
-// Non-idempotent mutation: zero automatic retries; raw read-modify-write preserves hidden fields/secrets intact.
+/**
+ * Patches an expert via optimistic-locked raw read-modify-write (`expectedResourceVersion`)
+ * so hidden fields and secret env-var values are preserved intact. Zero automatic retries on write.
+ */
 export async function patchExpert(
   transport: CosmosTransport,
   params: CosmosExpertPatch,
@@ -602,7 +610,7 @@ export async function patchExpert(
   return parseMutationExpert(data, "update", updateEndpoint, expertId);
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Deletes one or more deduplicated expert IDs; zero automatic retries. */
 export async function deleteExperts(
   transport: CosmosTransport,
   params: DeleteExpertsParams,
@@ -624,7 +632,7 @@ export async function deleteExperts(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Restores a deleted expert and verifies returned `expert_id`; zero automatic retries. */
 export async function restoreExpert(
   transport: CosmosTransport,
   expertId: string,
@@ -663,6 +671,7 @@ export interface ListExpertsWithUsageParams {
   signal?: AbortSignal;
 }
 
+/** Lists experts with optional space filter, deletion inclusion, and pagination token. */
 export async function listExperts(
   transport: CosmosTransport,
   params: ListExpertsParams = {},
@@ -683,6 +692,7 @@ export async function listExperts(
   };
 }
 
+/** Lists experts grouped into `recentlyUsed`, `popular`, and `other` usage sections. */
 export async function listExpertsWithUsage(
   transport: CosmosTransport,
   params: ListExpertsWithUsageParams = {},
@@ -704,6 +714,7 @@ export async function listExpertsWithUsage(
   };
 }
 
+/** Fetches a single expert, verifying the returned `expert_id` matches `expertId`. */
 export async function getExpert(
   transport: CosmosTransport,
   expertId: string,
@@ -719,6 +730,7 @@ export async function getExpert(
   return parseExpert(requireEntityRecord(data.expert, "expert_id", validId, "expert", endpoint));
 }
 
+/** Lists historical versions for `expertId` via `fetchResourceVersions`. */
 export function listExpertVersions(
   transport: CosmosTransport,
   params: ListExpertVersionsParams,
@@ -734,6 +746,7 @@ export function listExpertVersions(
   });
 }
 
+/** Fetches a specific `resourceVersion` for `expertId` via `fetchResourceVersion`. */
 export function getExpertVersion(
   transport: CosmosTransport,
   params: GetExpertVersionParams,

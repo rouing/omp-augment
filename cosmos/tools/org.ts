@@ -1,5 +1,11 @@
-// Acyclic Cosmos tool registrations: organization spaces, projects, and groups.
-// Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/tools/org
+ * Tool registrations for organization spaces, projects, and groups.
+ *
+ * Layer boundary: acyclic over `client/org`, `format`, `mutations/org`,
+ * `tools-shared`, and `types` (no runtime import of `client.ts`, `tools.ts`,
+ * or `ui.ts`).
+ */
 
 import {
   getProject,
@@ -314,6 +320,7 @@ function buildManageOrgParameters<TSchema, TObject extends TSchema>(
   );
 }
 
+/** Registers organization read tools (`cosmos_list_projects`, `cosmos_list_groups`) and `cosmos_manage_org`. */
 export function registerCosmosOrgTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: CosmosOpsToolsDeps<TSchema, TObject>,

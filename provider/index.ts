@@ -1,3 +1,9 @@
+/**
+ * @module provider/index
+ * Entrypoint for the native direct-HTTP Augment provider (`"augment"`), wiring OAuth login,
+ * dynamic `/get-models` discovery, and `/chat-stream` execution into OMP's `ExtensionAPI`.
+ */
+
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createAssistantMessageEventStream, toolWireSchema } from "@oh-my-pi/pi-ai";
@@ -13,8 +19,6 @@ import {
   type BuiltChatStreamPayload,
 } from "./history.ts";
 import { streamAugmentChat } from "./stream.ts";
-
-// Native direct-HTTP Augment provider ("augment") wiring auth, dynamic models, and /chat-stream.
 
 const requestSessionId = randomUUID();
 
@@ -62,6 +66,10 @@ function makeErrorMessage(modelId: string, message: string, errorId: number, err
   };
 }
 
+/**
+ * Registers the `"augment"` provider extension on `pi`.
+ * Throws immediately on load if local `OMP_ERROR_FLAG` bitmasks drift from `@oh-my-pi/pi-ai/error`.
+ */
 export default function augmentProviderExtension(pi: ExtensionAPI): void {
   assertErrorFlagParity();
   pi.setLabel("Augment Code");

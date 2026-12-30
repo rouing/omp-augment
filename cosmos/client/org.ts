@@ -1,5 +1,9 @@
-// Transport-backed Organization operations (/cloud-spaces/*, /cloud-projects/*, /cloud-groups/*) for Augment Cosmos.
-// Acyclic leaf over client-core/types; org routes are in SUPPRESS_ERROR_BODY_PREFIXES (bounded classifier handles /cloud-groups/ 400).
+/**
+ * @module cosmos/client/org
+ * Transport-backed Organization operations (`/cloud-spaces/*`, `/cloud-projects/*`, `/cloud-groups/*`)
+ * for Augment Cosmos. Depends on `../client-core.ts` and `../types.ts`.
+ * Org routes are in `SUPPRESS_ERROR_BODY_PREFIXES`; a bounded classifier handles `/cloud-groups/` 400 responses.
+ */
 
 import {
   MAX_READ_RETRIES,
@@ -272,6 +276,10 @@ export interface GroupMemberMutationPayload {
   selectors?: Array<{ member: string } | { service_account: string }>;
 }
 
+/**
+ * Encodes group membership mutations: uses legacy `members` when no `serviceAccounts` are supplied,
+ * or typed `selectors` otherwise (which triggers the unsupported-selector 400 rewrite if rejected).
+ */
 export function encodeGroupMemberMutationPayload(
   groupId: string,
   members: readonly string[] = [],
@@ -311,6 +319,7 @@ async function mutateGroupMembers(
   });
 }
 
+/** Lists org spaces; returns `{ spaces: [], unavailable: true }` when the endpoint is unsupported. */
 export async function listSpaces(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -328,6 +337,7 @@ export async function listSpaces(
   }
 }
 
+/** Creates an org space and verifies a non-empty `spaceId` in the response; zero automatic retries. */
 export async function createSpace(
   transport: CosmosTransport,
   params: CreateSpaceParams,
@@ -344,6 +354,7 @@ export async function createSpace(
   return space;
 }
 
+/** Renames an org space and verifies returned `spaceId`; zero automatic retries. */
 export async function updateSpace(
   transport: CosmosTransport,
   params: UpdateSpaceParams,
@@ -361,6 +372,7 @@ export async function updateSpace(
   return space;
 }
 
+/** Deletes a space with fail-closed outcome (`"deleted"`, `"absent"`, or `"unknown"`); zero automatic retries. */
 export async function deleteSpace(
   transport: CosmosTransport,
   spaceId: string,
@@ -378,6 +390,7 @@ export async function deleteSpace(
   return { outcome: "unknown" };
 }
 
+/** Lists org projects with read retries. */
 export async function listProjects(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -397,6 +410,7 @@ export async function listProjects(
   return { projects };
 }
 
+/** Fetches an org project, verifying returned `projectId` matches `projectId`. */
 export async function getProject(
   transport: CosmosTransport,
   projectId: string,
@@ -414,6 +428,7 @@ export async function getProject(
   return project;
 }
 
+/** Creates an org project (validates name and description caps/NUL bytes); zero automatic retries. */
 export async function createProject(
   transport: CosmosTransport,
   params: CreateProjectParams,
@@ -429,6 +444,7 @@ export async function createProject(
   return parseProject(requireRecordField(data, "project", endpoint), endpoint);
 }
 
+/** Deletes an org project; zero automatic retries. */
 export async function deleteProject(
   transport: CosmosTransport,
   projectId: string,
@@ -460,6 +476,7 @@ async function mutateProjectAgent(
   return project;
 }
 
+/** Adds an agent to a project and verifies returned `projectId`; zero automatic retries. */
 export function addProjectAgent(
   transport: CosmosTransport,
   params: ProjectAgentParams,
@@ -467,6 +484,7 @@ export function addProjectAgent(
   return mutateProjectAgent(transport, "/cloud-projects/projects/add-agent", params);
 }
 
+/** Removes an agent from a project and verifies returned `projectId`; zero automatic retries. */
 export function removeProjectAgent(
   transport: CosmosTransport,
   params: ProjectAgentParams,
@@ -474,6 +492,7 @@ export function removeProjectAgent(
   return mutateProjectAgent(transport, "/cloud-projects/projects/remove-agent", params);
 }
 
+/** Lists all org groups up to `MAX_ORG_LIST_PAGES`, setting `truncated: true` on page cap or repeated token. */
 export async function listGroups(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -488,6 +507,7 @@ export async function listGroups(
   return truncated ? { groups: items, truncated: true } : { groups: items };
 }
 
+/** Creates an org group (validates name and description caps/NUL bytes); zero automatic retries. */
 export async function createGroup(
   transport: CosmosTransport,
   params: CreateGroupParams,
@@ -503,6 +523,7 @@ export async function createGroup(
   return parseGroup(requireRecordField(data, "group", endpoint), endpoint);
 }
 
+/** Updates a group's `name` and/or `description` (at least one required) and verifies returned `groupId`; zero retries. */
 export async function updateGroup(
   transport: CosmosTransport,
   params: UpdateGroupParams,
@@ -525,6 +546,7 @@ export async function updateGroup(
   return group;
 }
 
+/** Deletes an org group; zero automatic retries. */
 export async function deleteGroup(
   transport: CosmosTransport,
   groupId: string,
@@ -539,6 +561,7 @@ export async function deleteGroup(
   );
 }
 
+/** Lists members of `groupId` up to `MAX_ORG_LIST_PAGES`, setting `truncated: true` on page cap or repeated token. */
 export async function listGroupMembers(
   transport: CosmosTransport,
   groupId: string,
@@ -556,6 +579,7 @@ export async function listGroupMembers(
   return truncated ? { members: items, truncated: true } : { members: items };
 }
 
+/** Adds up to `MAX_GROUP_MEMBERS_BATCH` members/service-accounts to a group; zero automatic retries. */
 export async function addGroupMembers(
   transport: CosmosTransport,
   params: GroupMembersMutationParams,
@@ -567,6 +591,7 @@ export async function addGroupMembers(
   };
 }
 
+/** Removes up to `MAX_GROUP_MEMBERS_BATCH` members/service-accounts from a group; zero automatic retries. */
 export async function removeGroupMembers(
   transport: CosmosTransport,
   params: GroupMembersMutationParams,

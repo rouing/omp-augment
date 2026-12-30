@@ -1,4 +1,9 @@
-// Leaf module: SSRF-guarded signed PUT artifact uploads, image/file validation, markdown links, and cleanup.
+/**
+ * @module cosmos/uploads
+ * SSRF-guarded signed PUT artifact uploads, image/file validation, markdown link formatting,
+ * secret-file denylist checks, and best-effort artifact cleanup.
+ * Depends on `client-core`, `client/agents`, and `types`.
+ */
 
 import { createHash } from "node:crypto";
 import type { LookupAddress } from "node:dns";
@@ -23,16 +28,22 @@ import {
 } from "./client/agents.ts";
 import type { CosmosHostedArtifact } from "./types.ts";
 
+/** Image MIME types accepted by {@link decodeAndValidateImageAttachment}. */
 export const ALLOWED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
   "image/gif",
 ]);
+/** Maximum number of images uploaded in a single turn. */
 export const MAX_IMAGES_PER_TURN = 5;
+/** Maximum decoded byte size per image attachment (10 MiB). */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** Maximum byte size for a local file upload (25 MiB). */
 export const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
+/** Per-artifact HTTP DELETE timeout in milliseconds during failure cleanup. */
 export const CLEANUP_DELETE_TIMEOUT_MS = 5_000;
+/** Default signed PUT upload timeout in milliseconds. */
 export const DEFAULT_UPLOAD_PUT_TIMEOUT_MS = 120_000;
 
 export const LLM_UPLOAD_SECRET_DENYLIST_NOTE =
@@ -173,6 +184,11 @@ function findDeniedSecretDir(segments: readonly string[]): string | undefined {
   return undefined;
 }
 
+/**
+ * Checks whether a candidate LLM upload path matches any denied credential directory,
+ * secret filename, or backup copy (`.bak`/`.old`/`.orig`/`.backup`).
+ * Returns a human-readable denial reason, or `undefined` when permitted.
+ */
 export function isDeniedLlmUploadPath(filePath: string): string | undefined {
   const segments = toLowerPathSegments(filePath);
   const dirMatch = findDeniedSecretDir(segments);
@@ -287,6 +303,10 @@ function buildBlockedGlobalIpv6List(): BlockList {
   return list;
 }
 
+/**
+ * Returns `true` for invalid, scoped/zone-bearing, loopback, private, link-local,
+ * non-global-unicast, or otherwise SSRF-blocked IPv4/IPv6 addresses.
+ */
 export function isBlockedIpAddress(rawAddress: string): boolean {
   const unbracketed =
     rawAddress.startsWith("[") && rawAddress.endsWith("]")
@@ -301,11 +321,13 @@ export function isBlockedIpAddress(rawAddress: string): boolean {
   return BLOCKED_GLOBAL_IPV6_LIST.check(addr, "ipv6");
 }
 
+/** Injectable DNS lookup returning all resolved addresses in verbatim order for SSRF validation. */
 export type DnsLookupAll = (
   hostname: string,
   options: { all: true; verbatim: true },
 ) => Promise<LookupAddress[]>;
 
+/** Validated HTTPS signed PUT URL paired with the pinned IP address/family to prevent DNS rebinding. */
 export interface ValidatedUploadUrl {
   url: URL;
   hostname: string;
@@ -323,6 +345,11 @@ function isForbiddenHostname(host: string): boolean {
   );
 }
 
+/**
+ * Validates that a signed PUT URL uses HTTPS on port 443 with no credentials, no forbidden
+ * hostname, and resolves exclusively to non-blocked IP addresses.
+ * Returns the pinned address/family to prevent DNS rebinding during the PUT request.
+ */
 export async function validateSignedUploadUrl(
   rawUrl: string,
   lookupImpl?: DnsLookupAll,
@@ -381,6 +408,7 @@ export async function validateSignedUploadUrl(
   return { url, hostname: host, pinnedAddress: first.address, pinnedFamily };
 }
 
+/** Validates server-supplied signed PUT headers against CRLF/control chars, expected host, and exact `byteLength`. */
 export function validateRequiredPutHeaders(
   rawHeaders: Readonly<Record<string, string>>,
   urlHost: string,
@@ -438,11 +466,13 @@ export function validateRequiredPutHeaders(
   return out;
 }
 
+/** Injectable `node:https` request factory for testing signed PUT uploads. */
 export type HttpsRequestFn = (
   options: RequestOptions,
   callback: (res: IncomingMessage) => void,
 ) => ClientRequest;
 
+/** Parameters for {@link putSignedArtifactBytes}; `timeoutMs` defaults to {@link DEFAULT_UPLOAD_PUT_TIMEOUT_MS}. */
 export interface PutSignedArtifactBytesParams {
   signedPutUrl: string;
   bytes: Buffer;
@@ -471,6 +501,10 @@ function makePinnedLookup(validated: ValidatedUploadUrl): NonNullable<RequestOpt
   };
 }
 
+/**
+ * Uploads `bytes` via HTTPS PUT using a DNS-pinned lookup derived from {@link validateSignedUploadUrl}.
+ * Rejects immediately if `signal` is already aborted; defaults timeout to {@link DEFAULT_UPLOAD_PUT_TIMEOUT_MS}.
+ */
 export async function putSignedArtifactBytes(
   params: PutSignedArtifactBytesParams,
 ): Promise<void> {
@@ -559,6 +593,10 @@ export async function putSignedArtifactBytes(
   await promise;
 }
 
+/**
+ * Validates that `canonicalUrl` is credential-free HTTPS free of markdown/control chars,
+ * and sanitizes `filename` to a safe bounded display label (falling back to `"attachment"`).
+ */
 export function sanitizeMarkdownLinkParts(
   filename: string,
   canonicalUrl: string,
@@ -595,6 +633,7 @@ export function sanitizeMarkdownLinkParts(
   };
 }
 
+/** Formats a sanitized markdown link (`[name](url)`) or image embed (`![name](url)`). */
 export function formatMarkdownArtifactLink(
   filename: string,
   canonicalUrl: string,
@@ -604,11 +643,13 @@ export function formatMarkdownArtifactLink(
   return asImage ? `![${safe.filename}](${safe.url})` : `[${safe.filename}](${safe.url})`;
 }
 
+/** Raw base64-encoded image attachment submitted by the host UI. */
 export interface AttachedImageInput {
   data: string;
   mimeType: string;
 }
 
+/** Validated upload buffer with inferred MIME type, byte length, and lowercase SHA-256 hex digest. */
 export interface PreparedUploadPayload {
   filename: string;
   mediaType: string;
@@ -617,6 +658,7 @@ export interface PreparedUploadPayload {
   sha256Hex: string;
 }
 
+/** Validates MIME type and strict base64 encoding, decodes bytes, and enforces `1..MAX_IMAGE_BYTES` bounds. */
 export function decodeAndValidateImageAttachment(
   raw: AttachedImageInput,
   index: number,
@@ -673,11 +715,16 @@ async function readHandleBytesCapped(handle: FileHandle, maxBytes: number): Prom
   return chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks, totalBytes);
 }
 
+/** Returns `true` when `target` is strictly nested under `root` using platform path separators. */
 export function isStrictlyInsideDir(target: string, root: string): boolean {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   return target.startsWith(prefix);
 }
 
+/**
+ * Opens `filePath` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifies it is a non-empty regular
+ * file within {@link MAX_UPLOAD_FILE_BYTES}, and returns its bytes, inferred MIME type, and SHA-256 hex.
+ */
 export async function readLocalFileForUpload(filePath: string): Promise<PreparedUploadPayload> {
   const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- opened with O_RDONLY | O_NOFOLLOW | O_NONBLOCK and verified as a bounded regular file
@@ -710,6 +757,7 @@ export async function readLocalFileForUpload(filePath: string): Promise<Prepared
   };
 }
 
+/** Workspace-relative file payload returned by {@link readLocalFileForLlmUpload}. */
 export interface LlmLocalFileUploadData {
   bytes: Uint8Array;
   filename: string;
@@ -719,6 +767,10 @@ export interface LlmLocalFileUploadData {
   sha256Hex: string;
 }
 
+/**
+ * Reads a workspace-contained local file for LLM upload up to `maxBytes` (default {@link MAX_UPLOAD_FILE_BYTES}).
+ * Rejects missing `cwd`, control characters, non-positive `maxBytes`, symlinks, and secret-denylisted paths.
+ */
 export async function readLocalFileForLlmUpload(
   filePath: string,
   cwd: string | undefined,
@@ -805,6 +857,7 @@ export async function readLocalFileForLlmUpload(
   }
 }
 
+/** Best-effort DELETE for each non-empty artifact ID (5s timeout each); returns IDs that failed cleanup. */
 export async function cleanupUploadedArtifacts(
   transport: CosmosTransport,
   artifactIds: readonly string[],
@@ -830,6 +883,7 @@ function appendCleanupFailure(err: unknown, failedIds: readonly string[]): Error
   return wrapped;
 }
 
+/** Parameters for {@link uploadHostedBytes}; computes SHA-256 when `sha256Hex` is omitted. */
 export interface UploadHostedBytesParams {
   transport: CosmosTransport;
   bytes: Buffer;
@@ -874,6 +928,10 @@ async function uploadSingleArtifact(
   });
 }
 
+/**
+ * Runs init -> signed PUT -> finalize for a single buffer, attempting best-effort cleanup of any
+ * created artifact ID on failure (attaching `cleanupFailedIds` to the thrown error if cleanup fails).
+ */
 export async function uploadHostedBytes(
   params: UploadHostedBytesParams,
 ): Promise<CosmosHostedArtifact> {
@@ -888,11 +946,13 @@ export async function uploadHostedBytes(
   }
 }
 
+/** Uploaded artifact paired with its sanitized filename. */
 export interface UploadedArtifactResult {
   filename: string;
   artifact: CosmosHostedArtifact;
 }
 
+/** Parameters for {@link uploadAttachedImages}; supplies either raw `images` or pre-validated `prepared` payloads. */
 export interface UploadAttachedImagesParams {
   transport: CosmosTransport;
   images?: readonly AttachedImageInput[];
@@ -904,6 +964,10 @@ export interface UploadAttachedImagesParams {
   requestImpl?: HttpsRequestFn;
 }
 
+/**
+ * Uploads 1 to {@link MAX_IMAGES_PER_TURN} image attachments sequentially with best-effort cleanup
+ * of all created artifact IDs if any item fails.
+ */
 export async function uploadAttachedImages(
   params: UploadAttachedImagesParams,
 ): Promise<UploadedArtifactResult[]> {

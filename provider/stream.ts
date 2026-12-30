@@ -1,3 +1,9 @@
+/**
+ * @module provider/stream
+ * Strict NDJSON client for Augment `POST <tenantURL>/chat-stream`, enforcing idle and total timeouts,
+ * bounded retry classification, abort propagation, and OMP assistant message event emission.
+ */
+
 import { randomUUID } from "node:crypto";
 import { AUGMENT_USER_AGENT, validateTenantUrl, type AugmentCredentials } from "../shared/auth.ts";
 import {
@@ -16,8 +22,11 @@ import {
   type BuiltChatStreamPayload,
 } from "./history.ts";
 
+/** Default per-read idle timeout in milliseconds before aborting a stalled stream. */
 export const IDLE_TIMEOUT_MS = 120_000;
+/** Default total wall-clock timeout in milliseconds for a single `/chat-stream` turn. */
 export const TOTAL_TIMEOUT_MS = 1_200_000;
+/** Default delay in milliseconds before retrying an empty transient response. */
 export const EMPTY_RETRY_DELAY_MS = 500;
 
 const MAX_ERROR_BODY_CHARS = 500;
@@ -301,7 +310,10 @@ async function readChunkWithGuards(
   }
 }
 
-// Incrementally decodes and parses an Augment NDJSON stream with idle timeout and abort handling.
+/**
+ * Incrementally decodes and yields parsed objects from an Augment NDJSON byte stream.
+ * Cancels the underlying reader on abort, timeout, or error; throws a `Transient` `StreamError` on malformed JSON.
+ */
 export async function* parseNdjsonStream(
   body: ReadableStream<Uint8Array>,
   opts?: { signal?: AbortSignal; idleTimeoutMs?: number; onFirstByte?: () => void },
@@ -360,7 +372,7 @@ export async function* parseNdjsonStream(
   }
 }
 
-// Normalizes numeric and string Augment stop_reason values into terminal stream outcomes and error flags.
+/** Maps numeric and string Augment `stop_reason` values into terminal stream outcomes and OMP error flags. */
 export function mapStopReason(raw: number | string | null | undefined): MappedStopReason {
   const normalized = typeof raw === "string" ? raw.trim() : raw;
   if (
@@ -421,7 +433,7 @@ export function mapStopReason(raw: number | string | null | undefined): MappedSt
   };
 }
 
-// Classifies a non-2xx Augment HTTP response into message, OMP errorId, retryability, and Retry-After delay.
+/** Classifies a non-2xx Augment HTTP response into a sanitized message, OMP `errorId`, retryability, and optional `Retry-After` delay in ms. */
 export function classifyHttpFailure(
   status: number,
   bodyText: string,
@@ -1215,7 +1227,10 @@ async function finalizeAttempt(
   return { kind: "done", result: ctx.finishDone(state.terminalStop.stopReason ?? "stop") };
 }
 
-// Streams POST <tenantURL>/chat-stream over strict NDJSON with timeouts, bounded retries, and OMP event emission.
+/**
+ * Streams `POST <tenantURL>/chat-stream` over strict NDJSON with idle/total timeouts, bounded retries,
+ * and OMP event sink emission. Resolves with a terminal {@link AugmentStreamResult} and always ends `params.sink`.
+ */
 export async function streamAugmentChat(params: StreamAugmentChatParams): Promise<AugmentStreamResult> {
   const origin = validateTenantUrl(params.creds.tenantURL);
   const endpoint = new URL("chat-stream", origin).toString();

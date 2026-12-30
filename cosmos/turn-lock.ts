@@ -1,3 +1,9 @@
+/**
+ * @module cosmos/turn-lock
+ * Single-flight turn lease and single-slot prompt queue for attached Cosmos sessions.
+ * Invariant: at most one live turn per lock instance, vacated synchronously on abort or release.
+ */
+
 export interface QueuedAttachedPrompt {
   readonly agentId: string;
   readonly text: string;
@@ -23,6 +29,10 @@ interface ActiveTurn {
   readonly lifecycleSignal: AbortSignal;
 }
 
+/**
+ * Coordinates exclusive turn execution for the currently attached Cosmos agent and stores
+ * at most one queued follow-up prompt until the active lease releases.
+ */
 export class AttachedTurnLock {
   readonly #getAttachedAgentId: () => string | null;
   readonly #onReleased?: (agentId: string) => void;
@@ -38,6 +48,7 @@ export class AttachedTurnLock {
     return this.#active !== null && !this.#active.lifecycleSignal.aborted ? this.#active : null;
   }
 
+  /** Acquires a turn lease when no live turn exists, `lifecycleSignal` is active, and `agentId` is still attached; else returns `null`. */
   tryAcquire(agentId: string, lifecycleSignal: AbortSignal): AttachedTurnLease | null {
     if (this.#liveTurn() !== null || lifecycleSignal.aborted || this.#getAttachedAgentId() !== agentId) {
       return null;
@@ -69,6 +80,7 @@ export class AttachedTurnLock {
     };
   }
 
+  /** Synchronously vacates the active turn slot and aborts its controller so immediate re-acquire never races with listeners. */
   abortCurrent(reason?: string): void {
     const current = this.#active;
     if (!current) {
@@ -79,20 +91,24 @@ export class AttachedTurnLock {
     current.controller.abort(reason ?? "Cosmos attached turn aborted.");
   }
 
+  /** Aborts the active turn if its agent ID differs from `nextAgentId`. */
   abortIfAgentMismatch(nextAgentId: string | null): void {
     if (this.#active !== null && this.#active.agentId !== nextAgentId) {
       this.abortCurrent("Cosmos attached session changed.");
     }
   }
 
+  /** Returns `true` while an acquired turn's lifecycle signal remains un-aborted and unreleased. */
   isInFlight(): boolean {
     return this.#liveTurn() !== null;
   }
 
+  /** Returns the agent ID holding the currently live turn lease, or `null` when idle. */
   activeAgentId(): string | null {
     return this.#liveTurn()?.agentId ?? null;
   }
 
+  /** Stores a shallow copy of `prompt` in the single queue slot; returns `false` if a prompt is already queued. */
   queuePrompt(prompt: QueuedAttachedPrompt): boolean {
     if (this.#queued !== undefined) {
       return false;
@@ -105,6 +121,7 @@ export class AttachedTurnLock {
     return true;
   }
 
+  /** Consumes and returns the queued prompt only if it targets `agentId`; otherwise leaves it queued. */
   takeQueuedPrompt(agentId: string): QueuedAttachedPrompt | undefined {
     if (this.#queued?.agentId !== agentId) {
       return undefined;
@@ -114,6 +131,7 @@ export class AttachedTurnLock {
     return prompt;
   }
 
+  /** Discards any queued follow-up prompt without affecting an in-flight turn. */
   clearQueuedPrompt(): void {
     this.#queued = undefined;
   }

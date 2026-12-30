@@ -1,4 +1,8 @@
-// UI domain module: declarative command table, hub menu, completions, message renderers, and command handler.
+/**
+ * @module cosmos/ui/hub
+ * Declarative `/cosmos` command table, hub menu, autocomplete, native message renderers,
+ * read-only link inspectors, and top-level command handler factory.
+ */
 
 import { resolveAugmentCredentials } from "../../shared/auth.ts";
 import {
@@ -867,8 +871,13 @@ const ACTION_BY_KIND: ReadonlyMap<ValidCosmosCommand["kind"], ErasedCommandActio
   return map;
 })();
 
+/** Canonical usage summary derived from the declarative `COSMOS_COMMANDS` table. */
 export const COSMOS_COMMAND_USAGE = `Usage: /cosmos [${COSMOS_COMMANDS.map((spec) => spec.usage).join(" | ")}]`;
 
+/**
+ * Returns matching top-level `/cosmos` subcommand completions for `argumentPrefix`,
+ * or `null` once a space is present or no command matches.
+ */
 export function getCosmosCommandCompletions(argumentPrefix: string): CosmosAutocompleteItemLike[] | null {
   const trimmed = argumentPrefix.trimStart();
   if (trimmed.includes(" ")) return null;
@@ -879,6 +888,10 @@ export function getCosmosCommandCompletions(argumentPrefix: string): CosmosAutoc
     : null;
 }
 
+/**
+ * Parses raw `/cosmos` arguments into a discriminated `ParsedCosmosCommand`.
+ * Blank input yields `{ kind: "hub" }`; unknown subcommands or bad arity yield `{ kind: "invalid" }`.
+ */
 export function parseCosmosCommandArgs(rawArgs: string): ParsedCosmosCommand {
   const trimmed = rawArgs.trim();
   if (trimmed.length === 0) return { kind: "hub" };
@@ -972,7 +985,10 @@ function renderCosmosReplyRows(
   return out;
 }
 
-// Registers native OMP renderers for cosmos-user, cosmos-reply, cosmos-notice, and cosmos-transcript messages.
+/**
+ * Registers native OMP message renderers for `cosmos-user`, `cosmos-reply`, `cosmos-notice`,
+ * and `cosmos-transcript` entries. No-op when `pi.registerMessageRenderer` is absent.
+ */
 export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
   if (typeof pi.registerMessageRenderer !== "function") return;
 
@@ -1032,7 +1048,10 @@ export function registerCosmosMessageRenderers(pi: CosmosCommandApiLike): void {
   }));
 }
 
-// Strictly read-only link inspectors for cosmos:<kind>/<id> and cosmos:vfs/... links.
+/**
+ * Creates strictly read-only link inspectors for `cosmos:<kind>/<id>` and `cosmos:vfs/...` links,
+ * bound to `runtime.getLifecycleSignal()` so in-flight inspections abort on session teardown.
+ */
 export function createCosmosLinkInspectorsCore(
   runtime: CosmosUiRuntime,
   defaultTransportFactory: CosmosDefaultTransportFactory,
@@ -1266,6 +1285,10 @@ async function executeCosmosCommand(
   }
 }
 
+/**
+ * Assembles the `/cosmos` command handler wired to session, VFS/KB, Experts/Residents,
+ * and attached-message dispatch flows using `runtime` and `defaultTransportFactory`.
+ */
 export function createCosmosCommandHandlerCore(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,

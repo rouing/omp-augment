@@ -1,5 +1,11 @@
-// Shared mutation specs for Augment Cosmos experts and cloud residents.
-// Imports only leaf modules (no runtime import of tools/*, client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/mutations/experts-residents
+ * Shared mutation specs for Augment Cosmos Experts and cloud Residents.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/*`, `format`,
+ * `tools-shared`, `types`, and `./types` (no runtime import of `tools/*`,
+ * `client.ts`, `tools.ts`, or `ui.ts`).
+ */
 
 import {
   SINGLE_LINE_DISALLOWED_RE,
@@ -167,6 +173,7 @@ const BASE_IMAGE_ENV_KEYS: ReadonlySet<string> = new Set(["type", "baseImageId",
 const DAEMON_ENV_KEYS: ReadonlySet<string> = new Set(["type", "daemonVmId"]);
 const POOL_ENV_KEYS: ReadonlySet<string> = new Set(["type", "daemonPoolId"]);
 
+/** Validated input union for `manageExpertMutationSpec`; `patch` carries optimistic-concurrency `expectedResourceVersion`. */
 export type ExpertMutationInput =
   | { readonly action: "create"; readonly payload: CosmosCreateExpertParams }
   | {
@@ -177,6 +184,7 @@ export type ExpertMutationInput =
     }
   | { readonly action: "restore"; readonly expertId: string };
 
+/** Validated input union for `manageResidentMutationSpec`; `update` carries optimistic-concurrency `expectedResourceVersion`. */
 export type ResidentMutationInput =
   | { readonly action: "create"; readonly payload: CosmosCreateResidentParams }
   | {
@@ -555,6 +563,10 @@ function parseExpertPatchInput(params: Record<string, unknown>): ExpertMutationI
   return { action: "patch", patch, changedFields, expectedResourceVersion };
 }
 
+/**
+ * Validates raw `cosmos_manage_expert` parameters for `create`, `patch`, or `restore`.
+ * Rejects redaction/secret placeholders (including env secrets) and unknown keys.
+ */
 export function parseExpertMutationInput(params: Record<string, unknown>): ExpertMutationInput {
   assertNoRedactionOrSecretPlaceholders(params, "params", { forbidEnvSecrets: true });
   if (params.action === "create") return parseExpertCreateInput(params);
@@ -678,6 +690,7 @@ async function prepareExpertRestore(
   });
 }
 
+/** Shared mutation spec for creating, patching, or restoring a Cosmos Expert. */
 export const manageExpertMutationSpec: CosmosMutationSpec<ExpertMutationInput, CosmosExpert> = {
   channel: "shared",
   actionLabel: "Manage Cosmos Expert",
@@ -763,6 +776,10 @@ function parseResidentUpdateInput(params: Record<string, unknown>): ResidentMuta
   return { action: "update", update, changedFields, expectedResourceVersion };
 }
 
+/**
+ * Validates raw `cosmos_manage_resident` parameters for `create`, `update`, or `restore`.
+ * Rejects redaction/secret placeholders (including env secrets) and unknown keys.
+ */
 export function parseResidentMutationInput(params: Record<string, unknown>): ResidentMutationInput {
   assertNoRedactionOrSecretPlaceholders(params, "params", { forbidEnvSecrets: true });
   if (params.action === "create") return parseResidentCreateInput(params);
@@ -875,6 +892,7 @@ async function prepareResidentRestore(
   });
 }
 
+/** Shared mutation spec for creating, updating, or restoring a Cosmos cloud Resident. */
 export const manageResidentMutationSpec: CosmosMutationSpec<ResidentMutationInput, CosmosResident> = {
   channel: "shared",
   actionLabel: "Manage Cosmos Resident",

@@ -1,5 +1,9 @@
-// Transport-backed Private Networks operations (/cloud-networks/*) for Augment Cosmos.
-// Acyclic leaf over client-core/types; NEVER echoes remote values, tokens, PEMs, or JWKS in errors.
+/**
+ * @module cosmos/client/networks
+ * Transport-backed Private Networks operations (`/cloud-networks/*`) for Augment Cosmos.
+ * Depends on `../client-core.ts` and `../types.ts`.
+ * Security invariant: NEVER echoes remote values, tokens, PEMs, or JWKS in errors.
+ */
 
 import { isIP } from "node:net";
 import {
@@ -89,6 +93,7 @@ const RECOGNIZED_ACK_STRING_KEYS = ["status", "message"] as const;
 
 const PRINCIPAL_TYPE_SET: ReadonlySet<string> = new Set(COSMOS_NETWORK_PRINCIPAL_TYPES);
 
+/** Redaction key predicate that treats `setupurl` as secret while preserving `tokenid` metadata. */
 export function isNetworkRedactedKey(key: string): boolean {
   const canonical = canonicalizeSecurityKey(key);
   if (canonical === "tokenid") return false;
@@ -152,6 +157,7 @@ function postNetworkAckMutation(
   });
 }
 
+/** Validates a network ACL principal; `SELF` and `TENANT` must have an empty `principalId`. */
 export function validateNetworkPrincipal(raw: unknown, endpoint: string): CosmosNetworkPrincipal {
   if (!isRecord(raw)) {
     throw makeValidationError("Invalid principal: expected an object.", endpoint);
@@ -176,6 +182,10 @@ export function validateNetworkPrincipal(raw: unknown, endpoint: string): Cosmos
   };
 }
 
+/**
+ * Validates a canonical IPv4 (`/8..32`) or IPv6 (`/16..128`) source CIDR.
+ * Rejects `/0`, zone IDs, leading IPv4 octet zeros, and IPv4-mapped IPv6 addresses.
+ */
 export function validateSourceCidr(cidr: unknown, endpoint: string): string {
   if (typeof cidr !== "string" || SINGLE_LINE_DISALLOWED_RE.test(cidr)) {
     throw makeValidationError("Invalid source CIDR: must be a single-line string without control characters.", endpoint);
@@ -226,6 +236,7 @@ export function validateSourceCidr(cidr: unknown, endpoint: string): string {
   throw makeValidationError("Invalid source CIDR: expected a valid IPv4 or IPv6 CIDR.", endpoint);
 }
 
+/** Validates a single X.509 certificate PEM block (<= `MAX_NETWORK_PEM_BYTES`), rejecting NUL bytes and private keys. */
 export function validateCertificatePem(pem: unknown, endpoint: string): string {
   if (typeof pem !== "string" || pem.trim().length === 0) {
     throw makeValidationError("Invalid certificatePem: must be a non-empty string.", endpoint);
@@ -255,6 +266,7 @@ export function validateCertificatePem(pem: unknown, endpoint: string): string {
   return pem;
 }
 
+/** Validates a public-only JWKS JSON object (<= `MAX_NETWORK_JWKS_BYTES`), rejecting prototype keys and private JWK parameters. */
 export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
   if (typeof jwksJson !== "string" || jwksJson.trim().length === 0) {
     throw makeValidationError("Invalid jwksJson: must be a non-empty JSON string.", endpoint);
@@ -295,6 +307,7 @@ export function validateJwksJson(jwksJson: unknown, endpoint: string): string {
   return JSON.stringify(parsed);
 }
 
+/** Validates a single-line HTTPS OIDC issuer URL without whitespace or userinfo. */
 export function validateOidcIssuerUrl(issuer: unknown, endpoint: string): string {
   const trimmed = requireSingleLineText(issuer, "issuer", endpoint);
   if (!isValidHttpsUrl(trimmed)) {
@@ -541,6 +554,7 @@ async function postCertFingerprintAction(
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
 
+/** Lists private networks (15 s timeout, read retries enabled). */
 export async function listPrivateNetworks(
   transport: CosmosTransport,
   params?: ListPrivateNetworksParams,
@@ -564,6 +578,7 @@ export async function listPrivateNetworks(
   return { networks };
 }
 
+/** Fetches a private network along with its CAs, federation rules, and default grants, verifying returned `tunnelId`. */
 export async function getPrivateNetwork(
   transport: CosmosTransport,
   tunnelId: string,
@@ -615,6 +630,7 @@ export async function getPrivateNetwork(
   };
 }
 
+/** Fetches the private-network connector policy (15 s timeout), rejecting unrecognized non-empty response shapes. */
 export async function getPrivateNetworkPolicy(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -635,6 +651,7 @@ export async function getPrivateNetworkPolicy(
   };
 }
 
+/** Lists connector replicas for `tunnelId` (15 s timeout), redacting route `lastErrorReason`. */
 export async function listPrivateNetworkReplicas(
   transport: CosmosTransport,
   tunnelId: string,
@@ -654,6 +671,7 @@ export async function listPrivateNetworkReplicas(
   return { replicas };
 }
 
+/** Lists paginated activity items for `tunnelId` (`pageSize` in `1..200`, 15 s timeout) with secret redaction. */
 export async function listPrivateNetworkActivity(
   transport: CosmosTransport,
   params: ListPrivateNetworkActivityParams,
@@ -698,6 +716,7 @@ export async function listPrivateNetworkActivity(
   };
 }
 
+/** Lists install-token metadata (never raw secrets) for `tunnelId` (15 s timeout). */
 export async function listPrivateNetworkInstallTokens(
   transport: CosmosTransport,
   tunnelId: string,
@@ -717,6 +736,7 @@ export async function listPrivateNetworkInstallTokens(
   return { tokens };
 }
 
+/** Lists routes and ACL grants for `tunnelId` (15 s timeout). */
 export async function listPrivateNetworkRoutes(
   transport: CosmosTransport,
   tunnelId: string,
@@ -736,6 +756,7 @@ export async function listPrivateNetworkRoutes(
   return { routes };
 }
 
+/** Creates a private network with `idempotencyKey` (15 s timeout, zero retries). */
 export async function createPrivateNetwork(
   transport: CosmosTransport,
   params: CreatePrivateNetworkParams,
@@ -756,6 +777,7 @@ export async function createPrivateNetwork(
   return { network, idempotencyKey };
 }
 
+/** Updates a private network's `name` and/or `autoApproveCa` with `expectedVersion` optimistic lock; zero retries. */
 export async function updatePrivateNetwork(
   transport: CosmosTransport,
   params: UpdatePrivateNetworkParams,
@@ -782,6 +804,7 @@ export async function updatePrivateNetwork(
   return { network };
 }
 
+/** Archives a private network and verifies returned `tunnelId`; zero automatic retries. */
 export async function archivePrivateNetwork(
   transport: CosmosTransport,
   tunnelId: string,
@@ -795,6 +818,7 @@ export async function archivePrivateNetwork(
   return { network };
 }
 
+/** Replaces source CIDRs (<= `MAX_SOURCE_CIDRS`) with `expectedVersion` optimistic lock; zero retries. */
 export async function setPrivateNetworkSourceCidrs(
   transport: CosmosTransport,
   params: SetPrivateNetworkSourceCidrsParams,
@@ -820,6 +844,7 @@ export async function setPrivateNetworkSourceCidrs(
   return { network };
 }
 
+/** Revokes an install token and returns a recognized/unrecognized ack; zero automatic retries. */
 export async function revokePrivateNetworkInstallToken(
   transport: CosmosTransport,
   params: RevokePrivateNetworkInstallTokenParams,
@@ -836,6 +861,7 @@ export async function revokePrivateNetworkInstallToken(
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
 
+/** Registers a validated public X.509 CA PEM (<= `MAX_NETWORK_PEM_BYTES`); zero automatic retries. */
 export async function registerPrivateNetworkCa(
   transport: CosmosTransport,
   params: RegisterPrivateNetworkCaParams,
@@ -852,6 +878,7 @@ export async function registerPrivateNetworkCa(
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
 
+/** Approves a CA certificate by fingerprint; zero automatic retries. */
 export function approvePrivateNetworkCa(
   transport: CosmosTransport,
   params: PrivateNetworkCertFingerprintParams,
@@ -859,6 +886,7 @@ export function approvePrivateNetworkCa(
   return postCertFingerprintAction(transport, "/cloud-networks/cas/approve", params);
 }
 
+/** Revokes a CA certificate by fingerprint; zero automatic retries. */
 export function revokePrivateNetworkCa(
   transport: CosmosTransport,
   params: PrivateNetworkCertFingerprintParams,
@@ -866,6 +894,7 @@ export function revokePrivateNetworkCa(
   return postCertFingerprintAction(transport, "/cloud-networks/cas/revoke", params);
 }
 
+/** Revokes a server certificate by fingerprint; zero automatic retries. */
 export function revokePrivateNetworkServerCert(
   transport: CosmosTransport,
   params: PrivateNetworkCertFingerprintParams,
@@ -873,6 +902,7 @@ export function revokePrivateNetworkServerCert(
   return postCertFingerprintAction(transport, "/cloud-networks/server-certs/revoke", params);
 }
 
+/** Creates an OIDC federation rule with validated HTTPS issuer, optional public-only JWKS, and `idempotencyKey`; zero retries. */
 export async function createPrivateNetworkFederationRule(
   transport: CosmosTransport,
   params: CreatePrivateNetworkFederationRuleParams,
@@ -895,6 +925,7 @@ export async function createPrivateNetworkFederationRule(
   return { ...parseUnverifiedNetworkMutationAck(data, endpoint), idempotencyKey };
 }
 
+/** Deletes a federation rule by ID; zero automatic retries. */
 export async function deletePrivateNetworkFederationRule(
   transport: CosmosTransport,
   params: DeletePrivateNetworkFederationRuleParams,
@@ -911,6 +942,7 @@ export async function deletePrivateNetworkFederationRule(
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
 
+/** Grants or revokes a route ACL principal guarded by `expectedRouteGeneration`; zero automatic retries. */
 export async function grantPrivateNetworkRoute(
   transport: CosmosTransport,
   params: GrantPrivateNetworkRouteParams,
@@ -942,6 +974,7 @@ export async function grantPrivateNetworkRoute(
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
 
+/** Replaces default route ACL grants (<= `MAX_NETWORK_PRINCIPALS`) guarded by `expectedVersion`; zero retries. */
 export async function setPrivateNetworkDefaultGrants(
   transport: CosmosTransport,
   params: SetPrivateNetworkDefaultGrantsParams,
@@ -967,6 +1000,7 @@ export async function setPrivateNetworkDefaultGrants(
   return parseUnverifiedNetworkMutationAck(data, endpoint);
 }
 
+/** TUI-only secret mutation: mints a new connector install token (never returned to LLM tools); zero automatic retries. */
 export async function createPrivateNetworkInstallToken(
   transport: CosmosTransport,
   tunnelId: string,

@@ -1,3 +1,10 @@
+/**
+ * @module shared/auth
+ * Shared Augment OAuth login (loopback & paste modes), PKCE helpers, tenant URL validation,
+ * and credential resolution for `provider/` and `cosmos/`.
+ * Invariant: never reads credential files from disk; callers resolve via OMP `AuthStorage` or env.
+ */
+
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { arch, platform, release } from "node:os";
@@ -32,7 +39,11 @@ function isValidNodeSemver(value: string): boolean {
   return true;
 }
 
-// Build the Auggie CLI HTTP User-Agent string matching `augment.cli/<ver>/cli (<platform>; <arch>; <release>; node <ver>)`.
+/**
+ * Builds the Auggie CLI HTTP `User-Agent` matching
+ * `augment.cli/<ver>/cli (<platform>; <arch>; <release>; node <ver>)`, falling back to the bare
+ * base token if platform/arch/release or Node SemVer fails validation.
+ */
 export function buildAugmentUserAgent(): string {
   const base = `augment.cli/${AUGMENT_CLI_VERSION}/cli`;
   const parts = [platform(), arch(), release()];
@@ -42,10 +53,15 @@ export function buildAugmentUserAgent(): string {
   return `${base} (${parts[0]}; ${parts[1]}; ${parts[2]}; node ${nodeVersion})`;
 }
 
+/** Default process-level Auggie CLI `User-Agent` computed at module load. */
 export const AUGMENT_USER_AGENT = buildAugmentUserAgent();
+/** Augment OAuth authorization endpoint URL. */
 export const AUGMENT_AUTHORIZE_URL = "https://auth.augmentcode.com/authorize";
+/** OAuth client ID used for local loopback redirect login. */
 export const AUGMENT_LOOPBACK_CLIENT_ID = "auggie-cli";
+/** OAuth client ID used for manual JSON-paste login in SSH/headless environments. */
 export const AUGMENT_PASTE_CLIENT_ID = "auggie-cli-json-paste";
+/** Hard UTF-8 byte cap enforced on pasted OAuth payloads before URL or JSON parsing. */
 export const MAX_PASTE_BYTES = 65_536;
 
 const TENANT_SUFFIX = ".augmentcode.com";
@@ -100,7 +116,11 @@ interface CallbackPayload {
   tenantURL: string;
 }
 
-// Validates that a tenant URL is a bare HTTPS origin under *.augmentcode.com and returns its origin.
+/**
+ * Validates that `raw` is a bare HTTPS origin under `*.augmentcode.com` with no userinfo,
+ * non-default port, path, query, or fragment, and returns `url.origin`.
+ * Throws an `Error` describing the first violated constraint.
+ */
 export function validateTenantUrl(raw: string): string {
   if (typeof raw !== "string" || raw.trim().length === 0) {
     throw new Error("Invalid Augment tenant URL: value is empty");
@@ -136,7 +156,7 @@ export function validateTenantUrl(raw: string): string {
   return url.origin;
 }
 
-// Parses packed credential JSON (accepting tenantUrl alias) and returns null if missing or invalid.
+/** Parses packed credential JSON (accepting the `tenantUrl` alias), returning `null` if missing or invalid. */
 export function parseAugmentAuth(raw: string | undefined): AugmentCredentials | null {
   if (typeof raw !== "string" || raw.trim().length === 0) {
     return null;
@@ -168,7 +188,7 @@ export function parseAugmentAuth(raw: string | undefined): AugmentCredentials | 
   }
 }
 
-// Validates and serializes Augment credentials into canonical packed JSON for AuthStorage.
+/** Validates and serializes credentials into canonical packed JSON for `AuthStorage`. Throws if empty or invalid. */
 export function serializeAugmentAuth(creds: AugmentCredentials): string {
   const accessToken = typeof creds.accessToken === "string" ? creds.accessToken.trim() : "";
   if (accessToken.length === 0) {
@@ -178,18 +198,18 @@ export function serializeAugmentAuth(creds: AugmentCredentials): string {
   return JSON.stringify({ accessToken, tenantURL });
 }
 
-// Computes an RFC 7636 S256 code challenge for a PKCE verifier.
+/** Computes an RFC 7636 base64url S256 code challenge for a PKCE verifier. */
 export function computeCodeChallenge(codeVerifier: string): string {
   return createHash("sha256").update(codeVerifier).digest("base64url");
 }
 
-// Generates a 32-byte base64url PKCE verifier and matching S256 challenge.
+/** Generates a 32-byte cryptographically random base64url PKCE verifier and matching S256 challenge. */
 export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
   const codeVerifier = randomBytes(32).toString("base64url");
   return { codeVerifier, codeChallenge: computeCodeChallenge(codeVerifier) };
 }
 
-// Builds the Augment OAuth authorize URL with PKCE and state parameters.
+/** Builds the Augment OAuth authorize URL with PKCE, `state`, and `prompt=login`. */
 export function createAuthorizationUrl(opts: CreateAuthUrlOptions): string {
   const url = new URL(AUGMENT_AUTHORIZE_URL);
   url.searchParams.set("response_type", "code");
@@ -203,7 +223,10 @@ export function createAuthorizationUrl(opts: CreateAuthUrlOptions): string {
   return url.toString();
 }
 
-// Exchanges an authorization code for a non-refreshable Augment access token with redirects disabled.
+/**
+ * Exchanges an authorization code at `<tenantURL>/token` for a non-refreshable access token.
+ * Enforces `redirect: "error"` and a 30s timeout combined with `opts.signal`. Throws on non-2xx or invalid JSON.
+ */
 export async function exchangeAuthorizationCode(opts: ExchangeCodeOptions): Promise<string> {
   const origin = validateTenantUrl(opts.tenantURL);
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
@@ -465,7 +488,10 @@ async function runLoopbackLogin(callbacks: AugmentOAuthCallbacks, opts?: RunOAut
   }
 }
 
-// Executes Augment OAuth login in loopback, paste, or auto-selected mode and returns packed credential JSON.
+/**
+ * Runs Augment OAuth login in `loopback`, `paste`, or `auto`-detected mode (SSH or headless Linux selects `paste`).
+ * Returns canonical packed credential JSON from {@link serializeAugmentAuth}.
+ */
 export async function runAugmentOAuthLogin(
   callbacks: AugmentOAuthCallbacks,
   opts?: RunOAuthLoginOptions,
@@ -485,7 +511,10 @@ export interface AugmentModelRegistryLike {
   };
 }
 
-// Resolves Augment credentials from OMP AuthStorage first, then AUGMENT_SESSION_AUTH; never reads disk.
+/**
+ * Resolves Augment credentials from OMP `AuthStorage` first, falling back to `env.AUGMENT_SESSION_AUTH`.
+ * Never reads disk. Throws with re-auth guidance when missing or invalid.
+ */
 export async function resolveAugmentCredentials(
   modelRegistry: AugmentModelRegistryLike | undefined,
   env: NodeJS.ProcessEnv = process.env,

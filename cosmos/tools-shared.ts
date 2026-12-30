@@ -1,4 +1,10 @@
-// Shared Cosmos tool layer: validators, result helpers, attachment persistence, and runtime resolution (depends on client-core, client/experts, client/residents, format, settings).
+/**
+ * @module cosmos/tools-shared
+ * Shared Cosmos tool layer: validators, output-budget helpers, attachment persistence,
+ * and runtime resolution.
+ * Depends on `client-core`, `client/experts`, `client/residents`, `format`, and `settings`
+ * (never imports `client.ts` at runtime).
+ */
 
 import { randomUUID } from "node:crypto";
 import type {
@@ -63,13 +69,20 @@ import {
 } from "./types.ts";
 
 export { MAX_AGENT_NAME_CHARS };
+/** Maximum tag count permitted on a tool request. */
 export const MAX_TAGS = 20;
+/** Maximum character length per tag. */
 export const MAX_TAG_CHARS = 64;
+/** Default character cap for sanitized metadata fields in tool output. */
 export const MAX_METADATA_FIELD_CHARS = 500;
 
+/** Default item cap and worker concurrency for secondary enrichment fetches. */
 export const ENRICHMENT_LIMITS = { maxItems: 20, concurrency: 4 } as const;
+/** Minimum allowed poll timeout in seconds. */
 export const MIN_POLL_TIMEOUT_SECONDS = 15;
+/** Maximum allowed poll timeout in seconds (30 minutes). */
 export const MAX_POLL_TIMEOUT_SECONDS = 1800;
+/** Maximum page size allowed on list tool calls. */
 export const MAX_LIST_LIMIT = 100;
 export const SINGLE_LINE_SCHEMA_PATTERN = "^[^\\r\\n\\t\\x00-\\x1f\\x7f\\u2028\\u2029]+$";
 export const MAX_RESOURCE_ID_CHARS = 2_048;
@@ -250,7 +263,10 @@ export interface CosmosSpaceFilterState {
   setSelectedSpaceId?: (spaceId: string | undefined) => void;
 }
 
-// Explicit "all" prevents callers from falling back to defaultSpaceId when undefined is passed.
+/**
+ * Clears the active space filter to explicit `"all"` if it currently matches `spaceId`,
+ * preventing callers from falling back to `defaultSpaceId` when `undefined` is passed.
+ */
 export function resetSpaceFilterIfActive(
   state: CosmosSpaceFilterState,
   settings: Pick<CosmosSettings, "defaultSpaceId">,
@@ -288,7 +304,10 @@ export interface SingleLineValidationOptions {
   readonly displayName?: boolean;
 }
 
-// Validates printable single-line text, rejecting control/format/newline chars and enforcing optional length cap.
+/**
+ * Validates printable single-line text, rejecting control/format/newline characters and
+ * enforcing an optional `maxLength` cap. Throws on invalid input or missing required values.
+ */
 export function validateSingleLineInput(
   raw: unknown,
   fieldName: string,
@@ -366,6 +385,10 @@ export function validateTags(raw: unknown): string[] | undefined {
   );
 }
 
+/**
+ * Recursively rejects redaction markers (`[REDACTED]` / `REDACTION_MARKER_RE`) and, when
+ * `opts.forbidEnvSecrets` is set, forbidden env-secret keys in tool arguments.
+ */
 export function assertNoRedactionOrSecretPlaceholders(
   value: unknown,
   fieldName: string,
@@ -408,6 +431,10 @@ export function assertNoRedactionOrSecretPlaceholders(
   }
 }
 
+/**
+ * Validates an optional plain-object tag map: rejects prototype keys, >{@link MAX_TAGS} entries,
+ * invalid single-line keys/values via {@link validateTagRecord}, and entries exceeding {@link MAX_METADATA_FIELD_CHARS}.
+ */
 export function parseTagMap(raw: unknown, fieldName = "tags"): Record<string, string> | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
@@ -434,6 +461,7 @@ export function parseTagMap(raw: unknown, fieldName = "tags"): Record<string, st
   return tags;
 }
 
+/** Validates and deduplicates an optional list of env var names to delete; rejects `[REDACTED]` and invalid POSIX identifiers. */
 export function parseEnvVarDeletes(raw: unknown, fieldName = "envVarDeletes"): string[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) {
@@ -462,6 +490,7 @@ export function parseEnvVarDeletes(raw: unknown, fieldName = "envVarDeletes"): s
   return out;
 }
 
+/** Validates an optional routing target requiring strictly one of `poolId` or `daemonVmId`. */
 export function validateRoutingTarget(raw: unknown): CosmosRoutingTarget | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) {
@@ -478,6 +507,7 @@ export function validateRoutingTarget(raw: unknown): CosmosRoutingTarget | undef
   return { daemonVmId: validateRequiredId(raw.daemonVmId, "routingTarget.daemonVmId") };
 }
 
+/** Requires a string with non-whitespace content; preserves leading/trailing whitespace if valid. */
 export function validateRequiredMessage(raw: unknown): string {
   if (typeof raw !== "string" || raw.trim().length === 0) {
     throw new Error("Invalid message: must be a non-empty string.");
@@ -485,6 +515,7 @@ export function validateRequiredMessage(raw: unknown): string {
   return raw;
 }
 
+/** Returns `undefined` when absent or empty string `""`; throws if `raw` is not a string. */
 export function validateOptionalMessage(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string") {
@@ -511,6 +542,7 @@ export function readOptionalString(params: Record<string, unknown>, key: string)
   return val;
 }
 
+/** Floors a finite number and clamps it into `[min, max]`; returns `fallback` when `raw === undefined`. */
 export function clampInteger(raw: unknown, fallback: number, min: number, max: number, fieldName: string): number {
   if (raw === undefined) return fallback;
   if (typeof raw !== "number" || !Number.isFinite(raw)) {
@@ -519,6 +551,7 @@ export function clampInteger(raw: unknown, fallback: number, min: number, max: n
   return Math.min(max, Math.max(min, Math.floor(raw)));
 }
 
+/** Validates an optional integer limit in `1..max`; throws if out of range or non-integer. */
 export function parseOptionalLimit(
   raw: unknown,
   fieldName: string,
@@ -531,6 +564,7 @@ export function parseOptionalLimit(
   return raw;
 }
 
+/** Processes up to `opts.maxItems` elements with at most `opts.concurrency` concurrent workers, preserving input order. */
 export async function runBoundedConcurrency<T, R>(
   items: readonly T[],
   opts: { readonly maxItems: number; readonly concurrency: number },
@@ -738,6 +772,7 @@ export function cleanId(value: string | undefined): string | undefined {
   return neutralizeText(cleanOneLine(value, ""));
 }
 
+/** Sanitizes a URL for tool output, replacing it with {@link OVERSIZED_URL_MARKER} if its JSON-encoded length exceeds {@link MAX_OUTPUT_URL_CHARS}. */
 export function boundedUrl(url: string | undefined): string {
   if (!url) return "";
   const cleaned = cleanId(url) ?? "";
@@ -801,6 +836,7 @@ export function budgetedIdLists(
   return result;
 }
 
+/** Sanitizes and clips a name to `1..min(MAX_METADATA_FIELD_CHARS, maxChars)` chars, reporting whether truncation occurred. */
 export function clipName(value: string, maxChars: number): { text: string; truncated: boolean } {
   const full = cleanId(value) ?? "";
   const text = cleanMetadata(value, Math.min(MAX_METADATA_FIELD_CHARS, Math.max(1, maxChars))) ?? "";
@@ -945,12 +981,14 @@ export function asParamsRecord(params: unknown): Record<string, unknown> {
   return isRecord(params) ? params : {};
 }
 
+/** Returns the validated explicit `spaceId`, falling back to `settings.defaultSpaceId` when omitted. */
 export function resolveSpaceFilter(rawSpaceId: unknown, settings: CosmosSettings): string | undefined {
   const requested = validateOptionalId(rawSpaceId, "spaceId");
   const configured = validateOptionalId(settings.defaultSpaceId || undefined, "defaultSpaceId");
   return requested ?? configured;
 }
 
+/** Combines up to two optional `AbortSignal`s with `AbortSignal.any`, returning `undefined` when both are absent. */
 export function combineSignals(
   first: AbortSignal | undefined,
   second: AbortSignal | undefined,
@@ -1480,6 +1518,11 @@ export function summarizeEnvironment(
   });
 }
 
+/**
+ * Persists a Cosmos session attachment via `pi.appendEntry("cosmos-attachment", entry)` and notifies `onAttachment`.
+ * Never throws: catches persistence or callback errors and returns `{ saved, error }`, where `saved: true`
+ * means `appendEntry` completed even if `onAttachment` subsequently threw.
+ */
 export function trySaveAttachment(
   pi: { appendEntry?: (customType: string, data?: unknown) => void },
   entry: CosmosAttachmentEntry,
@@ -1498,6 +1541,11 @@ export function trySaveAttachment(
   }
 }
 
+/**
+ * Calls {@link trySaveAttachment} and, when `appendEntry` failed before reaching `onAttachment`
+ * (`res.error && !res.saved`), retries `onAttachment(entry)` in memory while suppressing callback
+ * errors so the original persistence error is preserved.
+ */
 export function syncAttachmentWithFallback(
   pi: { appendEntry?: (customType: string, data?: unknown) => void },
   entry: CosmosAttachmentEntry,
@@ -1514,7 +1562,10 @@ export function syncAttachmentWithFallback(
   return res;
 }
 
-// Requires defaultTransportFactory from facades (tools.ts / ui.ts) so this module never imports client.ts at runtime.
+/**
+ * Resolves `loadSettings` and `getTransport` helpers from runtime overrides.
+ * Requires `defaultTransportFactory` from facades (`tools.ts` / `ui.ts`) so this module never imports `client.ts` at runtime.
+ */
 export function resolveRuntimeHelpers(
   runtime: Pick<CosmosToolsRuntime, "sessionId" | "loadSettings" | "transportFactory">,
   defaultTransportFactory: CosmosDefaultTransportFactory,

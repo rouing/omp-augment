@@ -1,4 +1,9 @@
-// Transport-backed VFS and Knowledge Base client module (acyclic leaf over client-core, types/vfs-kb, types/core).
+/**
+ * @module cosmos/client/vfs-kb
+ * Transport-backed VFS and Knowledge Base client operations for Augment Cosmos.
+ * Depends on `../kb-sync.ts`, `../client-core.ts`, `../../shared/utils.ts`, `../types/core.ts`, and `../types/vfs-kb.ts`.
+ * Enforces strict base64 decoding, VFS path/scope validation, and hard transfer/sync size limits.
+ */
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -158,6 +163,7 @@ function requireNonEmptyString(raw: unknown, field: string, endpoint: string): s
   return value;
 }
 
+/** Normalizes VFS `filesystemId` (`"tenant"` -> `"org"`) and requires a single-line `spaceId` when `filesystemId === "space"`. */
 export function validateVfsScope(
   input: { filesystemId: string; spaceId?: string },
   endpoint = VFS_BASE,
@@ -178,6 +184,7 @@ export function validateVfsScope(
   return { filesystemId: normalized, spaceId: "" };
 }
 
+/** Validates a VFS relative path against structural traversal rules and disallowed control/bidi/invisible characters. */
 export function validateVfsPath(rawPath: string, endpoint = VFS_BASE): string {
   assertStructuralVfsPath(rawPath, endpoint);
   if (SINGLE_LINE_DISALLOWED_RE.test(rawPath)) {
@@ -189,6 +196,7 @@ export function validateVfsPath(rawPath: string, endpoint = VFS_BASE): string {
   return rawPath;
 }
 
+/** Validates a non-empty VFS path prefix, allowing an optional trailing `/`. */
 export function validateVfsPathPrefix(raw: unknown, endpoint = VFS_BASE): string {
   if (typeof raw !== "string" || raw.length === 0) {
     throw makeInputError("Invalid VFS path prefix: must be a non-empty POSIX relative path.", endpoint);
@@ -198,6 +206,7 @@ export function validateVfsPathPrefix(raw: unknown, endpoint = VFS_BASE): string
   return raw;
 }
 
+/** Formats a human-readable VFS scope label (`space:<id>`, `filesystemId`, or `"unknown"`). */
 export function formatVfsScopeLabel(scope: {
   filesystemId?: string;
   spaceId?: string;
@@ -208,6 +217,7 @@ export function formatVfsScopeLabel(scope: {
   return scope.filesystemId || "unknown";
 }
 
+/** Resolves a VFS target either by `fileId` (mutually exclusive with scope/path) or by `(filesystemId, spaceId?, path?)`. */
 export function resolveVfsTarget(
   input: { fileId?: unknown; filesystemId?: unknown; spaceId?: unknown; path?: unknown },
   opts?: { requirePathOrFileId?: boolean; endpoint?: string },
@@ -357,6 +367,7 @@ function serializeCommentEvent(
   return out;
 }
 
+/** Fetches VFS changes strictly after `afterSeq` (non-negative safe int) with optional `pathPrefix`. */
 export async function fetchVfsChanges(
   transport: CosmosTransport,
   params: {
@@ -398,6 +409,7 @@ export async function fetchVfsChanges(
   return { latestSeq, changes };
 }
 
+/** Fetches VFS file contents by `fileId` or `(filesystemId, paths)` with strict base64 decoding. */
 export async function fetchVfsContent(
   transport: CosmosTransport,
   params: CosmosVfsFetchContentParams,
@@ -443,6 +455,7 @@ export async function fetchVfsContent(
   return { files };
 }
 
+/** Lists versioned files in a VFS scope with optional deletion inclusion, prefix, and page token. */
 export async function listVfsVersionedFiles(
   transport: CosmosTransport,
   params: {
@@ -481,6 +494,7 @@ export async function listVfsVersionedFiles(
   return { files, nextPageToken: asString(raw.next_page_token) };
 }
 
+/** Lists version history entries for a single VFS path. */
 export async function listVfsFileVersions(
   transport: CosmosTransport,
   params: {
@@ -521,6 +535,7 @@ export async function listVfsFileVersions(
   return { versions, nextPageToken: asString(raw.next_page_token) };
 }
 
+/** Reads a historical VFS file version at `timestamp` (and optional positive `seq`) with strict base64 decoding. */
 export async function readVfsFileVersion(
   transport: CosmosTransport,
   params: {
@@ -565,6 +580,7 @@ export async function readVfsFileVersion(
   };
 }
 
+/** Deletes a VFS file with optimistic concurrency (`baseSeq`); zero automatic retries. */
 export async function deleteVfsFile(
   transport: CosmosTransport,
   params: {
@@ -622,6 +638,7 @@ export async function deleteVfsFile(
   const newSeq = parseProtoInt64(raw.new_seq);
   return newSeq !== undefined ? { newSeq } : {};
 }
+/** Ensures a stable `fileId` exists for a VFS path; zero automatic retries. */
 export async function ensureVfsFileIdentity(
   transport: CosmosTransport,
   params: {
@@ -655,6 +672,7 @@ export async function ensureVfsFileIdentity(
   };
 }
 
+/** Resolves a stable `fileId` to its current scope, path, owner, and deletion status. */
 export async function resolveVfsFileIdentity(
   transport: CosmosTransport,
   params: { fileId: string; signal?: AbortSignal },
@@ -679,6 +697,7 @@ export async function resolveVfsFileIdentity(
   };
 }
 
+/** Lists comment events for a VFS target with optional pagination token. */
 export async function listVfsComments(
   transport: CosmosTransport,
   params: CosmosVfsListCommentsParams,
@@ -706,6 +725,7 @@ export async function listVfsComments(
   };
 }
 
+/** Appends a comment event (`CREATED`/`EDITED` require `path` or `fileId`); zero automatic retries. */
 export async function appendVfsComment(
   transport: CosmosTransport,
   params: CosmosVfsAppendCommentParams,
@@ -788,6 +808,10 @@ function parseUploadVfsResponse(
   });
 }
 
+/**
+ * Streams a VFS file upload (`application/vnd.augment.vfs-upload`, zero retries, default 10 min timeout).
+ * `baseSeq` must be `-1` (new file) or a positive safe int (`0` rejected); verifies returned size and SHA-256 in constant time.
+ */
 export async function uploadVfsFile(
   transport: CosmosTransport,
   params: {
@@ -854,6 +878,7 @@ export async function uploadVfsFile(
   return parseUploadVfsResponse(raw, params.bytes, validPath, endpoint);
 }
 
+/** Fetches the Knowledge Base manifest (`version` and `sha256`, 30 s timeout). */
 export async function getKbManifest(
   transport: CosmosTransport,
   opts?: { signal?: AbortSignal },
@@ -1013,6 +1038,7 @@ async function fetchKbSyncEntries<TEntry extends CosmosKbPreviewEntry>(
   };
 }
 
+/** Fetches a Knowledge Base sync preview without retaining decoded file bytes (120 s timeout, enforces file/byte caps and path-collision checks). */
 export async function fetchKbSyncPreview(
   transport: CosmosTransport,
   opts?: { signal?: AbortSignal },
@@ -1020,6 +1046,7 @@ export async function fetchKbSyncPreview(
   return fetchKbSyncEntries(transport, opts, (entry) => entry);
 }
 
+/** Fetches a full Knowledge Base snapshot with decoded bytes (120 s timeout, enforces file/byte caps and path-collision checks). */
 export async function fetchKbSyncSnapshot(
   transport: CosmosTransport,
   opts?: { signal?: AbortSignal },

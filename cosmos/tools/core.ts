@@ -1,3 +1,13 @@
+/**
+ * @module cosmos/tools/core
+ * Core Cosmos LLM tool registrations (spaces, experts, sessions, residents),
+ * Layer 2 `tool_call` guard factory, and Layer 3 `execute()` registration wiring.
+ *
+ * Layer boundary: delegates mutation prep/dispatch to `cosmos/mutations/*` and
+ * binds ops/domain tool submodules; Layer 1 active-tool sync and Layer 2 hooks
+ * are attached once in `cosmos/index.ts`.
+ */
+
 import { CosmosApiError, type CosmosTransport } from "../client-core.ts";
 import { batchGetMessageCounts, getAgent, getMessages, listAgents, listWorkerSessions } from "../client/agents.ts";
 import { getExpert, listExperts, listExpertsWithUsage } from "../client/experts.ts";
@@ -112,7 +122,10 @@ function matchesExpertQuery(expert: CosmosExpert, normalizedQuery: string): bool
   return haystacks.some((item) => item.toLowerCase().includes(normalizedQuery));
 }
 
-// Builds a tool_call hook handler enforcing Layer 2 with fresh settings checks on every Cosmos call.
+/**
+ * Builds a `tool_call` hook handler enforcing Layer 2 gating with freshly loaded
+ * settings on every Cosmos tool invocation.
+ */
 export function createCosmosToolCallGuard(
   runtime: Pick<CosmosToolsRuntime, "loadSettings"> = {},
 ): (event: CosmosToolCallEventLike, ctx: CosmosExtensionContextLike | undefined) => CosmosToolCallBlockResult {
@@ -1126,7 +1139,11 @@ function registerResidentLifecycleTools<TSchema, TObject extends TSchema>(
   });
 }
 
-// Registers all read-only and mutating Cosmos tools with Layer 1 defaultInactive/loadMode metadata and Layer 3 execute() gates; Layer 1 active-tool sync and Layer 2 tool_call hooks are bound once in cosmos/index.ts.
+/**
+ * Registers all read-only and mutating Cosmos tools with Layer 1
+ * `defaultInactive`/`loadMode` metadata and Layer 3 `execute()` gates.
+ * Layer 1 active-tool sync and Layer 2 `tool_call` hooks are bound once in `cosmos/index.ts`.
+ */
 export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime,

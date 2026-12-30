@@ -1,4 +1,9 @@
-// Transport-backed cloud resident operations for Augment Cosmos (acyclic leaf over client-core/types).
+/**
+ * @module cosmos/client/residents
+ * Transport-backed cloud resident operations for Augment Cosmos.
+ * Depends on `../client-core.ts` and `../types.ts`.
+ * Updates use optimistic concurrency (`expectedResourceVersion`) and raw read-modify-write to preserve unknown config fields.
+ */
 
 import {
   CosmosApiError,
@@ -387,6 +392,7 @@ function parseMutationResident(
   return resident;
 }
 
+/** Lists residents; returns `{ residents: [], unavailable: true }` when the endpoint is unsupported. */
 export async function listResidents(
   transport: CosmosTransport,
   params: ListResidentsParams = {},
@@ -408,6 +414,7 @@ export async function listResidents(
   }
 }
 
+/** Fetches a single resident, verifying the returned `resident_id` matches `residentId`. */
 export async function getResident(
   transport: CosmosTransport,
   residentId: string,
@@ -423,6 +430,7 @@ export async function getResident(
   return parseResident(requireEntityRecord(data.resident, "resident_id", validId, "resident", endpoint));
 }
 
+/** Lists sessions for `residentId`; returns `unavailable: true` only on 501/403 (404 propagates for mistyped IDs). */
 export async function listResidentSessions(
   transport: CosmosTransport,
   residentId: string,
@@ -446,7 +454,7 @@ export async function listResidentSessions(
   }
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Starts a resident and returns the resulting agent if spawned; zero automatic retries. */
 export async function startResident(
   transport: CosmosTransport,
   params: StartResidentParams,
@@ -463,7 +471,7 @@ export async function startResident(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Stops a resident; zero automatic retries. */
 export async function stopResident(
   transport: CosmosTransport,
   residentId: string,
@@ -476,7 +484,7 @@ export async function stopResident(
   return { resident };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Creates a resident in `TENANT` or `USER` scope; zero automatic retries. */
 export async function createResident(
   transport: CosmosTransport,
   params: CosmosCreateResidentParams,
@@ -550,7 +558,10 @@ function buildUpdatedResidentConfig(
   return config;
 }
 
-// Non-idempotent mutation: zero automatic retries; raw read-modify-write preserves unknown config fields intact.
+/**
+ * Updates a resident via optimistic-locked raw read-modify-write (`expectedResourceVersion`)
+ * so unknown config fields are preserved intact. Zero automatic retries on write.
+ */
 export async function updateResident(
   transport: CosmosTransport,
   params: CosmosUpdateResidentParams,
@@ -609,7 +620,7 @@ export async function updateResident(
   return parseMutationResident(data, residentId, "update-resident", updateEndpoint);
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Deletes one or more deduplicated resident IDs (optional `hardDelete`); zero automatic retries. */
 export async function deleteResidents(
   transport: CosmosTransport,
   params: CosmosDeleteResidentsParams,
@@ -630,7 +641,7 @@ export async function deleteResidents(
   };
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Restores a deleted resident and verifies returned `resident_id`; zero automatic retries. */
 export async function restoreResident(
   transport: CosmosTransport,
   residentId: string,
@@ -642,6 +653,7 @@ export async function restoreResident(
   return parseMutationResident(data, validatedId, "restore-resident", endpoint);
 }
 
+/** Lists historical versions for `residentId` via `fetchResourceVersions`. */
 export function listResidentVersions(
   transport: CosmosTransport,
   params: ListResidentVersionsParams,
@@ -657,6 +669,7 @@ export function listResidentVersions(
   });
 }
 
+/** Fetches a specific `resourceVersion` for `residentId` via `fetchResourceVersion`. */
 export function getResidentVersion(
   transport: CosmosTransport,
   params: GetResidentVersionParams,

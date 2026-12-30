@@ -1,3 +1,10 @@
+/**
+ * @module cosmos/format
+ * Untrusted remote-content framing, approval-prompt disclosure formatting, secret-scrubbed
+ * transcript rendering, and branch attachment state reconstruction for Cosmos.
+ * Security invariant: remote content is framed inside untrusted headers/footers with forged markers neutralized.
+ */
+
 import {
   MAX_REDACT_DEPTH,
   isRedactedOutputKey,
@@ -31,8 +38,11 @@ import {
 
 export { redactCosmosSecretObject };
 
+/** Default per-block character budget when formatting remote session transcripts. */
 export const DEFAULT_TRANSCRIPT_MAX_CHARS_PER_BLOCK = 4_000;
+/** Hard ceiling in characters for an entire formatted remote session transcript. */
 export const MAX_TRANSCRIPT_TOTAL_CHARS = 32_000;
+/** Maximum total rendered characters allowed across caller-supplied approval payload fields per prompt. */
 export const MAX_APPROVAL_PAYLOAD_CHARS = MAX_VFS_LLM_READ_CHARS;
 export const APPROVAL_PAYLOAD_CAP_NOTE =
   "Caller-supplied approval payload fields are limited to 32,000 rendered characters total per prompt.";
@@ -103,7 +113,7 @@ const ESCAPE_FORMAT_CHARS_RE = /(?![\n\t])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code
 const EXACT_IDENTIFIER_ESCAPE_RE = /(?! )[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
-// Collapses whitespace and strips format/control chars for single-line metadata fields; caps only when maxLen is set.
+/** Collapses whitespace and strips control/format chars for single-line metadata; truncates with ellipsis only when `maxLen` is specified. */
 export function cleanOneLine(value: string | undefined, fallback = "none", maxLen?: number): string {
   if (!value) return fallback;
   const normalized = stripControlChars(value)
@@ -128,11 +138,12 @@ function escapeFormatChars(text: string): string {
   return text.replace(ESCAPE_FORMAT_CHARS_RE, toUnicodeEscape);
 }
 
-// Renders security-sensitive identifiers losslessly (never truncates) with format/whitespace chars escaped.
+/** Renders security-sensitive identifiers losslessly (never truncates) as JSON-quoted text with control/format/whitespace chars escaped. */
 export function formatExactIdentifier(value: string): string {
   return JSON.stringify(value).replace(EXACT_IDENTIFIER_ESCAPE_RE, toUnicodeEscape);
 }
 
+/** Recursively returns a copy of `value` with plain-object keys sorted lexicographically for deterministic display. */
 export function canonicalizeForDisplay(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonicalizeForDisplay);
@@ -252,6 +263,7 @@ function pushTextChangeField(
   fields.push({ label: fallbackLabel, value: next, exact: true });
 }
 
+/** Converts defined VM configuration patch fields into approval-disclosure entries; returns `[]` when `vm` is omitted. */
 export function buildVmConfigDisclosureFields(vm: CosmosExpertVmConfigPatch | undefined): ApprovalPromptField[] {
   if (!vm) return [];
   const fields: ApprovalPromptField[] = [];
@@ -277,6 +289,7 @@ export function buildVmConfigDisclosureFields(vm: CosmosExpertVmConfigPatch | un
   return fields;
 }
 
+/** Builds ordered approval-disclosure fields for expert create/patch operations, highlighting field transitions. */
 export function buildExpertDisclosureFields(input: ExpertDisclosureInput): ApprovalPromptField[] {
   const fields: ApprovalPromptField[] = [];
   if (input.expertId !== undefined) fields.push({ label: "Expert ID", value: input.expertId, exact: true });
@@ -353,6 +366,7 @@ export function buildExpertDisclosureFields(input: ExpertDisclosureInput): Appro
   return fields;
 }
 
+/** Builds ordered approval-disclosure fields for resident create/update operations, highlighting field transitions. */
 export function buildResidentDisclosureFields(input: ResidentDisclosureInput): ApprovalPromptField[] {
   const fields: ApprovalPromptField[] = [];
   if (input.residentId !== undefined) fields.push({ label: "Resident ID", value: input.residentId, exact: true });
@@ -442,6 +456,10 @@ export function buildResidentDisclosureFields(input: ResidentDisclosureInput): A
   return fields;
 }
 
+/**
+ * Builds full and compact one-shot approval prompt strings from disclosure fields.
+ * Throws if total rendered caller-supplied `payload` fields exceed {@link MAX_APPROVAL_PAYLOAD_CHARS}.
+ */
 export function buildActionApprovalPrompt(
   actionLabel: string,
   fields: ReadonlyArray<ApprovalPromptField>,
@@ -497,6 +515,7 @@ export function buildActionApprovalPrompt(
   };
 }
 
+/** Sanitizes `text` and rewrites bracketed untrusted-frame markers to fullwidth-style brackets (`⟦...⟧`) so remote content cannot forge frame boundaries. */
 export function neutralizeUntrustedMarkers(text: string): string {
   return sanitizeForDisplay(text).replace(
     UNTRUSTED_MARKER_RE,
@@ -512,7 +531,7 @@ function escapeTranscriptHeaders(text: string): string {
   return text.replace(FORGED_HEADER_LINE_RE, (prefix) => `> ${prefix}`);
 }
 
-// Sanitizes, scrubs, and neutralizes each line independently so an unclosed PEM or quote cannot span lines, then re-neutralizes after joining.
+/** Sanitizes, scrubs, and neutralizes each line independently so an unclosed PEM or quote cannot span lines, then clips to {@link MAX_TRANSCRIPT_TOTAL_CHARS} and re-neutralizes. */
 export function formatUntrustedCardLines(label: string, lines: readonly string[]): string[] {
   if (lines.length === 0) return [label];
   const sanitized = lines.map((line) => neutralizeUntrustedMarkers(scrubSecretStrings(line)));
@@ -520,6 +539,7 @@ export function formatUntrustedCardLines(label: string, lines: readonly string[]
   return [label, "", ...neutralizeUntrustedMarkers(clipped).split("\n")];
 }
 
+/** Formats an expert's execution target (`pool:`, `daemon:`, or base image) as a sanitized single-line label. */
 export function formatExpertTarget(expert: CosmosExpert | undefined): string {
   const cfg = expert?.config;
   if (!cfg) return "unknown";
@@ -585,6 +605,10 @@ export interface FormatTranscriptOptions {
   forceTotalTruncated?: boolean;
 }
 
+/**
+ * Surrogate-safely truncates `text` to at most `maxTotal` UTF-16 code units, appending a `[truncated N chars]` suffix
+ * that accounts for any additional `omittedTail` characters.
+ */
 export function clipTextToBudget(
   text: string,
   maxTotal: number,
@@ -629,6 +653,7 @@ function withBlockBody(block: CosmosContentBlock, body: string): CosmosContentBl
   return { kind: "external_event", source: block.source, eventType: block.eventType, summary: body };
 }
 
+/** Clips a sanitized content block's body so its rendered representation fits within `maxTotal` chars, or returns `null` if even its prefix exceeds `maxTotal`. */
 export function clipBlock(
   block: CosmosContentBlock,
   maxTotal: number,
@@ -644,6 +669,7 @@ export function clipBlock(
   return { block: out, rendered: renderSanitizedBlock(out), truncated: true };
 }
 
+/** Filters a remote content block according to `includeThinking`/`includeToolBlocks` and returns a sanitized copy, or `null` when excluded. */
 export function sanitizeBlock(
   block: CosmosContentBlock,
   includeThinking: boolean,
@@ -728,7 +754,7 @@ function packOversizedNewestMessage(
   };
 }
 
-// Formats remote session messages into filtered, sanitized, bounded copies plus an untrusted-content transcript.
+/** Formats remote session messages into filtered, sanitized, bounded copies plus an untrusted-content transcript capped at {@link MAX_TRANSCRIPT_TOTAL_CHARS}. */
 export function formatSessionTranscript(
   messages: readonly CosmosMessage[],
   opts: FormatTranscriptOptions = {},
@@ -839,6 +865,7 @@ export function formatSessionTranscript(
   };
 }
 
+/** Frames remote skill files inside untrusted headers/footers, enforcing `maxCharsPerFile` (default 8,000) and `maxTotalChars` (default 32,000). */
 export function formatUntrustedSkillFiles(
   files: readonly CosmosSkillFile[],
   opts: { maxCharsPerFile?: number; maxTotalChars?: number } = {},
@@ -905,6 +932,7 @@ function renderUntrustedEventPayload(payloadJson: string): string {
   }
 }
 
+/** Scrubs, strips control chars, neutralizes markers, and frames a remote event JSON payload within `maxChars` (default 4,000). */
 export function formatUntrustedEventPayload(
   payloadJson: string,
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
@@ -915,6 +943,7 @@ export function formatUntrustedEventPayload(
   return assembleUntrustedFrame(UNTRUSTED_EVENT_HEADER, body, UNTRUSTED_EVENT_FOOTER);
 }
 
+/** Redacts secret keys, strips control chars, neutralizes markers, and frames trigger configuration JSON within `maxChars` (default 4,000). */
 export function formatUntrustedTriggerConfig(
   config: Record<string, unknown>,
   maxChars = DEFAULT_EVENT_PAYLOAD_MAX_CHARS,
@@ -927,6 +956,7 @@ export function formatUntrustedTriggerConfig(
   return assembleUntrustedFrame(UNTRUSTED_TRIGGER_HEADER, body, UNTRUSTED_TRIGGER_FOOTER);
 }
 
+/** Decodes `content` as strict UTF-8 (flagging binary payloads), optionally scrubs secrets, and frames it as untrusted VFS text within `meta.maxChars`. */
 export function formatUntrustedVfsText(
   content: Uint8Array,
   meta: {
@@ -985,6 +1015,7 @@ function formatUntrustedCommentMeta(event: CosmosVfsCommentEvent): string {
   return `- ${parts.join(" ")}`;
 }
 
+/** Neutralizes and frames remote VFS comment events within `maxChars` (default `MAX_VFS_LLM_READ_CHARS`). */
 export function formatUntrustedVfsComments(
   events: readonly CosmosVfsCommentEvent[],
   maxChars = MAX_VFS_LLM_READ_CHARS,
@@ -1036,6 +1067,7 @@ export function formatUntrustedVfsComments(
   return assembleUntrustedFrame(UNTRUSTED_VFS_COMMENTS_HEADER, body, UNTRUSTED_VFS_COMMENTS_FOOTER);
 }
 
+/** Summarizes and frames a KB snapshot preview within `opts.maxChars` and `opts.maxItems`, reporting truncation and omitted file counts. */
 export function formatUntrustedKbPreview(
   snapshot: CosmosKbPreview,
   opts?: { readonly maxChars?: number; readonly maxItems?: number },
@@ -1124,7 +1156,7 @@ function extractAttachmentData(entry: unknown): CosmosAttachmentEntry | null {
   };
 }
 
-// Replays "cosmos-attachment" entries along the active branch so rewinds never leak stale attachments.
+/** Replays `"cosmos-attachment"` entries along the active branch so rewinds and switches never leak stale attachments. */
 export function reconstructAttachmentState(branchEntries: readonly unknown[]): CosmosAttachmentEntry | null {
   let current: CosmosAttachmentEntry | null = null;
   for (const rawEntry of branchEntries) {

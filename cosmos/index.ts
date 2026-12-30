@@ -1,3 +1,9 @@
+/**
+ * @module cosmos/index
+ * Entrypoint for the Augment Cosmos OMP extension: wires tools, `/cosmos` command, message renderers,
+ * hub shortcut, link inspectors, active-tool syncing, and branch/lifecycle cancellation per instance.
+ */
+
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { reconstructAttachmentState } from "./format.ts";
@@ -47,7 +53,10 @@ export interface CosmosExtensionRuntimeOverrides {
   checkAuth?: (ctx: CosmosExtensionContextLike) => Promise<boolean>;
 }
 
-// Per-instance runtime wiring for tools, /cosmos command, and lifecycle cancellation.
+/**
+ * Creates isolated per-instance Cosmos runtime wiring on `pi` (tools, `/cosmos` command,
+ * lifecycle hooks, turn lock, and attachment state) and returns lifecycle inspection/rotation handles.
+ */
 export function createCosmosExtensionRuntime(
   pi: ExtensionAPI,
   overrides: CosmosExtensionRuntimeOverrides = {},
@@ -268,6 +277,7 @@ export function createCosmosExtensionRuntime(
   };
 }
 
+/** Registers the `"Augment Cosmos"` extension on `pi` with default runtime bindings. */
 export default function augmentCosmosExtension(pi: ExtensionAPI): void {
   pi.setLabel("Augment Cosmos");
   createCosmosExtensionRuntime(pi);

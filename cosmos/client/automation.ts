@@ -1,4 +1,9 @@
-// Transport-backed Workflows, Webhooks, and Integrations operations for Augment Cosmos.
+/**
+ * @module cosmos/client/automation
+ * Transport-backed Workflows, Webhooks, and Integrations operations for Augment Cosmos.
+ * Depends on `../client-core.ts`, `../format.ts`, and `../types.ts`.
+ * Enforces fail-closed whole-field secret scrubbing on webhook setup responses and strict HTTPS validation on integration URLs.
+ */
 
 import {
   CosmosApiError,
@@ -78,7 +83,9 @@ import {
   type UpdateWorkflowParams,
 } from "../types.ts";
 
+/** Maximum length in UTF-16 code units for a single captured webhook header name. */
 export const MAX_WEBHOOK_HEADER_NAME_CHARS = 256;
+/** Maximum number of captured header names permitted on a `"bearer"` webhook. */
 export const MAX_WEBHOOK_CAPTURED_HEADERS = 128;
 const MAX_WEBHOOK_ID_CHARS = 1_024;
 const SETUP_SECRET_PLACEHOLDER = "<your webhook secret — shown once at creation>";
@@ -91,6 +98,7 @@ const WEBHOOK_SETUP_ENDPOINT = "/cloud-webhooks/webhooks/setup-instructions";
 const INVOKE_INTEGRATION_ENDPOINT = "/cloud-integrations/invoke-action";
 const UTF8_ENCODER = new TextEncoder();
 const CREATABLE_WEBHOOK_TYPE_SET: ReadonlySet<string> = new Set(CREATABLE_COSMOS_WEBHOOK_TYPES);
+/** Canonicalized workflow keys reserved for top-level schema/prototype protection and excluded from `eventFilter`. */
 export const RESERVED_WORKFLOW_KEYS: ReadonlySet<string> = new Set([
   "workflowid",
   "eventsourceid",
@@ -180,6 +188,7 @@ function exceedsCapturedHeadersLimit(raw: unknown): boolean {
   return Array.isArray(headers) && headers.length > MAX_WEBHOOK_CAPTURED_HEADERS;
 }
 
+/** Throws a validation error if `headers` is non-empty for any webhook type other than `"bearer"`. */
 export function assertCapturedHeadersAllowed(
   type: CosmosWebhookType,
   headers: readonly string[] | undefined,
@@ -481,6 +490,10 @@ function scrubPrepared(text: string, scrubber: PreparedSecretScrubber): string {
   return text;
 }
 
+/**
+ * Fail-closed whole-field scrubber: returns `REDACTED_VALUE` if `secret` appears in `text`
+ * or any of its normalized output forms (literal, `%XX`-decoded, or form-`+`-decoded).
+ */
 export function scrubKnownSecret(text: string, secret: string): string {
   return !text || !secret ? text : scrubPrepared(text, prepareSecretScrubber([secret]));
 }
@@ -520,7 +533,7 @@ function collectKnownSecrets(issuedSecret: string, rawSetup: unknown): PreparedS
   return prepareSecretScrubber([...seen]);
 }
 
-// Allows "" or a strict https: URL with no userinfo, whitespace, or control characters.
+/** Allows `""` or a strict `https:` URL with no userinfo, whitespace, or control characters. */
 export function validateIntegrationHttpsUrl(raw: unknown, field: string, endpoint: string): string {
   return validateHttpsUrl(raw, { field, endpoint, allowEmpty: true, onError: "invalid_response" });
 }
@@ -589,6 +602,7 @@ function parseWorkflowObjectResponse(
   return workflow;
 }
 
+/** Lists workflows from `workflows_json`; returns `{ workflows: [], unavailable: true }` when unsupported. */
 export async function listWorkflows(
   transport: CosmosTransport,
   params: ListWorkflowsParams = {},
@@ -617,6 +631,7 @@ export async function listWorkflows(
   }
 }
 
+/** Fetches a workflow from `workflow_json`, verifying returned `workflowId` matches `workflowId`. */
 export async function getWorkflow(
   transport: CosmosTransport,
   workflowId: string,
@@ -628,7 +643,7 @@ export async function getWorkflow(
   return parseWorkflowObjectResponse(data.workflow_json, endpoint, validId);
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Creates a workflow after rejecting reserved and prototype keys in `eventFilter`; zero automatic retries. */
 export async function createWorkflow(
   transport: CosmosTransport,
   params: CreateWorkflowParams,
@@ -696,7 +711,7 @@ export async function createWorkflow(
   return parsePostWriteResponse(() => parseWorkflowObjectResponse(data.workflow_json, endpoint));
 }
 
-// Non-idempotent mutation: zero automatic retries; requires expectedResourceVersion optimistic lock.
+/** Updates a workflow with `expectedResourceVersion` optimistic lock (at least one field required); zero retries. */
 export async function updateWorkflow(
   transport: CosmosTransport,
   params: UpdateWorkflowParams,
@@ -761,7 +776,7 @@ export async function updateWorkflow(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries; requires explicit expectedResourceVersion per workflow.
+/** Deletes workflows with per-entry `expectedResourceVersion` optimistic locks; zero automatic retries. */
 export async function deleteWorkflows(
   transport: CosmosTransport,
   params: DeleteWorkflowsParams,
@@ -1039,6 +1054,7 @@ async function fetchRawSetupInstructionsJson(
   return extractSetupJson(data);
 }
 
+/** Lists webhooks from `webhooks_json`; returns `{ webhooks: [], unavailable: true }` when unsupported. */
 export async function listWebhooks(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -1068,6 +1084,7 @@ export async function listWebhooks(
   }
 }
 
+/** Fetches a webhook by ID with strict allowlisted fields (no `raw` or `secret`). */
 export async function getWebhook(
   transport: CosmosTransport,
   webhookId: string,
@@ -1083,6 +1100,7 @@ export async function getWebhook(
   return webhook;
 }
 
+/** Fetches a webhook and its setup instructions in parallel, failing closed if combined payload or secret caps are exceeded. */
 export async function getWebhookWithSetup(
   transport: CosmosTransport,
   webhookId: string,
@@ -1174,7 +1192,7 @@ function parseCreatedWebhookStrict(
   return { webhook: parsed, rawWebhookUrl };
 }
 
-// Non-idempotent mutation: zero automatic retries. Once a secret is issued, no parse failure may discard it.
+/** Creates a webhook (zero retries); once a secret is issued, parse/limit failures degrade metadata rather than discarding the secret. */
 export async function createWebhook(
   transport: CosmosTransport,
   params: CreateWebhookParams,
@@ -1243,7 +1261,7 @@ export async function createWebhook(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Updates a webhook's description and/or captured headers (`bearer` only when non-empty); zero automatic retries. */
 export async function updateWebhook(
   transport: CosmosTransport,
   params: UpdateWebhookParams,
@@ -1284,7 +1302,7 @@ export async function updateWebhook(
   });
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Deletes one or more deduplicated webhook IDs; zero automatic retries. */
 export async function deleteWebhooks(
   transport: CosmosTransport,
   params: DeleteWebhooksParams,
@@ -1300,7 +1318,7 @@ export async function deleteWebhooks(
   return { deletedWebhookIds, failedWebhookIds };
 }
 
-// TUI-only non-idempotent mutation: zero automatic retries; never echoes secret in errors.
+/** TUI-only secret rotation (rejects `REDACTED_VALUE`, never echoes secret in errors); zero automatic retries. */
 export async function setWebhookSecret(
   transport: CosmosTransport,
   params: SetWebhookSecretParams,
@@ -1337,6 +1355,7 @@ export async function setWebhookSecret(
   });
 }
 
+/** Fetches and secret-scrubs webhook setup instructions; `creationContext` is used locally only and never serialized. */
 export async function getWebhookSetupInstructions(
   transport: CosmosTransport,
   params: GetWebhookSetupInstructionsParams,
@@ -1418,6 +1437,7 @@ function parseIntegration(raw: unknown, endpoint: string): CosmosIntegration {
   };
 }
 
+/** Resolves an advertised action on `integrationId` or throws a validation error if the integration or action is absent. */
 export function findAdvertisedIntegrationAction(
   integrations: readonly CosmosIntegration[],
   integrationId: string,
@@ -1440,6 +1460,7 @@ export function findAdvertisedIntegrationAction(
   return { integration, action };
 }
 
+/** Lists integrations (redacting secret detail keys and dropping invalid non-HTTPS action URLs); returns `unavailable: true` when unsupported. */
 export async function listIntegrations(
   transport: CosmosTransport,
   signal?: AbortSignal,
@@ -1458,7 +1479,7 @@ export async function listIntegrations(
   }
 }
 
-// Non-idempotent mutation: zero automatic retries.
+/** Verifies an action is currently advertised, invokes it (zero retries), and validates `urlToOpen` as strict HTTPS. */
 export async function invokeIntegrationAction(
   transport: CosmosTransport,
   params: InvokeIntegrationActionParams,
@@ -1497,6 +1518,7 @@ export async function invokeIntegrationAction(
   });
 }
 
+/** Lists Slack channels with optional cursor pagination and read retries. */
 export async function listSlackChannels(
   transport: CosmosTransport,
   params: ListSlackChannelsParams = {},

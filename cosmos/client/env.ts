@@ -1,4 +1,9 @@
-// Transport-backed cloud environment, pool, operation, and tunnel operations (acyclic leaf over client-core/types).
+/**
+ * @module cosmos/client/env
+ * Transport-backed cloud environment, base image, daemon pool, operation, and tunnel operations
+ * for Augment Cosmos. Depends on `../client-core.ts`, `../format.ts`, and `../types.ts`.
+ * Enforces strict names-only env-var projection on reads and canonical read-modify-write for env edits.
+ */
 
 import {
   CosmosApiError,
@@ -90,6 +95,7 @@ const DEFAULT_VERSIONS_LIMIT = 50;
 const MAX_VERSION_STRING_CHARS = 128;
 const TUNNEL_STATUS_NAMES: ReadonlySet<CosmosTunnelStatus> = new Set(Object.values(COSMOS_TUNNEL_STATUS_BY_CODE));
 
+/** Mutually exclusive reference to a base image, daemon pool, or unpooled daemon VM. */
 export type CosmosEnvironmentRef =
   | { baseImageId: string }
   | { daemonPoolId: string }
@@ -852,7 +858,7 @@ function parseEnvironmentOperation(raw: JsonRecord, endpoint: string): CosmosEnv
   };
 }
 
-// Accepts only localhost, ::1 / [::1], or canonical decimal IPv4 within 127.0.0.0/8.
+/** Accepts only `localhost`, `::1`/`[::1]`, or canonical decimal IPv4 within `127.0.0.0/8`. */
 export function validateLoopbackTunnelHost(host: string, endpoint: string): string {
   if (typeof host !== "string" || host.length === 0 || SINGLE_LINE_DISALLOWED_RE.test(host) || /\s/.test(host)) {
     throw makeValidationError(
@@ -924,6 +930,7 @@ function requireOperationRecord(data: JsonRecord, endpoint: string): CosmosEnvir
   return parseEnvironmentOperation(data.operation, endpoint);
 }
 
+/** Lists cloud environments (default kinds `[1, 2, 3]`, falling back to legacy `data.environments`); returns `unavailable: true` when unsupported. */
 export async function listCloudEnvironments(
   transport: CosmosTransport,
   params?: ListCloudEnvironmentsParams,
@@ -1030,6 +1037,7 @@ function verifyEnvironmentGetEntities(
   }
 }
 
+/** Fetches a base image, daemon pool, or unpooled daemon by ref, verifying returned entity IDs match the request. */
 export async function getEnvironment(
   transport: CosmosTransport,
   ref: CosmosEnvironmentRef,
@@ -1090,6 +1098,7 @@ export async function getEnvironment(
   };
 }
 
+/** Synchronously creates a base image (default 10 min timeout, zero retries) and returns names-only env-var projection. */
 export async function createBaseImage(
   transport: CosmosTransport,
   params: CreateBaseImageParams,
@@ -1109,6 +1118,7 @@ export async function createBaseImage(
   });
 }
 
+/** Starts an async base-image creation operation with `idempotencyKey`; zero automatic retries. */
 export async function startCreateBaseImage(
   transport: CosmosTransport,
   params: StartCreateBaseImageParams,
@@ -1137,6 +1147,7 @@ export async function startCreateBaseImage(
   });
 }
 
+/** Updates a base image with `expectedResourceVersion` optimistic lock and canonical RMW for env-var edits; zero retries on write. */
 export async function updateBaseImage(
   transport: CosmosTransport,
   params: UpdateBaseImageParams,
@@ -1164,6 +1175,7 @@ export async function updateBaseImage(
   });
 }
 
+/** Deletes a base image; zero automatic retries. */
 export async function deleteBaseImage(
   transport: CosmosTransport,
   imageId: string,
@@ -1174,6 +1186,7 @@ export async function deleteBaseImage(
   await transport.postJson(endpoint, { image_id: id }, { maxRetries: 0, allowEmptyBody: true, signal });
 }
 
+/** Duplicates a base image under `newDisplayName`; zero automatic retries. */
 export async function duplicateBaseImage(
   transport: CosmosTransport,
   params: DuplicateBaseImageParams,
@@ -1200,6 +1213,7 @@ export async function duplicateBaseImage(
   });
 }
 
+/** Restores a deleted base image and verifies returned `imageId`; zero automatic retries. */
 export async function restoreBaseImage(
   transport: CosmosTransport,
   imageId: string,
@@ -1218,6 +1232,7 @@ export async function restoreBaseImage(
   });
 }
 
+/** Synchronously rebuilds a base image (default 10 min timeout); zero automatic retries. */
 export async function rebuildBaseImage(
   transport: CosmosTransport,
   params: RebuildBaseImageParams,
@@ -1250,6 +1265,7 @@ export async function rebuildBaseImage(
   });
 }
 
+/** Starts an async base-image rebuild operation with `idempotencyKey`; zero automatic retries. */
 export async function startRebuildBaseImage(
   transport: CosmosTransport,
   params: StartRebuildBaseImageParams,
@@ -1277,6 +1293,7 @@ export async function startRebuildBaseImage(
   return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
 }
 
+/** Synchronously refreshes a base image; zero automatic retries. */
 export async function refreshBaseImage(
   transport: CosmosTransport,
   imageId: string,
@@ -1287,6 +1304,7 @@ export async function refreshBaseImage(
   await transport.postJson(endpoint, { image_id: id }, { maxRetries: 0, allowEmptyBody: true, signal });
 }
 
+/** Starts an async base-image refresh operation with `idempotencyKey`; zero automatic retries. */
 export async function startRefreshBaseImage(
   transport: CosmosTransport,
   params: StartRefreshBaseImageParams,
@@ -1302,6 +1320,7 @@ export async function startRefreshBaseImage(
   return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
 }
 
+/** Synchronously updates an environment snapshot guarded by `expectedCurrentVersion` and `idempotencyKey` (default 10 min timeout, zero retries). */
 export async function updateEnvironmentSnapshot(
   transport: CosmosTransport,
   params: UpdateEnvironmentSnapshotParams,
@@ -1344,6 +1363,7 @@ export async function updateEnvironmentSnapshot(
   });
 }
 
+/** Starts an async snapshot update guarded by `expectedCurrentVersion` and `idempotencyKey`; zero automatic retries. */
 export async function startUpdateEnvironmentSnapshot(
   transport: CosmosTransport,
   params: StartUpdateEnvironmentSnapshotParams,
@@ -1372,6 +1392,7 @@ export async function startUpdateEnvironmentSnapshot(
   return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
 }
 
+/** Starts an async base-image repository reconcile with canonical env-var RMW and `idempotencyKey`; zero automatic retries. */
 export async function startReconcileBaseImageRepositories(
   transport: CosmosTransport,
   params: StartReconcileBaseImageRepositoriesParams,
@@ -1406,6 +1427,7 @@ export async function startReconcileBaseImageRepositories(
   return { operation: parsePostWriteResponse(() => requireOperationRecord(data, endpoint)), idempotencyKey };
 }
 
+/** Lists base-image builds capped at `MAX_ENVIRONMENT_BUILDS` (sets `truncated: true`), redacting error messages and optional update scripts. */
 export async function listBaseImageBuilds(
   transport: CosmosTransport,
   params: ListBaseImageBuildsParams,
@@ -1454,6 +1476,7 @@ export async function listBaseImageBuilds(
   return truncated ? { builds, truncated: true } : { builds };
 }
 
+/** Lists base-image versions (default 50, capped at `MAX_ENVIRONMENT_VERSIONS_LIMIT`). */
 export async function listBaseImageVersions(
   transport: CosmosTransport,
   params: ListBaseImageVersionsParams,
@@ -1478,6 +1501,7 @@ export async function listBaseImageVersions(
   return { versions };
 }
 
+/** Fetches a specific base-image version, verifying returned `resourceVersion` matches the request. */
 export async function getBaseImageVersion(
   transport: CosmosTransport,
   params: GetBaseImageVersionParams,
@@ -1510,6 +1534,7 @@ export async function getBaseImageVersion(
   return parsed;
 }
 
+/** Lists connected daemons in `poolId` with read retries. */
 export async function listPoolDaemons(
   transport: CosmosTransport,
   poolId: string,
@@ -1531,6 +1556,7 @@ export async function listPoolDaemons(
   return { daemons };
 }
 
+/** Creates a daemon pool; zero automatic retries. */
 export async function createPool(
   transport: CosmosTransport,
   params: CreatePoolParams,
@@ -1561,6 +1587,7 @@ export async function createPool(
   });
 }
 
+/** Updates a daemon pool with `expectedResourceVersion` optimistic lock and verifies returned `id`; zero automatic retries. */
 export async function updatePool(
   transport: CosmosTransport,
   params: UpdatePoolParams,
@@ -1600,6 +1627,7 @@ export async function updatePool(
   });
 }
 
+/** Deletes a daemon pool; zero automatic retries. */
 export async function deletePool(
   transport: CosmosTransport,
   poolId: string,
@@ -1610,6 +1638,7 @@ export async function deletePool(
   await transport.postJson(endpoint, { id }, { maxRetries: 0, allowEmptyBody: true, signal });
 }
 
+/** Fetches an environment operation by ID, verifying returned `operationId` matches. */
 export async function getEnvironmentOperation(
   transport: CosmosTransport,
   operationId: string,
@@ -1623,6 +1652,7 @@ export async function getEnvironmentOperation(
   return op;
 }
 
+/** Fetches the active operation for `environmentId`, or `undefined` if none is running. */
 export async function getActiveEnvironmentOperation(
   transport: CosmosTransport,
   environmentId: string,
@@ -1638,6 +1668,7 @@ export async function getActiveEnvironmentOperation(
   return parseEnvironmentOperation(data.operation, endpoint);
 }
 
+/** Requests cancellation of an environment operation and verifies returned `operationId`; zero automatic retries. */
 export async function cancelEnvironmentOperation(
   transport: CosmosTransport,
   operationId: string,
@@ -1653,6 +1684,7 @@ export async function cancelEnvironmentOperation(
   });
 }
 
+/** Opens a cloud tunnel to a validated loopback host (default `127.0.0.1`) and port `1..65535`; zero automatic retries. */
 export async function openTunnel(
   transport: CosmosTransport,
   params: OpenTunnelParams,
@@ -1689,6 +1721,7 @@ export async function openTunnel(
   });
 }
 
+/** Closes a cloud tunnel and verifies returned `tunnelId` if present; zero automatic retries. */
 export async function closeTunnel(
   transport: CosmosTransport,
   params: CloseTunnelParams,
@@ -1712,6 +1745,7 @@ export async function closeTunnel(
   });
 }
 
+/** Lists cloud tunnels for `agentId` with read retries. */
 export async function listTunnels(
   transport: CosmosTransport,
   agentId: string,

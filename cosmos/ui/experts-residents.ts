@@ -1,4 +1,8 @@
-// UI domain module: Experts browse/detail/edit/versions/subagent launch helpers.
+/**
+ * @module cosmos/ui/experts-residents
+ * Interactive UI flows, version browsers, subagent launch helpers, and read-only link inspection
+ * for Cosmos Experts and Residents.
+ */
 
 import { randomUUID } from "node:crypto";
 import {
@@ -108,6 +112,7 @@ import {
 } from "../ui-core.ts";
 import { pickExecutionTarget } from "./env-net.ts";
 
+/** Maximum number of Expert pages fetched by {@link loadAllExperts} before setting `truncated: true`. */
 export const MAX_EXPERT_PAGES = 20;
 
 function parseLineIdList(raw: string, fieldName: string): string[] {
@@ -702,6 +707,10 @@ async function editResidentSlackPresenceSubmenu(
   }
 }
 
+/**
+ * Loads up to `MAX_EXPERT_PAGES` pages of Experts, guarding against cyclic `nextPageToken` values.
+ * Returns `truncated: true` if pagination hits the page cap or repeats a token.
+ */
 export async function loadAllExperts(
   transport: CosmosTransport,
   spaceId: string | undefined,
@@ -730,6 +739,7 @@ export async function loadAllExperts(
   return { experts, truncated: true };
 }
 
+/** Formats a `CosmosExpert` into a sanitized picker item with scope, credential, worker, and target badges. */
 export function formatExpertListItem(expert: CosmosExpert): CosmosListItem<CosmosExpert> {
   const cfg = expert.config;
   const parts: string[] = [];
@@ -801,6 +811,11 @@ async function collectSubagentLaunchInputs(
   return { agentName, initialMessage };
 }
 
+/**
+ * Launches a Cosmos Expert as a new session attached to a subagent.
+ * Checks `checkCosmosToolCall("cosmos_run_expert", ...)` both before prompting and after transport
+ * resolution to prevent stale-policy bypass.
+ */
 export async function runLaunchExpertAsSubagent(
   expert: CosmosExpert,
   opts: LaunchExpertAsSubagentOptions,
@@ -879,6 +894,10 @@ export async function runLaunchExpertAsSubagent(
 }
 
 
+/**
+ * Read-only link inspector for a Cosmos Expert.
+ * Renders `formatExpertDetailLines(expert)` inside untrusted card framing.
+ */
 export async function inspectCosmosExpert(
   deps: CosmosLinkInspectorDeps,
   ctx: CosmosCommandContextLike,
@@ -897,6 +916,9 @@ export async function inspectCosmosExpert(
 }
 
 
+/**
+ * Interactively creates a Cosmos Expert. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runCreateExpertFlow(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1303,6 +1325,10 @@ async function applyExpertEditChoice(
   return true;
 }
 
+/**
+ * Interactively edits a Cosmos Expert with optimistic concurrency via `expert.resourceVersion`.
+ * Requires `isInteractiveTuiMainSession(ctx)` and a defined `resourceVersion`.
+ */
 export async function runEditExpert(
   expert: CosmosExpert,
   ctx: CosmosCommandContextLike,
@@ -1369,6 +1395,10 @@ export async function runEditExpert(
   });
 }
 
+/**
+ * Deletes a Cosmos Expert via `deleteResourceMutationSpec`.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runDeleteExpertFlow(
   expert: CosmosExpert,
   ctx: CosmosCommandContextLike,
@@ -1406,6 +1436,10 @@ export async function runDeleteExpertFlow(
   });
 }
 
+/**
+ * Restores a soft-deleted Cosmos Expert via `manageExpertMutationSpec`.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runRestoreExpertFlow(
   expert: CosmosExpert,
   ctx: CosmosCommandContextLike,
@@ -1458,6 +1492,9 @@ async function promptOptionalResidentOverrides(
   return { cancelled: false, ...(Object.keys(next).length > 0 ? { overrides: next } : {}) };
 }
 
+/**
+ * Interactively creates a Cosmos Resident. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runCreateResidentFlow(
   ctx: CosmosCommandContextLike,
   deps: CosmosUiFlowDeps,
@@ -1647,6 +1684,10 @@ async function applyResidentEditChoice(
   return true;
 }
 
+/**
+ * Fetches fresh Resident state and runs the interactive edit flow.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runEditResidentFlow(
   residentId: string,
   ctx: CosmosCommandContextLike,
@@ -1709,6 +1750,7 @@ export async function runEditResidentFlow(
   });
 }
 
+/** Read-only browser for Resident version history snapshots. */
 export async function runViewResidentVersionsFlow(
   resident: CosmosResident,
   ctx: CosmosCommandContextLike,
@@ -1765,6 +1807,9 @@ export async function runViewResidentVersionsFlow(
   });
 }
 
+/**
+ * Soft- or hard-deletes a Cosmos Resident. Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runDeleteResidentFlow(
   resident: CosmosResident,
   ctx: CosmosCommandContextLike,
@@ -1826,6 +1871,10 @@ export async function runDeleteResidentFlow(
   });
 }
 
+/**
+ * Restores a soft-deleted Cosmos Resident via `manageResidentMutationSpec`.
+ * Requires `isInteractiveTuiMainSession(ctx)`.
+ */
 export async function runRestoreResidentFlow(
   resident: CosmosResident,
   ctx: CosmosCommandContextLike,
@@ -1852,7 +1901,9 @@ export async function runRestoreResidentFlow(
   });
 }
 
-// Read-only browser for Expert version snapshots (never displays secret env values).
+/**
+ * Read-only browser for Expert version snapshots. Never displays secret env values.
+ */
 export async function runExpertVersionHistory(
   expert: CosmosExpert,
   ctx: CosmosCommandContextLike,
@@ -2301,6 +2352,9 @@ async function browseResidentsFlow(
   if (action === "restore") { await runRestoreResidentFlow(picked, ctx, deps.flowDeps, opSignal); }
 }
 
+/**
+ * Creates `browseExperts` and `browseResidents` interactive flow entrypoints bound to `deps`.
+ */
 export function createExpertsResidentsFlows(deps: ExpertsResidentsFlowsDeps) {
   return {
     browseExperts: (ctx: CosmosCommandContextLike, query: string | undefined, opSignal: AbortSignal) =>

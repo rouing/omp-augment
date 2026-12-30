@@ -1,5 +1,12 @@
-// Shared mutation specs for core Cosmos session, Expert launch, and Resident lifecycle operations.
-// Imports only leaf modules (no runtime import of client.ts, tools.ts, ui.ts, poller.ts, subagent.ts, or tools/*).
+/**
+ * @module cosmos/mutations/core
+ * Shared mutation specs for core Cosmos session, Expert launch, and Resident
+ * lifecycle operations.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/*`, `format`,
+ * `tools-shared`, `types`, and `./types` (no runtime import of `client.ts`,
+ * `tools.ts`, `ui.ts`, `poller.ts`, `subagent.ts`, or `tools/*`).
+ */
 
 import { randomUUID } from "node:crypto";
 import { CosmosApiError, type CosmosTransport } from "../client-core.ts";
@@ -48,6 +55,10 @@ import {
 const DESTRUCTIVE_DELETE_SESSION_WARNING =
   "DESTRUCTIVE — CANNOT BE UNDONE: permanently deletes the remote cloud session.";
 
+/**
+ * Input for `runExpertMutationSpec`.
+ * `pollTimeoutSeconds` is in seconds. `asSubagent` cannot be combined with `attach: true` or explicit `wait: true`.
+ */
 export interface RunExpertMutationInput {
   readonly expertId: string;
   readonly message: string;
@@ -60,12 +71,14 @@ export interface RunExpertMutationInput {
   readonly asSubagent: boolean;
 }
 
+/** Created session summary, preflighted Expert, and resolved `effectiveSpaceId` (pinned space takes precedence). */
 export interface RunExpertMutationResult {
   readonly created: { readonly agentId: string; readonly agentName: string };
   readonly expert: CosmosExpert;
   readonly effectiveSpaceId?: string;
 }
 
+/** Input for `createSessionMutationSpec`; `pollTimeoutSeconds` is in seconds. */
 export interface CreateSessionMutationInput {
   readonly agentName: string;
   readonly model?: string;
@@ -76,6 +89,10 @@ export interface CreateSessionMutationInput {
   readonly attach: boolean;
 }
 
+/**
+ * Input for `sendMessageMutationSpec`; `pollTimeoutSeconds` is in seconds.
+ * Optional `beforeSend` gate runs immediately before dispatch; a `{ ok: false }` return aborts with `notDispatched: true`.
+ */
 export interface SendMessageMutationInput {
   readonly agentId: string;
   readonly message: string;
@@ -86,6 +103,7 @@ export interface SendMessageMutationInput {
     | { readonly ok: false; readonly reason: string };
 }
 
+/** Post-send metadata including the pre-send `previousMessageIds` baseline used when polling for a reply. */
 export interface SendMessageMutationResult {
   readonly agent: CosmosAgent;
   readonly shouldWait: boolean;
@@ -93,29 +111,35 @@ export interface SendMessageMutationResult {
   readonly expertName?: string;
 }
 
+/** Input for `startResidentMutationSpec`; Resident must have a bound `expertId` for preflight posture inspection. */
 export interface StartResidentMutationInput {
   readonly residentId: string;
   readonly initialMessage?: string;
 }
 
+/** Input for `stopResidentMutationSpec`. */
 export interface StopResidentMutationInput {
   readonly residentId: string;
 }
 
+/** Input for `renameSessionMutationSpec`. */
 export interface RenameSessionMutationInput {
   readonly agentId: string;
   readonly newName: string;
 }
 
+/** Input for `archiveSessionMutationSpec` (`archive: true` archives; `false` unarchives). */
 export interface ArchiveSessionMutationInput {
   readonly agentId: string;
   readonly archive: boolean;
 }
 
+/** Input for `deleteSessionMutationSpec` (permanent remote deletion). */
 export interface DeleteSessionMutationInput {
   readonly agentId: string;
 }
 
+/** Discriminated input union for `sessionOpsMutationSpec`. */
 export type SessionOpsMutationInput =
   | { readonly action: "pin"; readonly agentId: string }
   | { readonly action: "unpin"; readonly agentId: string }
@@ -137,6 +161,7 @@ export type SessionOpsMutationInput =
       readonly requestId?: string;
     };
 
+/** Discriminated result union returned by `sessionOpsMutationSpec`. */
 export type SessionOpsMutationResult =
   | { readonly action: "pin"; readonly agentId: string; readonly pinned: true }
   | { readonly action: "unpin"; readonly agentId: string; readonly pinned: false }
@@ -252,6 +277,11 @@ function buildResidentLifecycleFields(
   return fields;
 }
 
+/**
+ * Shared mutation spec for launching a new cloud session from an Expert.
+ * Preflights the Expert to disclose credentials, capabilities, env var names, and pinned space;
+ * rejects combining `asSubagent` with `attach` or explicit `wait: true`.
+ */
 export const runExpertMutationSpec: CosmosMutationSpec<RunExpertMutationInput, RunExpertMutationResult> = {
   channel: "shared",
   actionLabel: "Launch Cosmos Expert Session",
@@ -290,6 +320,7 @@ export const runExpertMutationSpec: CosmosMutationSpec<RunExpertMutationInput, R
   },
 };
 
+/** Shared mutation spec for creating a standalone Cosmos cloud session on the default environment. */
 export const createSessionMutationSpec: CosmosMutationSpec<CreateSessionMutationInput, CosmosAgent> = {
   channel: "shared",
   actionLabel: "Create Standalone Cosmos Cloud Session",
@@ -329,6 +360,11 @@ export const createSessionMutationSpec: CosmosMutationSpec<CreateSessionMutation
   },
 };
 
+/**
+ * Shared mutation spec for sending a follow-up message to an existing cloud session.
+ * Snapshots baseline message IDs before dispatch when waiting; marks pre-send failures
+ * (`beforeSend` rejection or baseline snapshot error) with `notDispatched: true`.
+ */
 export const sendMessageMutationSpec: CosmosMutationSpec<SendMessageMutationInput, SendMessageMutationResult> = {
   channel: "shared",
   actionLabel: "Send Cosmos Follow-Up Message",
@@ -386,6 +422,10 @@ export const sendMessageMutationSpec: CosmosMutationSpec<SendMessageMutationInpu
   },
 };
 
+/**
+ * Shared mutation spec for starting a cloud Resident.
+ * Blocks launch if the Resident has no bound `expertId` so credential/capability posture is always inspected.
+ */
 export const startResidentMutationSpec: CosmosMutationSpec<
   StartResidentMutationInput,
   { readonly resident: CosmosResident; readonly agent?: CosmosAgent }
@@ -413,6 +453,10 @@ export const startResidentMutationSpec: CosmosMutationSpec<
   },
 };
 
+/**
+ * Shared mutation spec for stopping a cloud Resident.
+ * Tolerates transient Expert lookup failures during preflight (except aborts) and records them in the prompt.
+ */
 export const stopResidentMutationSpec: CosmosMutationSpec<
   StopResidentMutationInput,
   { readonly resident: CosmosResident }
@@ -445,6 +489,7 @@ export const stopResidentMutationSpec: CosmosMutationSpec<
   },
 };
 
+/** Shared mutation spec for renaming a Cosmos cloud session after disclosing its current name. */
 export const renameSessionMutationSpec: CosmosMutationSpec<RenameSessionMutationInput, CosmosAgent> = {
   channel: "shared",
   actionLabel: "Rename Cosmos Cloud Session",
@@ -465,6 +510,7 @@ export const renameSessionMutationSpec: CosmosMutationSpec<RenameSessionMutation
   },
 };
 
+/** Shared mutation spec for archiving or unarchiving a Cosmos cloud session. */
 export const archiveSessionMutationSpec: CosmosMutationSpec<
   ArchiveSessionMutationInput,
   { readonly agentId: string; readonly archived: boolean }
@@ -492,6 +538,7 @@ export const archiveSessionMutationSpec: CosmosMutationSpec<
   },
 };
 
+/** Shared destructive mutation spec for permanently deleting a remote Cosmos cloud session. */
 export const deleteSessionMutationSpec: CosmosMutationSpec<
   DeleteSessionMutationInput,
   { readonly agentId: string; readonly deleted: true }
@@ -619,6 +666,7 @@ function prepareRefreshGitCredentials(
   };
 }
 
+/** Shared mutation spec for session operations (`pin`, `unpin`, `set_model`, tags, MCP server requests, git credential refresh). */
 export const sessionOpsMutationSpec: CosmosMutationSpec<SessionOpsMutationInput, SessionOpsMutationResult> = {
   channel: "shared",
   actionLabel: "Cosmos Session Operation",

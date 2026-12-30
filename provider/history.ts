@@ -1,12 +1,25 @@
+/**
+ * @module provider/history
+ * Pure request builder for Augment `/chat-stream`: converts OMP conversation history, tool calls,
+ * thinking signatures, and images into sanitized, size-checked wire payloads.
+ * Invariant: performs zero network I/O and rejects oversized or malformed requests via {@link AugmentRequestError}.
+ */
+
 import { createHash, randomUUID } from "node:crypto";
 import { isPlainObject } from "../shared/utils.ts";
 
+/** Maximum serialized UTF-8 request body size in bytes accepted by `/chat-stream` (14 MiB). */
 export const MAX_REQUEST_BYTES = 14_680_064;
+/** Maximum decoded image payload size in bytes (4.5 MiB). */
 export const MAX_IMAGE_BYTES = 4_718_592;
+/** Maximum allowed image width or height in pixels. */
 export const MAX_IMAGE_DIM = 2000;
+/** Maximum entries retained in the process-local image validation LRU cache. */
 export const IMAGE_VALIDATION_CACHE_LIMIT = 64;
+/** Sentinel `google_ts` marker instructing Gemini replay to skip thought-signature validation. */
 export const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
 
+/** Local mirror of `@oh-my-pi/pi-ai/error` `Flag` bitmasks; asserted for exact parity on extension load. */
 export const OMP_ERROR_FLAG = {
   Class: 0x0000_1000,
   RetriesExhausted: 0x0000_0400,
@@ -227,7 +240,7 @@ export interface ToolCallIdNormalizer {
   beginAssistantTurn(): void;
 }
 
-// Combines OMP error flags and always sets OMP_ERROR_FLAG.Class.
+/** Bitwise-ORs OMP error flags while always setting {@link OMP_ERROR_FLAG.Class}. */
 export function createErrorId(...flags: number[]): number {
   let id = OMP_ERROR_FLAG.Class;
   for (const flag of flags) {
@@ -236,7 +249,7 @@ export function createErrorId(...flags: number[]): number {
   return id;
 }
 
-// Thrown before network I/O when a request violates Augment or OMP payload constraints.
+/** Thrown before network I/O when a request violates Augment or OMP payload constraints. */
 export class AugmentRequestError extends Error {
   errorId: number;
   errorStatus?: number;
@@ -287,12 +300,12 @@ function stringifySanitized(value: unknown): string {
   });
 }
 
-// Replaces unpaired UTF-16 high/low surrogates with U+FFFD while preserving valid pairs.
+/** Replaces unpaired UTF-16 high/low surrogates with U+FFFD while preserving valid surrogate pairs. */
 export function sanitizeSurrogates(text: string): string {
   return text.toWellFormed();
 }
 
-// Passes canonical UUIDs through lowercased; otherwise derives a deterministic RFC 4122 UUIDv5.
+/** Passes canonical UUIDs through lowercased; otherwise derives a deterministic RFC 4122 UUIDv5 in the Augment namespace. */
 export function toUuidV5(input: string): string {
   if (CANONICAL_UUID_RE.test(input)) {
     return input.toLowerCase();
@@ -305,12 +318,12 @@ export function toUuidV5(input: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-// Packs an Augment thinking encrypted_content blob with its optional provider tag.
+/** Packs an Augment thinking `encrypted_content` blob with its optional provider tag in a v1 JSON envelope. */
 export function packThinkingSignature(provider: string | undefined, encryptedContent: string): string {
   return JSON.stringify({ v: 1, p: provider ?? "", s: encryptedContent });
 }
 
-// Unpacks a version-1 Augment thinking signature envelope, returning null for foreign or invalid values.
+/** Unpacks a v1 Augment thinking signature envelope; returns `null` for foreign, empty, or malformed values. */
 export function unpackThinkingSignature(raw: string | undefined): { provider?: string; encryptedContent: string } | null {
   if (typeof raw !== "string" || raw.length === 0) {
     return null;
@@ -468,7 +481,7 @@ function inspectWebpDimensions(bytes: Uint8Array, view: DataView): { width: numb
   return null;
 }
 
-// Parses image dimensions from PNG, JPEG, GIF, or WebP headers without external dependencies.
+/** Parses pixel dimensions from PNG, JPEG, GIF, or WebP headers without external dependencies; returns `null` if unsupported or corrupt. */
 export function inspectImageDimensions(
   bytes: Uint8Array,
   mimeType: string,
@@ -506,7 +519,7 @@ function buildHashedToolCallId(key: string, attempt: number): string {
   return `${sanitized.slice(0, maxPrefix)}_${suffix}`;
 }
 
-// Normalizes a single tool-call ID to ^[a-zA-Z0-9_-]{1,64}$, resolving collisions when usedIds is given.
+/** Normalizes a tool-call ID to `^[a-zA-Z0-9_-]{1,64}$`, hashing with SHA-256 and resolving collisions when `usedIds` is supplied. */
 export function normalizeToolCallId(rawId: string, usedIds?: Set<string>): string {
   if (TOOL_CALL_ID_RE.test(rawId) && (!usedIds || !usedIds.has(rawId))) {
     usedIds?.add(rawId);
@@ -523,7 +536,7 @@ export function normalizeToolCallId(rawId: string, usedIds?: Set<string>): strin
   }
 }
 
-// Creates pure per-request state for normalizing and pairing tool calls and results.
+/** Creates isolated per-request state for normalizing and pairing assistant tool calls with subsequent tool results. */
 export function createToolCallIdNormalizer(): ToolCallIdNormalizer {
   const usedIds = new Set<string>();
   const activeExact = new Map<string, string>();
@@ -602,12 +615,12 @@ function setCachedImageValidation(key: string, outcome: ImageValidationOutcome):
   imageValidationCache.set(key, outcome);
 }
 
-// Clears the bounded image validation LRU cache (used by deterministic tests).
+/** Clears the bounded image validation LRU cache (used by deterministic tests). */
 export function clearImageValidationCache(): void {
   imageValidationCache.clear();
 }
 
-// Returns a read-only snapshot of cached image validation keys and outcomes in LRU-to-MRU order.
+/** Returns a snapshot of cached image validation keys and outcomes in LRU-to-MRU order. */
 export function getImageValidationCacheSnapshot(): {
   size: number;
   keys: string[];
@@ -641,7 +654,7 @@ function computeImageValidationOutcome(cleaned: string, mime: string, format: 1 
   return { ok: true, format };
 }
 
-// Decodes and validates a base64 image block against MIME, byte size, and header dimension limits.
+/** Decodes and validates a base64 image block against allowed MIME types, {@link MAX_IMAGE_BYTES}, and {@link MAX_IMAGE_DIM}. */
 export function validateImageBlock(
   block: ImageBlockLike,
 ): { ok: true; image: AugmentImage } | { readonly ok: false; readonly reason: string } {
@@ -978,7 +991,10 @@ function renumberNodes<T extends { id: number }>(nodes: T[]): void {
   }
 }
 
-// Builds a sanitized, size-checked Augment /chat-stream request payload from OMP context.
+/**
+ * Builds a sanitized, UTF-8 byte-checked Augment `/chat-stream` payload from OMP context.
+ * Throws {@link AugmentRequestError} if images fail strict validation or the serialized body exceeds {@link MAX_REQUEST_BYTES}.
+ */
 export function buildChatStreamRequest<TTool extends ToolLike = ToolLike>(
   model: ModelLike,
   context: ContextLike<TTool>,

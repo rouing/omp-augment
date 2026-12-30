@@ -1,13 +1,25 @@
-// Leaf VFS and Knowledge Base domain types and limits.
+/**
+ * @module cosmos/types/vfs-kb
+ * Normalized VFS and Knowledge Base domain types and hard transfer/sync limits.
+ * Acyclic base module with no internal imports.
+ */
 
+/** Maximum accepted VFS path length in UTF-16 code units. */
 export const MAX_VFS_PATH_CHARS = 1_024;
+/** Chunk size in bytes for streaming VFS uploads. */
 export const VFS_UPLOAD_CHUNK_BYTES = 256 * 1024;
+/** Overall transfer timeout in milliseconds for VFS upload/download streams (10 min). */
 export const VFS_TRANSFER_TIMEOUT_MS = 600_000;
+/** Character cap for text reads returned to LLM tools. */
 export const MAX_VFS_LLM_READ_CHARS = 32_000;
+/** Hard byte cap for binary VFS reads (10 MiB). */
 export const MAX_VFS_BINARY_READ_BYTES = 10 * 1024 * 1024;
+/** Hard aggregate byte cap for a Knowledge Base snapshot sync (50 MiB). */
 export const MAX_KB_SYNC_TOTAL_BYTES = 50 * 1024 * 1024;
+/** Hard file-count cap for a Knowledge Base snapshot sync. */
 export const MAX_KB_SYNC_FILES = 2_000;
 
+/** Numeric wire enum for VFS comment event kinds. */
 export const VFS_COMMENT_KIND = {
   CREATED: 1,
   EDITED: 2,
@@ -18,6 +30,7 @@ export const VFS_COMMENT_KIND = {
   REACTION: 7,
 } as const;
 
+/** Numeric wire enum for VFS comment reaction operations. */
 export const VFS_REACTION_OP = {
   ADD: 1,
   REMOVE: 2,
@@ -158,6 +171,7 @@ export interface CosmosVfsAppendCommentParams {
   signal?: AbortSignal;
 }
 
+/** Address VFS content either by stable `fileId` or by `(filesystemId, paths)`. */
 export type CosmosVfsFetchContentParams =
   | { fileId: string; signal?: AbortSignal }
   | { filesystemId: string; spaceId?: string; paths: readonly string[]; signal?: AbortSignal };
@@ -210,6 +224,7 @@ export type CosmosKbLocalEntry =
       readonly identity: string;
     };
 
+/** Pre-flight local diff plan whose `approvalDigest` binds apply to the reviewed filesystem state. */
 export interface CosmosKbLocalPlan {
   readonly removals: CosmosKbLocalEntry[];
   readonly modified: CosmosKbLocalEntry[];
@@ -219,10 +234,12 @@ export interface CosmosKbLocalPlan {
   readonly legacyUnscopedDirs: string[];
 }
 
+/** Parameters for applying a KB snapshot only when live state still matches `approvedPlan`. */
 export interface ApplyKbSnapshotParams {
   targetDir: string;
   snapshot: CosmosKbSnapshot;
   approvedPlan: CosmosKbLocalPlan;
+  /** Containment root enforced when `restrictToRoot` is true. */
   allowedRoot?: string;
   restrictToRoot?: boolean;
   signal?: AbortSignal;

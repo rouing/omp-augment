@@ -1,4 +1,8 @@
-// Domain and wire types for Augment Cosmos automation: Workflows, Webhooks, and Integrations.
+/**
+ * @module cosmos/types/automation
+ * Domain and wire types for Augment Cosmos automation: Workflows, Webhooks, and Integrations.
+ * Depends only on `./core.ts`.
+ */
 
 import type { MaybeUnavailable } from "./core.ts";
 
@@ -49,6 +53,7 @@ export interface CreateWorkflowParams {
 
 export interface UpdateWorkflowParams {
   workflowId: string;
+  /** Optimistic concurrency guard; update fails if server version has moved. */
   expectedResourceVersion: number;
   name?: string;
   enabled?: boolean;
@@ -60,6 +65,7 @@ export interface UpdateWorkflowParams {
 }
 
 export interface DeleteWorkflowsParams {
+  /** Each entry carries its own `expectedResourceVersion` optimistic concurrency guard. */
   workflows: readonly { workflowId: string; expectedResourceVersion: number }[];
   signal?: AbortSignal;
 }
@@ -72,7 +78,7 @@ export interface DeleteWorkflowsResult {
 
 // --- Webhooks ---
 
-// Complete 57-entry webhook type catalog (55 creatable; vanta & pylon excluded).
+/** Complete 57-entry webhook type catalog (55 creatable; `vanta` and `pylon` excluded). */
 export const COSMOS_WEBHOOK_TYPES = [
   { name: "bearer", proto: "WEBHOOK_TYPE_BEARER", numeric: 1, creatable: true },
   { name: "gitlab", proto: "WEBHOOK_TYPE_GITLAB", numeric: 2, creatable: true },
@@ -137,13 +143,14 @@ export type CosmosWebhookTypeEntry = (typeof COSMOS_WEBHOOK_TYPES)[number];
 export type CosmosWebhookType = CosmosWebhookTypeEntry["name"] | "unknown";
 export type CreatableCosmosWebhookType = Extract<CosmosWebhookTypeEntry, { readonly creatable: true }>["name"];
 
+/** Frozen subset of `COSMOS_WEBHOOK_TYPES` permitted for creation (55 entries; excludes `vanta` and `pylon`). */
 export const CREATABLE_COSMOS_WEBHOOK_TYPES: readonly CreatableCosmosWebhookType[] = Object.freeze(
   COSMOS_WEBHOOK_TYPES.filter(
     (entry): entry is Extract<CosmosWebhookTypeEntry, { readonly creatable: true }> => entry.creatable,
   ).map((entry) => entry.name),
 );
 
-// Known webhook types only ("unknown" omitted at runtime); guard lookups with Object.hasOwn.
+/** Known webhook types only (`"unknown"` omitted at runtime); guard lookups with `Object.hasOwn`. */
 export const COSMOS_WEBHOOK_TYPE_TO_PROTO: Readonly<Record<Exclude<CosmosWebhookType, "unknown">, string>> =
   Object.freeze(
     Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.name, entry.proto])) as Record<
@@ -152,6 +159,7 @@ export const COSMOS_WEBHOOK_TYPE_TO_PROTO: Readonly<Record<Exclude<CosmosWebhook
     >,
   );
 
+/** Maps wire proto enum names to normalized webhook types; `WEBHOOK_TYPE_UNSPECIFIED` maps to `"bearer"`. */
 export const COSMOS_WEBHOOK_TYPE_FROM_PROTO: Readonly<Record<string, CosmosWebhookType>> = Object.freeze({
   WEBHOOK_TYPE_UNSPECIFIED: "bearer",
   ...(Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.proto, entry.name])) as Record<
@@ -160,6 +168,7 @@ export const COSMOS_WEBHOOK_TYPE_FROM_PROTO: Readonly<Record<string, CosmosWebho
   >),
 });
 
+/** Maps numeric wire webhook type codes to normalized webhook types. */
 export const COSMOS_WEBHOOK_TYPE_FROM_NUMERIC: Readonly<Record<number, CosmosWebhookType>> = Object.freeze(
   Object.fromEntries(COSMOS_WEBHOOK_TYPES.map((entry) => [entry.numeric, entry.name])) as Record<
     number,
@@ -190,7 +199,7 @@ export interface CosmosWebhookSetupInstructions {
   secretSource: CosmosWebhookSecretSource;
 }
 
-// Strict allowlisted webhook fields; never carries raw or secret.
+/** Strict allowlisted webhook projection; never carries `raw` or `secret`. */
 export interface CosmosWebhook {
   webhookId: string;
   description?: string;
@@ -214,8 +223,11 @@ export interface CreateWebhookParams {
   signal?: AbortSignal;
 }
 
-// `secret` is returned solely for immediate ephemeral display and scrubbing; `setupInstructions` is pre-redacted.
-// `webhook` is omitted only when a secret was issued but no trustworthy webhook ID was returned.
+/**
+ * Result of creating a webhook.
+ * `secret` is returned solely for immediate ephemeral display and scrubbing; `setupInstructions` is pre-redacted.
+ * `webhook` is omitted only when a secret was issued without a trustworthy webhook ID.
+ */
 export interface CreateWebhookResult {
   webhook?: CosmosWebhook;
   url: string;

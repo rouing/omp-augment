@@ -1,4 +1,8 @@
-// Facade for Cosmos interactive UI: wires defaultCosmosTransportFactory and exposes index.ts entrypoints.
+/**
+ * @module cosmos/ui
+ * Facade for Cosmos interactive UI: wires {@link defaultCosmosTransportFactory} and exposes
+ * entrypoints consumed by `cosmos/index.ts`.
+ */
 
 import { defaultCosmosTransportFactory } from "./client.ts";
 import {
@@ -30,6 +34,7 @@ export {
   type CosmosUiRuntime,
 };
 
+/** Creates the OMP input event handler bound to {@link defaultCosmosTransportFactory}. */
 export function createCosmosInputHandler(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,
@@ -37,12 +42,14 @@ export function createCosmosInputHandler(
   return createCosmosInputHandlerCore(pi, runtime, defaultCosmosTransportFactory);
 }
 
+/** Creates `cosmos:` link inspectors bound to {@link defaultCosmosTransportFactory}. */
 export function createCosmosLinkInspectors(
   runtime: CosmosUiRuntime,
 ): CosmosLinkInspectors {
   return createCosmosLinkInspectorsCore(runtime, defaultCosmosTransportFactory);
 }
 
+/** Creates the `/cosmos` command handler bound to {@link defaultCosmosTransportFactory}. */
 export function createCosmosCommandHandler(
   pi: CosmosCommandApiLike,
   runtime: CosmosUiRuntime,

@@ -11,6 +11,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -30,6 +31,12 @@ jobs:
 
       - name: Strict TypeScript check
         run: npm run typecheck
+
+      - name: Type-aware ESLint (--max-warnings=0)
+        run: npm run lint
+
+      - name: Prettier format check
+        run: npm run format:check
 
       - name: Run unit, integration, security-parity & architecture suites
         run: |

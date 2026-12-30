@@ -1,5 +1,12 @@
-// Acyclic Cosmos tool registrations: resident version history, expert management, and resident management.
-// Imports only leaf modules (no runtime import of client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/tools/experts-residents
+ * Tool registrations for Resident version history, Expert management, and
+ * Resident management.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/residents`, `format`,
+ * `mutations/experts-residents`, `tools-shared`, and `types` (no runtime import
+ * of `client.ts`, `tools.ts`, or `ui.ts`).
+ */
 
 import { MAX_ENV_VAR_NAME_CHARS, requireNonNegativeSafeInt } from "../client-core.ts";
 import { getResidentVersion, listResidentVersions } from "../client/residents.ts";
@@ -414,6 +421,7 @@ function buildManageResidentParameters<TSchema, TObject extends TSchema>(
   );
 }
 
+/** Registers Resident version inspection and approval-gated Expert/Resident management tools. */
 export function registerCosmosExpertsResidentsTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   deps: Pick<CosmosOpsToolsDeps<TSchema, TObject>, "registerReadTool" | "registerMutatingTool">,

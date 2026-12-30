@@ -1,5 +1,11 @@
-// Shared mutation specifications for Cosmos skills, triggers, workflows, webhooks, and integrations.
-// Acyclic: never imports cosmos/tools/*, cosmos/tools.ts, cosmos/ui*.ts, cosmos/client.ts, or @oh-my-pi/*.
+/**
+ * @module cosmos/mutations/automation
+ * Shared mutation specifications for Cosmos skills, triggers, workflows,
+ * webhooks, and integration actions.
+ *
+ * Layer boundary: acyclic; never imports `cosmos/tools/*`, `cosmos/tools.ts`,
+ * `cosmos/ui*.ts`, `cosmos/client.ts`, or `@oh-my-pi/*`.
+ */
 
 import {
   CosmosApiError,
@@ -74,10 +80,12 @@ import {
   type PreparedCosmosMutation,
 } from "./types.ts";
 
+/** Raw parameter envelope validated inside `manageSkillsMutationSpec.prepare`. */
 export interface ManageSkillsInput {
   readonly params: Record<string, unknown>;
 }
 
+/** Discriminated result union returned by `manageSkillsMutationSpec`. */
 export type ManageSkillsResult =
   | { readonly action: "create"; readonly skill: CosmosSkill; readonly version?: CosmosSkillVersion }
   | { readonly action: "preview_import"; readonly preview: CosmosSkillImportPreview }
@@ -88,35 +96,42 @@ export type ManageSkillsResult =
       readonly version?: CosmosSkillVersion;
     };
 
+/** Raw parameter envelope validated inside `manageTriggersMutationSpec.prepare` (non-secret allowlist). */
 export interface ManageTriggersInput {
   readonly params: Record<string, unknown>;
 }
 
+/** Discriminated result union returned by `manageTriggersMutationSpec`. */
 export type ManageTriggersResult =
   | { readonly action: "create_event_source"; readonly eventSource: CosmosEventSource }
   | { readonly action: "patch_event_source"; readonly eventSource: CosmosEventSource }
   | { readonly action: "create_workflow"; readonly workflow: CosmosWorkflow }
   | { readonly action: "update_workflow"; readonly workflow: CosmosWorkflow };
 
+/** Raw parameter envelope for `manageWebhookMutationSpec`; `canShowSecret` gates one-time secret display in interactive TUI flows. */
 export interface ManageWebhookInput {
   readonly params: Record<string, unknown>;
   readonly canShowSecret?: () => boolean;
 }
 
+/** Discriminated result union returned by `manageWebhookMutationSpec`. */
 export type ManageWebhookResult =
   | { readonly action: "create"; readonly result: CreateWebhookResult }
   | { readonly action: "update"; readonly webhook: CosmosWebhook };
 
+/** Raw parameter envelope validated inside `invokeIntegrationMutationSpec.prepare` (`disconnect` is blocked). */
 export interface InvokeIntegrationInput {
   readonly params: Record<string, unknown>;
 }
 
+/** Result returned by `invokeIntegrationMutationSpec` for an advertised integration action. */
 export interface InvokeIntegrationResult {
   readonly integrationId: string;
   readonly kind: string;
   readonly result: InvokeIntegrationActionResult;
 }
 
+/** Known non-`unknown` event source type names derived from {@link COSMOS_EVENT_SOURCE_TYPE_CODE}. */
 export const KNOWN_EVENT_SOURCE_TYPES = Object.keys(COSMOS_EVENT_SOURCE_TYPE_CODE) as Array<
   Exclude<CosmosEventSourceType, "unknown">
 >;
@@ -387,6 +402,7 @@ function validateEventSourceType(raw: unknown): Exclude<CosmosEventSourceType, "
   return raw as Exclude<CosmosEventSourceType, "unknown">;
 }
 
+/** Validates a webhook type name against {@link COSMOS_WEBHOOK_TYPES}, optionally requiring API creatability. */
 export function validateWebhookType(raw: unknown, requireCreatable: boolean): CosmosWebhookType {
   if (typeof raw !== "string") {
     throw new Error("Invalid webhook type.");
@@ -613,6 +629,7 @@ async function prepareProposeSkillVersion(
   });
 }
 
+/** Shared mutation spec for skill creation, import preview, import, and version proposals. */
 export const manageSkillsMutationSpec: CosmosMutationSpec<ManageSkillsInput, ManageSkillsResult> = {
   channel: "shared",
   actionLabel: "Cosmos skill mutation",
@@ -904,6 +921,11 @@ async function prepareUpdateWorkflow(
   });
 }
 
+/**
+ * Shared mutation spec for event sources and workflows.
+ * Enforces strict per-type non-secret config allowlists; rejects secret-like keys and
+ * PagerDuty creation (which requires a TUI-only `routing_key`).
+ */
 export const manageTriggersMutationSpec: CosmosMutationSpec<ManageTriggersInput, ManageTriggersResult> = {
   channel: "shared",
   actionLabel: "Cosmos trigger mutation",
@@ -1028,6 +1050,10 @@ async function prepareUpdateWebhook(
   });
 }
 
+/**
+ * Shared mutation spec for webhook creation and updates.
+ * Blocks `set_secret` here because webhook secrets are TUI-only via `/cosmos webhooks set-secret`.
+ */
 export const manageWebhookMutationSpec: CosmosMutationSpec<ManageWebhookInput, ManageWebhookResult> = {
   channel: "shared",
   actionLabel: "Cosmos webhook mutation",
@@ -1044,6 +1070,10 @@ export const manageWebhookMutationSpec: CosmosMutationSpec<ManageWebhookInput, M
   },
 };
 
+/**
+ * Shared mutation spec for invoking an advertised integration action.
+ * Blocks `disconnect`, which must go through `cosmos_delete_resource` (`integration_disconnect`).
+ */
 export const invokeIntegrationMutationSpec: CosmosMutationSpec<
   InvokeIntegrationInput,
   InvokeIntegrationResult

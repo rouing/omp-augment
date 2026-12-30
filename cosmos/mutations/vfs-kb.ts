@@ -1,5 +1,11 @@
-// Shared mutation specs for VFS writes, local KB sync, and local file uploads.
-// Imports only leaf modules (no runtime import of tools/*, client.ts, tools.ts, or ui.ts).
+/**
+ * @module cosmos/mutations/vfs-kb
+ * Shared mutation specs for VFS writes, local KB sync, and local file uploads.
+ *
+ * Layer boundary: acyclic over `client-core`, `client/vfs-kb`, `format`,
+ * `kb-sync`, `tools-shared`, `types`, `uploads`, and `./types` (no runtime
+ * import of `tools/*`, `client.ts`, `tools.ts`, or `ui.ts`).
+ */
 
 import { createHash } from "node:crypto";
 
@@ -57,6 +63,11 @@ const UPLOAD_VISIBILITY_DISCLOSURE =
   "Anyone with the link may be able to open these files. Tenant-only links are not supported.";
 const MAX_KB_PLAN_DISCLOSED_PATHS = 20;
 
+/**
+ * Validated input union for `vfsWriteMutationSpec`.
+ * `commit_text.baseSeq` is `-1` for a new file or a positive safe integer (`0` rejected);
+ * `append_comment` never accepts comment kind `4` (`DELETED`).
+ */
 export type VfsWriteMutationInput =
   | {
       readonly action: "commit_text";
@@ -87,6 +98,7 @@ export type VfsWriteMutationInput =
       readonly event: CosmosVfsCommentInput;
     };
 
+/** Discriminated result returned by `vfsWriteMutationSpec` matching the requested `action`. */
 export type VfsWriteMutationResult =
   | {
       readonly action: "commit_text";
@@ -106,15 +118,22 @@ export type VfsWriteMutationResult =
       readonly event: CosmosVfsCommentEvent;
     };
 
+/** Filesystem confinement policy for local KB sync destinations (`confined` for LLM calls, `interactive` for TUI). */
 export type KbSyncRootPolicy =
   | { readonly kind: "confined"; readonly allowedRoot: string }
   | { readonly kind: "interactive" };
 
+/** Input for `syncKbMutationSpec`: target local directory and confinement policy. */
 export interface SyncKbMutationInput {
   readonly candidateDir: string;
   readonly rootPolicy: KbSyncRootPolicy;
 }
 
+/**
+ * Source channel for a VFS upload:
+ * - `llm_path`: confined path read from `cwd` via {@link readLocalFileForLlmUpload} (secret denylist enforced)
+ * - `interactive`: pre-read bytes supplied by the interactive TUI uploader
+ */
 export type VfsUploadSource =
   | {
       readonly kind: "llm_path";
@@ -127,10 +146,12 @@ export type VfsUploadSource =
       readonly prepared: PreparedUploadPayload;
     };
 
+/** Concurrency precondition for VFS uploads: explicit `baseSeq` (`-1` or `> 0`) or preflight `lookup`. */
 export type VfsUploadBaseSeq =
   | { readonly kind: "explicit"; readonly value: number }
   | { readonly kind: "lookup" };
 
+/** Input union for uploading a local file either as a hosted artifact or into a VFS scope. */
 export type UploadLocalFileMutationInput =
   | {
       readonly target: "hosted_artifact";
@@ -148,6 +169,7 @@ export type UploadLocalFileMutationInput =
       readonly modifiedBy: string;
     };
 
+/** Result union for `uploadLocalFileMutationSpec`, carrying `sizeBytes` and target-specific metadata. */
 export type UploadLocalFileMutationResult =
   | {
       readonly target: "hosted_artifact";
@@ -300,6 +322,11 @@ function parseAppendCommentInput(
   };
 }
 
+/**
+ * Validates raw `cosmos_vfs_write` parameters into a typed {@link VfsWriteMutationInput}.
+ * Rejects `baseSeq: 0` (must be `-1` for new files or a positive safe integer) and blocks
+ * comment kind 4 (`DELETED`), which belongs in `cosmos_delete_resource`.
+ */
 export function parseVfsWriteMutationInput(params: Record<string, unknown>): VfsWriteMutationInput {
   const action = params.action;
   if (action === "commit_text") {
@@ -443,6 +470,7 @@ function prepareVfsWrite(
   return prepareAppendComment(input, transport);
 }
 
+/** Shared mutation spec for VFS text commits, file identity creation, and non-delete comment events. */
 export const vfsWriteMutationSpec: CosmosMutationSpec<VfsWriteMutationInput, VfsWriteMutationResult> = {
   channel: "shared",
   actionLabel: "Cosmos VFS write",
@@ -451,6 +479,11 @@ export const vfsWriteMutationSpec: CosmosMutationSpec<VfsWriteMutationInput, Vfs
   },
 };
 
+/**
+ * Shared mutation spec for syncing a remote KB snapshot to a local directory.
+ * Enforces {@link KbSyncRootPolicy} confinement during preflight and aborts if the remote
+ * snapshot contains zero non-deleted files so local copies are never wiped.
+ */
 export const syncKbMutationSpec: CosmosMutationSpec<SyncKbMutationInput, CosmosKbLocalSyncResult> = {
   channel: "shared",
   actionLabel: "Cosmos KB sync",
@@ -506,6 +539,7 @@ export const syncKbMutationSpec: CosmosMutationSpec<SyncKbMutationInput, CosmosK
   },
 };
 
+/** Validates raw `cosmos_upload_local_file` parameters for hosted artifact or VFS uploads. */
 export function parseUploadLocalFileMutationInput(
   params: Record<string, unknown>,
   cwd: string | undefined,
@@ -636,6 +670,11 @@ async function prepareVfsUpload(
   });
 }
 
+/**
+ * Shared mutation spec for uploading local files to hosted artifacts or VFS.
+ * Rejects empty hosted-artifact uploads and discloses link-visibility semantics
+ * (`Anyone with the link may be able to open these files`) in the approval prompt.
+ */
 export const uploadLocalFileMutationSpec: CosmosMutationSpec<
   UploadLocalFileMutationInput,
   UploadLocalFileMutationResult
