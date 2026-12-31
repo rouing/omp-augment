@@ -53,6 +53,6 @@ export {
 export function registerCosmosTools<TSchema = unknown, TObject extends TSchema = TSchema>(
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime,
-): void {
-  registerCosmosToolsCore(pi, runtime, defaultCosmosTransportFactory);
+): CosmosToolDefinitionLike<TObject> {
+  return registerCosmosToolsCore(pi, runtime, defaultCosmosTransportFactory);
 }

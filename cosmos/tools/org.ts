@@ -20,7 +20,6 @@ import {
   type ManageOrgResult,
 } from "../mutations/org.ts";
 import {
-  MAX_METADATA_FIELD_CHARS,
   SINGLE_LINE_SCHEMA_PATTERN,
   assertAllowedKeys,
   budgetedIdLists,
@@ -31,7 +30,6 @@ import {
   cleanMetadata,
   clipNeutralized,
   makeJsonResult,
-  renderWithinBudget,
   singleLineIdSchema,
   type BudgetedReadPayload,
   type CosmosReadToolHandlerArgs,
@@ -43,127 +41,18 @@ import {
   MAX_ORG_DESCRIPTION_CHARS,
   MAX_ORG_NAME_CHARS,
   type CosmosGroup,
-  type CosmosGroupMember,
-  type CosmosProject,
   type CosmosSpace,
 } from "../types.ts";
+import {
+  buildProjectDetailPayload,
+  summarizeGroup,
+  summarizeGroupMember,
+  summarizeProject,
+} from "../read-projections.ts";
 import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const LIST_PROJECTS_KEYS = new Set(["projectId"]);
 const LIST_GROUPS_KEYS = new Set(["groupId"]);
-
-function buildSpaceItemPayload(space: CosmosSpace) {
-  return budgetedItemPayload(
-    { untrustedContentLabel: UNTRUSTED_SPACE_LABEL },
-    "space",
-    {
-      spaceId: cleanId(space.spaceId),
-      displayName: cleanMetadata(space.displayName, 120) ?? "",
-    },
-    (budget) => {
-      const pinned = capArrayByBudget(
-        space.pinnedExpertIds.map((id) => cleanId(id)),
-        Math.max(2, Math.floor(budget / 2)),
-      );
-      return {
-        spaceId: cleanId(space.spaceId),
-        displayName: cleanMetadata(space.displayName, MAX_ORG_NAME_CHARS) ?? "",
-        normalizedName: cleanMetadata(space.normalizedName, MAX_ORG_NAME_CHARS) ?? "",
-        slug: cleanId(space.slug),
-        createdBy: cleanId(space.createdBy),
-        createdAt: cleanMetadata(space.createdAt) ?? "",
-        updatedAt: cleanMetadata(space.updatedAt) ?? "",
-        pinnedExpertIds: pinned.items,
-        ...(pinned.omittedCount > 0 ? { pinnedExpertIdsOmittedCount: pinned.omittedCount } : {}),
-      };
-    },
-  );
-}
-
-function summarizeProject(project: CosmosProject, remainingChars: number) {
-  const maxDescChars = Math.min(200, Math.max(0, Math.floor(remainingChars / 4)));
-  return renderWithinBudget(MAX_ORG_NAME_CHARS + maxDescChars + 200, remainingChars, (budget) => ({
-    projectId: cleanId(project.projectId),
-    name: cleanMetadata(project.name, Math.min(MAX_ORG_NAME_CHARS, Math.max(1, budget))) ?? "",
-    description: clipNeutralized(project.description, Math.min(maxDescChars, Math.max(0, budget))),
-    createdBy: cleanId(project.createdBy),
-    createdAt: cleanMetadata(project.createdAt) ?? "",
-    updatedAt: cleanMetadata(project.updatedAt) ?? "",
-    agentCount: project.agents.length,
-  }));
-}
-
-function buildProjectDetailPayload(project: CosmosProject) {
-  return budgetedListPayload(
-    {
-      untrustedContentLabel: UNTRUSTED_PROJECT_LABEL,
-      projectId: cleanId(project.projectId),
-      name: cleanMetadata(project.name, MAX_ORG_NAME_CHARS) ?? "",
-      description: clipNeutralized(project.description, MAX_ORG_DESCRIPTION_CHARS),
-      createdBy: cleanId(project.createdBy),
-      createdAt: cleanMetadata(project.createdAt) ?? "",
-      updatedAt: cleanMetadata(project.updatedAt) ?? "",
-      agentCount: project.agents.length,
-    },
-    "agents",
-    project.agents,
-    (agent) => ({
-      agentId: cleanId(agent.agentId),
-      addedAt: cleanMetadata(agent.addedAt) ?? "",
-    }),
-  );
-}
-
-function summarizeGroup(group: CosmosGroup, remainingChars: number) {
-  const maxDescChars = Math.min(200, Math.max(0, Math.floor(remainingChars / 4)));
-  return renderWithinBudget(MAX_ORG_NAME_CHARS + maxDescChars + 200, remainingChars, (budget) => ({
-    groupId: cleanId(group.groupId),
-    name: cleanMetadata(group.name, Math.min(MAX_ORG_NAME_CHARS, Math.max(1, budget))) ?? "",
-    description: clipNeutralized(group.description, Math.min(maxDescChars, Math.max(0, budget))),
-    createdBy: cleanId(group.createdBy),
-    createdAt: cleanMetadata(group.createdAt) ?? "",
-    updatedAt: cleanMetadata(group.updatedAt) ?? "",
-  }));
-}
-
-function buildGroupItemPayload(group: CosmosGroup) {
-  return budgetedItemPayload(
-    { untrustedContentLabel: UNTRUSTED_GROUP_LABEL },
-    "group",
-    {
-      groupId: cleanId(group.groupId),
-      name: cleanMetadata(group.name, 120) ?? "",
-    },
-    (budget) => {
-      const descCap = Math.min(MAX_ORG_DESCRIPTION_CHARS, Math.max(0, Math.floor(budget / 2)));
-      return {
-        groupId: cleanId(group.groupId),
-        name: cleanMetadata(group.name, MAX_ORG_NAME_CHARS) ?? "",
-        description: clipNeutralized(group.description, descCap),
-        createdBy: cleanId(group.createdBy),
-        createdAt: cleanMetadata(group.createdAt) ?? "",
-        updatedAt: cleanMetadata(group.updatedAt) ?? "",
-      };
-    },
-  );
-}
-
-function summarizeGroupMember(member: CosmosGroupMember, remainingChars: number) {
-  return renderWithinBudget(MAX_METADATA_FIELD_CHARS * 6 + 200, remainingChars, (budget) => {
-    const cap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(1, budget));
-    return {
-      userId: cleanId(member.userId),
-      principalKind: member.principalKind,
-      email: cleanMetadata(member.email, cap) ?? "",
-      givenName: cleanMetadata(member.givenName, cap) ?? "",
-      familyName: cleanMetadata(member.familyName, cap) ?? "",
-      serviceName: cleanMetadata(member.serviceName, cap) ?? "",
-      addedAt: cleanMetadata(member.addedAt) ?? "",
-      addedBy: cleanId(member.addedBy),
-      addedByName: cleanMetadata(member.addedByName, cap) ?? "",
-    };
-  });
-}
 
 async function handleListProjects({
   params,
@@ -218,6 +107,56 @@ async function handleListGroups({
     "groups",
     res.groups,
     summarizeGroup,
+  );
+}
+
+function buildSpaceItemPayload(space: CosmosSpace) {
+  return budgetedItemPayload(
+    { untrustedContentLabel: UNTRUSTED_SPACE_LABEL },
+    "space",
+    {
+      spaceId: cleanId(space.spaceId),
+      displayName: cleanMetadata(space.displayName, 120) ?? "",
+    },
+    (budget) => {
+      const pinned = capArrayByBudget(
+        space.pinnedExpertIds.map((id) => cleanId(id)),
+        Math.max(2, Math.floor(budget / 2)),
+      );
+      return {
+        spaceId: cleanId(space.spaceId),
+        displayName: cleanMetadata(space.displayName, MAX_ORG_NAME_CHARS) ?? "",
+        normalizedName: cleanMetadata(space.normalizedName, MAX_ORG_NAME_CHARS) ?? "",
+        slug: cleanId(space.slug),
+        createdBy: cleanId(space.createdBy),
+        createdAt: cleanMetadata(space.createdAt) ?? "",
+        updatedAt: cleanMetadata(space.updatedAt) ?? "",
+        pinnedExpertIds: pinned.items,
+        ...(pinned.omittedCount > 0 ? { pinnedExpertIdsOmittedCount: pinned.omittedCount } : {}),
+      };
+    },
+  );
+}
+
+function buildGroupItemPayload(group: CosmosGroup) {
+  return budgetedItemPayload(
+    { untrustedContentLabel: UNTRUSTED_GROUP_LABEL },
+    "group",
+    {
+      groupId: cleanId(group.groupId),
+      name: cleanMetadata(group.name, 120) ?? "",
+    },
+    (budget) => {
+      const descCap = Math.min(MAX_ORG_DESCRIPTION_CHARS, Math.max(0, Math.floor(budget / 2)));
+      return {
+        groupId: cleanId(group.groupId),
+        name: cleanMetadata(group.name, MAX_ORG_NAME_CHARS) ?? "",
+        description: clipNeutralized(group.description, descCap),
+        createdBy: cleanId(group.createdBy),
+        createdAt: cleanMetadata(group.createdAt) ?? "",
+        updatedAt: cleanMetadata(group.updatedAt) ?? "",
+      };
+    },
   );
 }
 

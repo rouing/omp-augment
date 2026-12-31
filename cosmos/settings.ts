@@ -26,6 +26,7 @@ export interface CosmosSettings {
   enableDestructiveAdminTools: boolean;
   enableInfraNetworkTools: boolean;
   enableLocalFileUploadTool: boolean;
+  enableCosmosProtocol: boolean;
   hubShortcut: string;
   showStatusBar: boolean;
   transcriptMaxCharsPerBlock: number;
@@ -64,6 +65,7 @@ export const COSMOS_SETTINGS_SCHEMA = {
   enableDestructiveAdminTools: { type: "boolean", default: false },
   enableInfraNetworkTools: { type: "boolean", default: false },
   enableLocalFileUploadTool: { type: "boolean", default: false },
+  enableCosmosProtocol: { type: "boolean", default: true },
   hubShortcut: { type: "string", default: "alt+shift+a" },
   showStatusBar: { type: "boolean", default: true },
   transcriptMaxCharsPerBlock: { type: "number", default: 4000, min: 500, max: 20000, step: 500 },
@@ -84,6 +86,7 @@ export const DEFAULT_COSMOS_SETTINGS: Readonly<CosmosSettings> = Object.freeze({
   enableDestructiveAdminTools: COSMOS_SETTINGS_SCHEMA.enableDestructiveAdminTools.default,
   enableInfraNetworkTools: COSMOS_SETTINGS_SCHEMA.enableInfraNetworkTools.default,
   enableLocalFileUploadTool: COSMOS_SETTINGS_SCHEMA.enableLocalFileUploadTool.default,
+  enableCosmosProtocol: COSMOS_SETTINGS_SCHEMA.enableCosmosProtocol.default,
   hubShortcut: COSMOS_SETTINGS_SCHEMA.hubShortcut.default,
   showStatusBar: COSMOS_SETTINGS_SCHEMA.showStatusBar.default,
   transcriptMaxCharsPerBlock: COSMOS_SETTINGS_SCHEMA.transcriptMaxCharsPerBlock.default,
@@ -96,6 +99,7 @@ export const GLOBAL_ONLY_ENABLE_SETTINGS: ReadonlySet<keyof CosmosSettings> = ne
   "enableDestructiveAdminTools",
   "enableInfraNetworkTools",
   "enableLocalFileUploadTool",
+  "enableCosmosProtocol",
 ]);
 
 const SETTING_KEYS = Object.keys(COSMOS_SETTINGS_SCHEMA) as (keyof CosmosSettings)[];

@@ -142,6 +142,11 @@
         "default": false,
         "description": "Opt-in: expose approval-gated CWD-confined local file upload LLM tool (cosmos_upload_local_file)."
       },
+      "enableCosmosProtocol": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable read-only cosmos:// internal URL handler for main-session read, grep, glob, and completion. Global false is final; project overrides may only disable it."
+      },
       "hubShortcut": {
         "type": "string",
         "default": "alt+shift+a",

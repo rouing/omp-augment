@@ -10,11 +10,7 @@
 
 import { MAX_ENV_VAR_NAME_CHARS, requireNonNegativeSafeInt } from "../client-core.ts";
 import { getResidentVersion, listResidentVersions } from "../client/residents.ts";
-import {
-  APPROVAL_PAYLOAD_CAP_NOTE,
-  UNTRUSTED_RESIDENT_VERSION_LABEL,
-  clipTextToBudget,
-} from "../format.ts";
+import { APPROVAL_PAYLOAD_CAP_NOTE, UNTRUSTED_RESIDENT_VERSION_LABEL } from "../format.ts";
 import {
   manageExpertMutationSpec,
   manageResidentMutationSpec,
@@ -29,16 +25,10 @@ import {
   SINGLE_LINE_SCHEMA_PATTERN,
   budgetedItemPayload,
   budgetedListPayload,
-  capRecordForOutput,
-  cleanId,
-  cleanMetadata,
-  clipName,
   makeJsonResult,
   neutralizeText,
   parseOptionalLimit,
   renderWithinBudget,
-  sanitizeResidentOverridesForOutput,
-  sanitizeResidentPresenceForOutput,
   singleLineIdSchema,
   summarizeExpert,
   summarizeResident,
@@ -49,72 +39,11 @@ import {
   type CosmosToolsApiLike,
   type CosmosTypeBoxBuilderLike,
 } from "../tools-shared.ts";
-import type { CosmosResidentVersion } from "../types.ts";
+import { summarizeResidentVersion } from "../read-projections.ts";
 import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const CAPABILITY_SOURCE_VALUES = ["unspecified", "builtin_capabilities", "names"] as const;
 const EXPERT_OR_RESIDENT_SCOPES = ["TENANT", "USER"] as const;
-
-function summarizeResidentVersion(version: CosmosResidentVersion, maxTextChars: number) {
-  const cfg = version.config;
-  const name = cfg?.name !== undefined ? clipName(cfg.name, maxTextChars) : undefined;
-  const description =
-    cfg?.description !== undefined
-      ? clipTextToBudget(neutralizeText(cfg.description), maxTextChars)
-      : undefined;
-  const initialMessage =
-    cfg?.initialMessage !== undefined
-      ? clipTextToBudget(neutralizeText(cfg.initialMessage), maxTextChars)
-      : undefined;
-  const cappedTags =
-    cfg && Object.keys(cfg.tags).length > 0 ? capRecordForOutput(cfg.tags) : undefined;
-  return {
-    untrusted: true as const,
-    untrustedContentLabel: UNTRUSTED_RESIDENT_VERSION_LABEL,
-    resourceVersion: version.resourceVersion,
-    scope: version.scope,
-    ...(version.modifiedBy !== undefined ? { modifiedBy: cleanMetadata(version.modifiedBy) } : {}),
-    ...(version.modifiedAt !== undefined ? { modifiedAt: cleanMetadata(version.modifiedAt) } : {}),
-    ...(version.changeType !== undefined ? { changeType: cleanMetadata(version.changeType) } : {}),
-    ...(cfg
-      ? {
-          config: {
-            ...(name !== undefined
-              ? { name: name.text, ...(name.truncated ? { nameTruncated: true } : {}) }
-              : {}),
-            ...(cfg.expertId !== undefined ? { expertId: cleanId(cfg.expertId) ?? "" } : {}),
-            ...(description !== undefined
-              ? {
-                  description: description.text,
-                  ...(description.truncated ? { descriptionTruncated: true } : {}),
-                }
-              : {}),
-            ...(initialMessage !== undefined
-              ? {
-                  initialMessage: initialMessage.text,
-                  ...(initialMessage.truncated ? { initialMessageTruncated: true } : {}),
-                }
-              : {}),
-            ...(cfg.overrides !== undefined
-              ? { overrides: sanitizeResidentOverridesForOutput(cfg.overrides) }
-              : {}),
-            ...(cfg.presence !== undefined
-              ? { presence: sanitizeResidentPresenceForOutput(cfg.presence) }
-              : {}),
-            ...(cappedTags !== undefined ? { tags: cappedTags.record } : {}),
-            ...(cappedTags && cappedTags.omittedCount > 0
-              ? { tagsOmittedCount: cappedTags.omittedCount }
-              : {}),
-            ...(cappedTags && cappedTags.valuesClipped ? { tagsTruncated: true } : {}),
-            ...(cfg.runAsUserId !== undefined
-              ? { runAsUserId: cleanId(cfg.runAsUserId) ?? "" }
-              : {}),
-            ...(cfg.icon !== undefined ? { icon: cleanMetadata(cfg.icon) } : {}),
-          },
-        }
-      : {}),
-  };
-}
 
 async function handleListResidentVersions({
   params,

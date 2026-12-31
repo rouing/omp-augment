@@ -129,6 +129,7 @@ function isTypeOnlyExportStatement(text) {
 function extractRuntimeImports(fromRelFile, src) {
   const localDeps = new Set();
   const externalRuntimeDeps = new Set();
+  const staticExternalDeps = new Set();
   const matches = runAstGrepScan(AST_IMPORT_RULES, src);
 
   for (const match of matches) {
@@ -151,13 +152,45 @@ function extractRuntimeImports(fromRelFile, src) {
         localDeps.add(resolved);
       } else {
         externalRuntimeDeps.add(spec);
+        if (match.ruleId !== "dyn-import") staticExternalDeps.add(spec);
       }
     } else {
       externalRuntimeDeps.add(spec);
+      if (match.ruleId !== "dyn-import") staticExternalDeps.add(spec);
     }
   }
 
-  return { localDeps: [...localDeps].sort(), externalRuntimeDeps: [...externalRuntimeDeps].sort() };
+  return {
+    localDeps: [...localDeps].sort(),
+    externalRuntimeDeps: [...externalRuntimeDeps].sort(),
+    staticExternalDeps: [...staticExternalDeps].sort(),
+  };
+}
+
+const ALLOWED_RUNTIME_OMP_FILE = "protocol-router-adapter.ts";
+const ALLOWED_RUNTIME_OMP_SPECIFIER = "@oh-my-pi/pi-coding-agent/internal-urls";
+
+function isAllowedRuntimeOmpImport(relFile, specifier) {
+  return relFile === ALLOWED_RUNTIME_OMP_FILE && specifier === ALLOWED_RUNTIME_OMP_SPECIFIER;
+}
+
+function assertAllowedOmpImports(relFile, externalRuntimeDeps, staticExternalDeps) {
+  for (const ext of staticExternalDeps) {
+    if (ext.startsWith("@oh-my-pi/")) {
+      assert.fail(
+        `${relFile} must not statically import ${ext} (use import type or dynamic import)`,
+      );
+    }
+  }
+  for (const ext of externalRuntimeDeps) {
+    if (ext.startsWith("@oh-my-pi/")) {
+      assert.equal(
+        isAllowedRuntimeOmpImport(relFile, ext),
+        true,
+        `${relFile} must not runtime-import ${ext} (use import type only)`,
+      );
+    }
+  }
 }
 
 function findRuntimeCycles(graph) {
@@ -219,7 +252,10 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
 
   for (const relFile of files) {
     const src = fs.readFileSync(path.join(COSMOS_DIR, relFile), "utf8");
-    const { localDeps, externalRuntimeDeps } = extractRuntimeImports(relFile, src);
+    const { localDeps, externalRuntimeDeps, staticExternalDeps } = extractRuntimeImports(
+      relFile,
+      src,
+    );
     graph.set(relFile, localDeps);
 
     if (relFile === "redaction.ts") {
@@ -231,14 +267,9 @@ test("cosmos/architecture: recursive runtime import graph is acyclic and enforce
       );
     }
 
-    // Zero runtime @oh-my-pi/* imports inside cosmos/.
-    for (const ext of externalRuntimeDeps) {
-      assert.equal(
-        ext.startsWith("@oh-my-pi/"),
-        false,
-        `${relFile} must not runtime-import ${ext} (use import type only)`,
-      );
-    }
+    // Only protocol-router-adapter.ts may dynamically import @oh-my-pi/pi-coding-agent/internal-urls;
+    // static @oh-my-pi/* imports/re-exports are forbidden in every file.
+    assertAllowedOmpImports(relFile, externalRuntimeDeps, staticExternalDeps);
 
     // Leaf & domain modules must never runtime-import any top-level facade.
     const allowedForFile = allowedFacadeImporters.get(relFile) ?? new Set();
@@ -358,4 +389,85 @@ test("cosmos/architecture: ast-grep runtime import extraction handles Node strip
     ["b.ts", extractRuntimeImports("b.ts", srcB).localDeps],
   ]);
   assert.deepEqual(findRuntimeCycles(graph), ["a.ts", "b.ts", "a.ts"]);
+
+  assert.equal(
+    isAllowedRuntimeOmpImport(
+      "protocol-router-adapter.ts",
+      "@oh-my-pi/pi-coding-agent/internal-urls",
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedRuntimeOmpImport("protocol.ts", "@oh-my-pi/pi-coding-agent/internal-urls"),
+    false,
+  );
+  assert.equal(
+    isAllowedRuntimeOmpImport("index.ts", "@oh-my-pi/pi-coding-agent/internal-urls"),
+    false,
+  );
+  assert.equal(
+    isAllowedRuntimeOmpImport(
+      "tools/protocol-router-adapter.ts",
+      "@oh-my-pi/pi-coding-agent/internal-urls",
+    ),
+    false,
+  );
+  assert.equal(
+    isAllowedRuntimeOmpImport("protocol-router-adapter.ts", "@oh-my-pi/pi-coding-agent"),
+    false,
+  );
+  assert.equal(
+    isAllowedRuntimeOmpImport("protocol-router-adapter.ts", "@oh-my-pi/pi-natives"),
+    false,
+  );
+  assert.equal(
+    isAllowedRuntimeOmpImport(
+      "protocol-router-adapter.ts",
+      "@oh-my-pi/pi-coding-agent/internal-urls/extra",
+    ),
+    false,
+  );
+
+  // Permitted subpath: static import/re-export forms must be reported in staticExternalDeps and rejected;
+  // dynamic import() must stay out of staticExternalDeps and pass only for protocol-router-adapter.ts.
+  const staticFixtures = [
+    `import * as x from "${ALLOWED_RUNTIME_OMP_SPECIFIER}";`,
+    `import "${ALLOWED_RUNTIME_OMP_SPECIFIER}";`,
+    `export { a } from "${ALLOWED_RUNTIME_OMP_SPECIFIER}";`,
+  ];
+  for (const src of staticFixtures) {
+    const parsed = extractRuntimeImports(ALLOWED_RUNTIME_OMP_FILE, src);
+    assert.deepEqual(parsed.staticExternalDeps, [ALLOWED_RUNTIME_OMP_SPECIFIER], src);
+    assert.deepEqual(parsed.externalRuntimeDeps, [ALLOWED_RUNTIME_OMP_SPECIFIER], src);
+    assert.throws(
+      () =>
+        assertAllowedOmpImports(
+          ALLOWED_RUNTIME_OMP_FILE,
+          parsed.externalRuntimeDeps,
+          parsed.staticExternalDeps,
+        ),
+      /must not statically import/,
+      src,
+    );
+  }
+  const dynFixture = `const load = () => import("${ALLOWED_RUNTIME_OMP_SPECIFIER}");`;
+  const dynParsed = extractRuntimeImports(ALLOWED_RUNTIME_OMP_FILE, dynFixture);
+  assert.deepEqual(dynParsed.staticExternalDeps, []);
+  assert.deepEqual(dynParsed.externalRuntimeDeps, [ALLOWED_RUNTIME_OMP_SPECIFIER]);
+  assert.doesNotThrow(() =>
+    assertAllowedOmpImports(
+      ALLOWED_RUNTIME_OMP_FILE,
+      dynParsed.externalRuntimeDeps,
+      dynParsed.staticExternalDeps,
+    ),
+  );
+  assert.throws(
+    () =>
+      assertAllowedOmpImports(
+        "protocol.ts",
+        dynParsed.externalRuntimeDeps,
+        dynParsed.staticExternalDeps,
+      ),
+    /must not runtime-import/,
+  );
 });

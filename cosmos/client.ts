@@ -46,6 +46,8 @@ export interface CosmosTransportOptions {
   sessionId?: string;
   /** Base exponential backoff delay in milliseconds between retries; defaults to `DEFAULT_RETRY_BASE_DELAY_MS`. */
   retryBaseDelayMs?: number;
+  /** Optional per-HTTP-attempt concurrency/budget gate; resolves to an idempotent release function. */
+  acquireAttempt?: (signal?: AbortSignal) => Promise<() => void>;
 }
 
 const SUPPRESSED_CLASSIFIER_MAX_BYTES = 4_096;
@@ -114,6 +116,7 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
   const userAgent = options.userAgent ?? AUGMENT_USER_AGENT;
   const sessionId = options.sessionId ?? randomUUID();
   const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+  const acquireAttempt = options.acquireAttempt;
 
   const postRaw = async (
     endpoint: string,
@@ -172,29 +175,34 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
           }
         }
       }
-      const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
-      const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
-      const headers: Record<string, string> = {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": opts.contentType ?? "application/json",
-        "User-Agent": userAgent,
-        "x-request-id": randomUUID(),
-        "x-request-session-id": sessionId,
-      };
-      if (opts.accept) headers.Accept = opts.accept;
-      const init: RequestInit & { duplex?: "half" } = {
-        method: "POST",
-        redirect: "error",
-        signal,
-        headers,
-        body,
-      };
-      if (opts.duplex) init.duplex = opts.duplex;
-
+      const releaseAttempt = acquireAttempt ? await acquireAttempt(callerSignal) : undefined;
+      let timeoutSignal: AbortSignal | undefined;
+      let fetchStarted = false;
       let response: Response;
       let rawErrorText = "";
       let responseBytes: Uint8Array = new Uint8Array(0);
       try {
+        timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+        const signal = callerSignal
+          ? AbortSignal.any([callerSignal, timeoutSignal])
+          : timeoutSignal;
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": opts.contentType ?? "application/json",
+          "User-Agent": userAgent,
+          "x-request-id": randomUUID(),
+          "x-request-session-id": sessionId,
+        };
+        if (opts.accept) headers.Accept = opts.accept;
+        const init: RequestInit & { duplex?: "half" } = {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers,
+          body,
+        };
+        if (opts.duplex) init.duplex = opts.duplex;
+        fetchStarted = true;
         response = await fetchImpl(url, init);
         if (!response.ok) {
           const retryAfter =
@@ -244,11 +252,12 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
           );
         }
       } catch (err) {
+        if (!fetchStarted) throw err;
         if (err instanceof CosmosApiError) throw err;
         if (callerSignal?.aborted) throw makeAbortedError(endpoint);
         const detail =
           err instanceof Error ? sanitizeErrorSnippet(err.message, accessToken) : "network error";
-        const isTimeout = timeoutSignal.aborted;
+        const isTimeout = timeoutSignal?.aborted === true;
         const transportErr = new CosmosApiError({
           message: isTimeout
             ? `Cosmos request timed out after ${effectiveTimeoutMs}ms (${endpoint}).`
@@ -260,6 +269,8 @@ export function createCosmosTransport(options: CosmosTransportOptions): CosmosTr
         });
         if (attempt < maxRetries) continue;
         throw transportErr;
+      } finally {
+        releaseAttempt?.();
       }
 
       if (!response.ok) {

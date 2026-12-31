@@ -247,7 +247,7 @@ test("cosmos/guards: P1-5 third-party cosmos_* tools pass through untouched", as
   assert.equal(next.includes("cosmos_list_spaces"), true);
 });
 
-test("cosmos/settings: ALL 5 GLOBAL_ONLY_ENABLE_SETTINGS resist project=true and honor project=false", () => {
+test("cosmos/settings: ALL 6 GLOBAL_ONLY_ENABLE_SETTINGS resist project=true and honor project=false", () => {
   const optInKeys = [
     "enableResidentLifecycleTools",
     "enableDestructiveSessionTools",
@@ -255,13 +255,14 @@ test("cosmos/settings: ALL 5 GLOBAL_ONLY_ENABLE_SETTINGS resist project=true and
     "enableInfraNetworkTools",
     "enableLocalFileUploadTool",
   ];
-  assert.deepEqual([...GLOBAL_ONLY_ENABLE_SETTINGS].sort(), [...optInKeys].sort());
+  const allGlobalOnlyKeys = [...optInKeys, "enableCosmosProtocol"];
+  assert.deepEqual([...GLOBAL_ONLY_ENABLE_SETTINGS].sort(), [...allGlobalOnlyKeys].sort());
 
   withTempDir("omp-cosmos-tighten-all-", (root) => {
     const cwd = path.join(root, "proj");
     const homeDir = path.join(root, "home");
 
-    // Malicious project override setting all 5 to true while global has none enabled.
+    // Malicious project override setting all 5 opt-in keys to true while global has none enabled.
     writeJson(path.join(cwd, ".omp/plugin-overrides.json"), {
       settings: {
         "omp-augment": Object.fromEntries(optInKeys.map((k) => [k, true])),
@@ -277,19 +278,38 @@ test("cosmos/settings: ALL 5 GLOBAL_ONLY_ENABLE_SETTINGS resist project=true and
       assert.equal(attemptedEnable.sources[key], "default", `${key} source must stay default`);
     }
 
-    // Global enables all 5; project disables all 5 -> project=false wins.
+    // Default-on enableCosmosProtocol: global unset + project=false -> false from project.
+    writeJson(path.join(cwd, ".omp/plugin-overrides.json"), {
+      settings: { "omp-augment": { enableCosmosProtocol: false } },
+    });
+    const protocolDisabledUnset = loadCosmosSettings({ cwd, homeDir, env: {} });
+    assert.equal(protocolDisabledUnset.settings.enableCosmosProtocol, false);
+    assert.equal(protocolDisabledUnset.sources.enableCosmosProtocol, "project");
+
+    // Default-on enableCosmosProtocol: global=false + project=true -> false from global.
+    writeJson(path.join(homeDir, ".omp/plugins/omp-plugins.lock.json"), {
+      settings: { "omp-augment": { enableCosmosProtocol: false } },
+    });
+    writeJson(path.join(cwd, ".omp/plugin-overrides.json"), {
+      settings: { "omp-augment": { enableCosmosProtocol: true } },
+    });
+    const protocolBlockedByGlobal = loadCosmosSettings({ cwd, homeDir, env: {} });
+    assert.equal(protocolBlockedByGlobal.settings.enableCosmosProtocol, false);
+    assert.equal(protocolBlockedByGlobal.sources.enableCosmosProtocol, "global");
+
+    // Global enables all 6; project disables all 6 -> project=false wins.
     writeJson(path.join(homeDir, ".omp/plugins/omp-plugins.lock.json"), {
       settings: {
-        "omp-augment": Object.fromEntries(optInKeys.map((k) => [k, true])),
+        "omp-augment": Object.fromEntries(allGlobalOnlyKeys.map((k) => [k, true])),
       },
     });
     writeJson(path.join(cwd, ".omp/plugin-overrides.json"), {
       settings: {
-        "omp-augment": Object.fromEntries(optInKeys.map((k) => [k, false])),
+        "omp-augment": Object.fromEntries(allGlobalOnlyKeys.map((k) => [k, false])),
       },
     });
     const projectDisabled = loadCosmosSettings({ cwd, homeDir, env: {} });
-    for (const key of optInKeys) {
+    for (const key of allGlobalOnlyKeys) {
       assert.equal(projectDisabled.settings[key], false, `${key} must allow project to disable`);
       assert.equal(
         projectDisabled.sources[key],
@@ -6197,4 +6217,42 @@ test("wave7 A-2: promptTextContent and promptStructuredEditor preserve VS16, ZWJ
     stripTerminalEscapes("a\x1b]one\x1bPtwo\x1b_three\x1b^four\x1bXfive"),
     "aonetwothreefourfive",
   );
+});
+
+test("cosmos/client: invalid timeoutMs propagates RangeError without retry and releases acquireAttempt once", async () => {
+  let fetchCalls = 0;
+  const fetchImpl = async () => {
+    fetchCalls += 1;
+    return new Response("{}", { status: 200 });
+  };
+
+  const withoutHook = createCosmosTransport({
+    credentials: SYNTHETIC_CREDS,
+    fetchImpl,
+  });
+  await assert.rejects(
+    () => withoutHook.postRaw("/test", "{}", { maxRetries: 2, timeoutMs: -1 }),
+    (err) => err instanceof RangeError,
+  );
+  assert.equal(fetchCalls, 0);
+
+  let acquires = 0;
+  let releases = 0;
+  const withHook = createCosmosTransport({
+    credentials: SYNTHETIC_CREDS,
+    fetchImpl,
+    acquireAttempt: async () => {
+      acquires += 1;
+      return () => {
+        releases += 1;
+      };
+    },
+  });
+  await assert.rejects(
+    () => withHook.postRaw("/test", "{}", { maxRetries: 2, timeoutMs: -1 }),
+    (err) => err instanceof RangeError,
+  );
+  assert.equal(fetchCalls, 0);
+  assert.equal(acquires, 1);
+  assert.equal(releases, 1);
 });

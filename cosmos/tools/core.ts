@@ -94,6 +94,7 @@ import {
   type CosmosMutatingToolRegistrar,
   type CosmosMutatingToolSpec,
   type CosmosReadToolRegistrar,
+  type CosmosToolDefinitionLike,
   type CosmosToolResult,
   type CosmosToolUpdatePayload,
   type CosmosToolsApiLike,
@@ -415,9 +416,10 @@ function createReadToolRegistrar<TSchema, TObject extends TSchema>(
     ctx: CosmosExtensionContextLike,
     settings: CosmosSettings,
   ) => Promise<CosmosTransport>,
+  onRegistered?: (definition: CosmosToolDefinitionLike<TObject>) => void,
 ): CosmosReadToolRegistrar<TObject> {
   return (spec) => {
-    pi.registerTool({
+    const definition: CosmosToolDefinitionLike<TObject> = {
       name: spec.name,
       label: spec.label,
       description: spec.description,
@@ -444,7 +446,9 @@ function createReadToolRegistrar<TSchema, TObject extends TSchema>(
           return makeErrorResult(formatErrorMessage(err));
         }
       },
-    });
+    };
+    pi.registerTool(definition);
+    onRegistered?.(definition);
   };
 }
 
@@ -1353,11 +1357,14 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
   pi: CosmosToolsApiLike<TSchema, TObject>,
   runtime: CosmosToolsRuntime,
   defaultTransportFactory: CosmosDefaultTransportFactory,
-): void {
+): CosmosToolDefinitionLike<TObject> {
   const { Type } = pi.typebox;
   const { loadSettings, getTransport } = resolveRuntimeHelpers(runtime, defaultTransportFactory);
   const finishCreatedSession = createFinishCreatedSession(pi, runtime);
-  const registerReadTool = createReadToolRegistrar(pi, loadSettings, getTransport);
+  let ownListSessionsDefinition: CosmosToolDefinitionLike<TObject> | undefined;
+  const registerReadTool = createReadToolRegistrar(pi, loadSettings, getTransport, (def) => {
+    if (def.name === "cosmos_list_sessions") ownListSessionsDefinition = def;
+  });
   const registerMutatingTool = createMutatingToolRegistrar(pi, runtime, loadSettings, getTransport);
 
   registerListSpacesTool(Type, registerReadTool);
@@ -1389,4 +1396,8 @@ export function registerCosmosToolsCore<TSchema = unknown, TObject extends TSche
   registerCosmosAutomationTools(pi, opsDeps);
   registerCosmosEnvNetTools(pi, opsDeps);
   registerCosmosOrgTools(pi, opsDeps);
+  if (!ownListSessionsDefinition) {
+    throw new Error("Failed to capture cosmos_list_sessions tool definition during registration.");
+  }
+  return ownListSessionsDefinition;
 }

@@ -7,7 +7,6 @@
  * (no runtime import of `client.ts`, `tools.ts`, or `ui.ts`).
  */
 
-import { REDACTED_VALUE } from "../client-core.ts";
 import {
   getWebhook,
   getWebhookSetupInstructions,
@@ -27,7 +26,6 @@ import {
   UNTRUSTED_TRIGGER_HEADER,
   UNTRUSTED_WEBHOOK_LABEL,
   UNTRUSTED_WORKFLOW_LABEL,
-  canonicalizeForDisplay,
   cleanOneLine,
   clipTextToBudget,
 } from "../format.ts";
@@ -48,7 +46,6 @@ import {
   MAX_METADATA_FIELD_CHARS,
   SINGLE_LINE_SCHEMA_PATTERN,
   boundedUrl,
-  budgetedFramedPayload,
   budgetedItemPayload,
   budgetedListPayload,
   capArrayByBudget,
@@ -73,236 +70,18 @@ import {
   type CosmosToolResult,
   type CosmosToolsApiLike,
 } from "../tools-shared.ts";
-import type {
-  CosmosIntegration,
-  CosmosSkillCheck,
-  CosmosSkillVersion,
-  CosmosSlackChannel,
-  CosmosWebhook,
-  CosmosWebhookSetupInstructions,
-  CosmosWorkflow,
-  ListIntegrationsResult,
-  ListSlackChannelsResult,
-} from "../types.ts";
+import type { CosmosSkillCheck, CosmosSkillVersion } from "../types.ts";
 import { hasEphemeralSecretDisplay, showEphemeralSecretOnce } from "../ui-core.ts";
+import {
+  buildIntegrationsWithSlackPayload,
+  summarizeIntegration,
+  summarizeSetupInstructions,
+  summarizeWebhook,
+  summarizeWorkflow,
+} from "../read-projections.ts";
 import type { CosmosOpsToolsDeps } from "./ops.ts";
 
 const MAX_SLACK_CHANNEL_LIMIT = 200;
-
-// --- Budgeted untrusted summarizers ---
-
-function summarizeWorkflow(wf: CosmosWorkflow, budget: number) {
-  const name = clipName(wf.name, MAX_METADATA_FIELD_CHARS);
-  const slug = cleanId(wf.slug);
-  const actorUserId = cleanId(wf.actorUserId);
-  const createdAt = cleanMetadata(wf.createdAt);
-  const updatedAt = cleanMetadata(wf.updatedAt);
-  const description =
-    wf.description !== undefined
-      ? clipTextToBudget(neutralizeText(wf.description), budget)
-      : undefined;
-  const initialInstructions =
-    wf.initialInstructions !== undefined
-      ? clipTextToBudget(neutralizeText(wf.initialInstructions), budget)
-      : undefined;
-  const rawFilter =
-    wf.eventFilter !== undefined
-      ? neutralizeText(JSON.stringify(canonicalizeForDisplay(wf.eventFilter)) ?? "{}")
-      : undefined;
-  const eventFilter = rawFilter !== undefined ? clipTextToBudget(rawFilter, budget) : undefined;
-  return {
-    untrusted: true as const,
-    untrustedContentLabel: UNTRUSTED_WORKFLOW_LABEL,
-    workflowId: cleanId(wf.workflowId),
-    ...(slug !== undefined ? { slug } : {}),
-    eventSourceId: cleanId(wf.eventSourceId),
-    name: name.text,
-    ...(name.truncated ? { nameTruncated: true } : {}),
-    enabled: wf.enabled,
-    expertId: cleanId(wf.expertId),
-    ...(actorUserId !== undefined ? { actorUserId } : {}),
-    ...(wf.overrideAutoCleanupOnIdle !== undefined
-      ? { overrideAutoCleanupOnIdle: wf.overrideAutoCleanupOnIdle }
-      : {}),
-    ...(wf.perMinuteCreateAgentLimit !== undefined
-      ? { perMinuteCreateAgentLimit: wf.perMinuteCreateAgentLimit }
-      : {}),
-    ...(wf.resourceVersion !== undefined ? { resourceVersion: wf.resourceVersion } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    ...(updatedAt !== undefined ? { updatedAt } : {}),
-    ...(description !== undefined
-      ? {
-          description: description.text,
-          ...(description.truncated ? { descriptionTruncated: true } : {}),
-        }
-      : {}),
-    ...(initialInstructions !== undefined
-      ? {
-          initialInstructions: initialInstructions.text,
-          ...(initialInstructions.truncated ? { initialInstructionsTruncated: true } : {}),
-        }
-      : {}),
-    ...(eventFilter !== undefined
-      ? {
-          eventFilter: eventFilter.text,
-          ...(eventFilter.truncated ? { eventFilterTruncated: true } : {}),
-        }
-      : {}),
-  };
-}
-
-// Strict allowlisted webhook summary — never exposes secret or raw.
-function summarizeWebhook(webhook: CosmosWebhook, budget: number) {
-  const description =
-    webhook.description !== undefined
-      ? clipTextToBudget(neutralizeText(webhook.description), budget)
-      : undefined;
-  const url = webhook.url !== undefined ? boundedUrl(webhook.url) : undefined;
-  const userId = cleanId(webhook.userId);
-  const tenantId = cleanId(webhook.tenantId);
-  const createdAt = cleanMetadata(webhook.createdAt);
-  const headers = capArrayByBudget(
-    webhook.capturedHeaders.map((h) => cleanMetadata(h) ?? ""),
-    budget,
-  );
-  return {
-    untrusted: true as const,
-    untrustedContentLabel: UNTRUSTED_WEBHOOK_LABEL,
-    webhookId: cleanId(webhook.webhookId),
-    type: webhook.type,
-    active: webhook.active,
-    ...(url !== undefined ? { url } : {}),
-    ...(description !== undefined
-      ? {
-          description: description.text,
-          ...(description.truncated ? { descriptionTruncated: true } : {}),
-        }
-      : {}),
-    ...(userId !== undefined ? { userId } : {}),
-    ...(tenantId !== undefined ? { tenantId } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    capturedHeaders: headers.items,
-    ...(headers.omittedCount > 0 ? { capturedHeadersOmittedCount: headers.omittedCount } : {}),
-  };
-}
-
-// Redacts secret-marked setup instruction fields defensively even though client pre-redacts them.
-function summarizeSetupInstructions(instructions: CosmosWebhookSetupInstructions, budget: number) {
-  const steps = collectWithinBudget(instructions.steps, Math.max(2, budget), (step, rem) => {
-    const title = cleanMetadata(step.title) ?? "";
-    const body = clipTextToBudget(neutralizeText(step.bodyMarkdown), Math.max(0, rem));
-    return { title, bodyMarkdown: body.text, ...(body.truncated ? { bodyTruncated: true } : {}) };
-  });
-  const fields = collectWithinBudget(instructions.fields, Math.max(2, budget), (field, rem) => {
-    const label = cleanMetadata(field.label) ?? "";
-    if (field.secret || field.valueKind === "secret") {
-      return {
-        label,
-        value: REDACTED_VALUE,
-        valueKind: field.valueKind,
-        literalValue: REDACTED_VALUE,
-        secret: true,
-      };
-    }
-    const value = clipTextToBudget(neutralizeText(field.value), Math.max(0, rem));
-    const literalValue = clipTextToBudget(neutralizeText(field.literalValue), Math.max(0, rem));
-    return {
-      label,
-      value: value.text,
-      valueKind: field.valueKind,
-      literalValue: literalValue.text,
-      secret: false,
-      ...(value.truncated || literalValue.truncated ? { valueTruncated: true } : {}),
-    };
-  });
-  return {
-    secretSource: instructions.secretSource,
-    webhookUrl: boundedUrl(instructions.webhookUrl),
-    steps: steps.items,
-    ...(steps.omittedCount > 0 ? { stepsOmittedCount: steps.omittedCount } : {}),
-    fields: fields.items,
-    ...(fields.omittedCount > 0 ? { fieldsOmittedCount: fields.omittedCount } : {}),
-  };
-}
-
-function summarizeIntegration(integration: CosmosIntegration, budget: number) {
-  const label = clipName(integration.label, MAX_METADATA_FIELD_CHARS);
-  const description = clipTextToBudget(neutralizeText(integration.description), budget);
-  const details = collectWithinBudget(integration.details, Math.max(2, budget), (detail, rem) => ({
-    key: cleanMetadata(detail.key) ?? "",
-    label: cleanMetadata(detail.label) ?? "",
-    value: clipTextToBudget(neutralizeText(detail.value), Math.max(0, rem)).text,
-  }));
-  const actions = collectWithinBudget(integration.actions, Math.max(2, budget), (action) => ({
-    kind: cleanMetadata(action.kind) ?? "",
-    label: cleanMetadata(action.label) ?? "",
-    url: boundedUrl(action.url),
-  }));
-  return {
-    untrusted: true as const,
-    untrustedContentLabel: UNTRUSTED_INTEGRATION_LABEL,
-    id: cleanId(integration.id),
-    label: label.text,
-    ...(label.truncated ? { labelTruncated: true } : {}),
-    description: description.text,
-    ...(description.truncated ? { descriptionTruncated: true } : {}),
-    connected: integration.connected,
-    statusKind: cleanMetadata(integration.statusKind) ?? "",
-    statusLabel: cleanMetadata(integration.statusLabel) ?? "",
-    details: details.items,
-    ...(details.omittedCount > 0 ? { detailsOmittedCount: details.omittedCount } : {}),
-    actions: actions.items,
-    ...(actions.omittedCount > 0 ? { actionsOmittedCount: actions.omittedCount } : {}),
-    ...(integration.rejectedActionCount > 0
-      ? { rejectedActionCount: integration.rejectedActionCount }
-      : {}),
-  };
-}
-
-function summarizeSlackChannel(channel: CosmosSlackChannel) {
-  const name = clipName(channel.name, MAX_METADATA_FIELD_CHARS);
-  return {
-    id: cleanId(channel.id),
-    name: name.text,
-    ...(name.truncated ? { nameTruncated: true } : {}),
-    isPrivate: channel.isPrivate,
-    isMember: channel.isMember,
-  };
-}
-
-function summarizeSkillCheck(check: CosmosSkillCheck, budget: number) {
-  return {
-    name: cleanMetadata(check.name) ?? "",
-    status: cleanMetadata(check.status) ?? "",
-    ...(check.message !== undefined
-      ? { message: clipTextToBudget(neutralizeText(check.message), budget).text }
-      : {}),
-  };
-}
-
-function summarizeSkillVersion(version: CosmosSkillVersion | undefined, budget: number) {
-  if (!version) return undefined;
-  const checks = collectWithinBudget(version.checks, Math.max(2, budget), (c, rem) =>
-    summarizeSkillCheck(c, rem),
-  );
-  const changeNote =
-    version.changeNote !== undefined
-      ? clipTextToBudget(neutralizeText(version.changeNote), budget)
-      : undefined;
-  return {
-    number: version.number,
-    state: version.state,
-    ...(changeNote !== undefined
-      ? {
-          changeNote: changeNote.text,
-          ...(changeNote.truncated ? { changeNoteTruncated: true } : {}),
-        }
-      : {}),
-    fileCount: version.fileCount,
-    checks: checks.items,
-    ...(checks.omittedCount > 0 ? { checksOmittedCount: checks.omittedCount } : {}),
-  };
-}
 
 // --- Read Tool Handlers ---
 
@@ -421,88 +200,6 @@ async function handleListWebhooks({
   );
 }
 
-function buildIntegrationsWithSlackPayload(
-  res: ListIntegrationsResult,
-  slackRes: ListSlackChannelsResult,
-  maxPerBlock: number,
-): BudgetedReadPayload {
-  const nextCursor = cleanId(slackRes.nextCursor);
-  const slackError = clipNeutralized(slackRes.error, MAX_METADATA_FIELD_CHARS);
-  return budgetedFramedPayload((maxChars) => {
-    const envelope = {
-      untrustedContentLabel: UNTRUSTED_INTEGRATION_LABEL,
-      ...(res.unavailable ? { unavailable: true } : {}),
-    };
-    const probe = {
-      untrusted: true as const,
-      ...envelope,
-      integrations: [],
-      ...(res.integrations.length > 0
-        ? { truncated: true as const, omittedCount: res.integrations.length }
-        : {}),
-      slackChannels: {
-        channels: [],
-        nextCursor,
-        error: slackError,
-        ...(slackRes.channels.length > 0
-          ? { truncated: true as const, omittedCount: slackRes.channels.length }
-          : {}),
-      },
-    };
-    const overhead = JSON.stringify(probe).length;
-    if (overhead > maxChars) {
-      return {
-        ...envelope,
-        integrations: [],
-        ...(res.integrations.length > 0
-          ? { truncated: true as const, omittedCount: res.integrations.length }
-          : {}),
-        slackChannels: {
-          channels: [],
-          nextCursor: "",
-          error: "",
-          ...(slackRes.channels.length > 0
-            ? { truncated: true as const, omittedCount: slackRes.channels.length }
-            : {}),
-        },
-      };
-    }
-    const sharedBudget = maxChars - overhead + 4;
-    const integrationsCollected = collectWithinBudget(
-      res.integrations,
-      Math.max(2, Math.floor(sharedBudget / 2)),
-      (integration, remaining) =>
-        renderWithinBudget(maxPerBlock, remaining, (budget) =>
-          summarizeIntegration(integration, budget),
-        ),
-    );
-    const slackBudget = Math.max(
-      2,
-      sharedBudget - JSON.stringify(integrationsCollected.items).length,
-    );
-    const slackCollected = collectWithinBudget(
-      slackRes.channels,
-      slackBudget,
-      summarizeSlackChannel,
-    );
-    return {
-      ...envelope,
-      integrations: integrationsCollected.items,
-      ...(integrationsCollected.omittedCount > 0
-        ? { truncated: true as const, omittedCount: integrationsCollected.omittedCount }
-        : {}),
-      slackChannels: {
-        channels: slackCollected.items,
-        nextCursor,
-        error: slackError,
-        ...(slackCollected.omittedCount > 0
-          ? { truncated: true as const, omittedCount: slackCollected.omittedCount }
-          : {}),
-      },
-    };
-  }, MAX_TRANSCRIPT_TOTAL_CHARS);
-}
-
 async function handleListIntegrations({
   params,
   signal,
@@ -539,6 +236,40 @@ async function handleListIntegrations({
 }
 
 // --- Mutation Result Presenters ---
+
+function summarizeSkillCheck(check: CosmosSkillCheck, budget: number) {
+  return {
+    name: cleanMetadata(check.name) ?? "",
+    status: cleanMetadata(check.status) ?? "",
+    ...(check.message !== undefined
+      ? { message: clipTextToBudget(neutralizeText(check.message), budget).text }
+      : {}),
+  };
+}
+
+function summarizeSkillVersion(version: CosmosSkillVersion | undefined, budget: number) {
+  if (!version) return undefined;
+  const checks = collectWithinBudget(version.checks, Math.max(2, budget), (c, rem) =>
+    summarizeSkillCheck(c, rem),
+  );
+  const changeNote =
+    version.changeNote !== undefined
+      ? clipTextToBudget(neutralizeText(version.changeNote), budget)
+      : undefined;
+  return {
+    number: version.number,
+    state: version.state,
+    ...(changeNote !== undefined
+      ? {
+          changeNote: changeNote.text,
+          ...(changeNote.truncated ? { changeNoteTruncated: true } : {}),
+        }
+      : {}),
+    fileCount: version.fileCount,
+    checks: checks.items,
+    ...(checks.omittedCount > 0 ? { checksOmittedCount: checks.omittedCount } : {}),
+  };
+}
 
 function presentManageSkillsResult(result: ManageSkillsResult): CosmosToolResult {
   switch (result.action) {

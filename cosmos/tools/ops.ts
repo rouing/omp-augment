@@ -25,9 +25,6 @@ import {
   UNTRUSTED_EXPERT_LABEL,
   UNTRUSTED_SKILL_HEADER,
   UNTRUSTED_TRIGGER_HEADER,
-  clipTextToBudget,
-  formatUntrustedEventPayload,
-  formatUntrustedSkillFiles,
 } from "../format.ts";
 import {
   archiveSessionMutationSpec,
@@ -53,14 +50,10 @@ import {
   budgetedItemPayload,
   budgetedListPayload,
   capArrayByBudget,
-  capStringArrayForOutput,
   clampInteger,
   cleanId,
-  cleanMetadata,
   cleanNextPageTokenField,
-  clipName,
   clipNeutralized,
-  collectWithinBudget,
   formatErrorMessage,
   makeJsonResult,
   neutralizeText,
@@ -93,13 +86,14 @@ import type {
   CosmosAgentStatus,
   CosmosAttachmentEntry,
   CosmosCloudEnvironment,
-  CosmosCloudEvent,
-  CosmosExpertVersion,
   CosmosPoolDaemon,
-  CosmosSkillDetail,
-  CosmosSkillVersion,
 } from "../types.ts";
 import type { CosmosUxContextLike } from "../ux.ts";
+import {
+  renderSkillDetailPayload,
+  summarizeEvent,
+  summarizeExpertVersion,
+} from "../read-projections.ts";
 
 const ENVIRONMENT_KIND_CODES: Readonly<Record<"base_image" | "daemon_pool" | "daemon", number[]>> =
   {
@@ -149,95 +143,6 @@ function resolveEnvironmentKinds(rawKind: unknown): number[] {
     return ENVIRONMENT_KIND_CODES[rawKind];
   }
   throw new Error('Invalid kind: expected "base_image", "daemon_pool", or "daemon".');
-}
-
-function summarizeExpertVersion(
-  version: CosmosExpertVersion,
-  includeInstructions: boolean,
-  maxChars: number,
-) {
-  const cfg = version.config;
-  const textCap = Math.min(MAX_METADATA_FIELD_CHARS, Math.max(0, maxChars));
-  const envCapped = capStringArrayForOutput(cfg?.vmConfig?.envVarNames);
-  const envBudgeted = capArrayByBudget(envCapped.items, maxChars);
-  const envOmittedCount = envCapped.omittedCount + envBudgeted.omittedCount;
-  const name = cfg?.name !== undefined ? clipName(cfg.name, textCap) : undefined;
-  const description =
-    cfg?.description !== undefined
-      ? clipTextToBudget(neutralizeText(cfg.description), textCap)
-      : undefined;
-  const model = cleanMetadata(cfg?.sessionConfig?.model);
-  const reasoningEffort = cleanMetadata(cfg?.sessionConfig?.reasoningEffort);
-  const modifiedBy = cleanMetadata(version.modifiedBy);
-  const modifiedAt = cleanMetadata(version.modifiedAt);
-  const changeType = cleanMetadata(version.changeType);
-  const base = {
-    untrusted: true as const,
-    untrustedContentLabel: UNTRUSTED_EXPERT_LABEL,
-    resourceVersion: version.resourceVersion,
-    scope: version.scope,
-    ...(name !== undefined
-      ? { name: name.text, ...(name.truncated ? { nameTruncated: true } : {}) }
-      : {}),
-    ...(description !== undefined
-      ? {
-          description: description.text,
-          ...(description.truncated ? { descriptionTruncated: true } : {}),
-        }
-      : {}),
-    ...(model !== undefined ? { model } : {}),
-    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-    envVarNames: envBudgeted.items,
-    ...(envOmittedCount > 0 ? { envVarNamesOmittedCount: envOmittedCount } : {}),
-    ...(modifiedBy !== undefined ? { modifiedBy } : {}),
-    ...(modifiedAt !== undefined ? { modifiedAt } : {}),
-    ...(changeType !== undefined ? { changeType } : {}),
-  };
-  if (!includeInstructions) return base;
-  const systemPrompt =
-    cfg?.sessionConfig?.systemPrompt !== undefined
-      ? clipTextToBudget(neutralizeText(cfg.sessionConfig.systemPrompt), maxChars)
-      : undefined;
-  const userInstructions =
-    cfg?.userInstructions !== undefined
-      ? clipTextToBudget(neutralizeText(cfg.userInstructions), maxChars)
-      : undefined;
-  return {
-    ...base,
-    ...(systemPrompt
-      ? { systemPrompt: systemPrompt.text, systemPromptTruncated: systemPrompt.truncated }
-      : {}),
-    ...(userInstructions
-      ? {
-          userInstructions: userInstructions.text,
-          userInstructionsTruncated: userInstructions.truncated,
-        }
-      : {}),
-  };
-}
-
-function pickSkillVersion(
-  current: CosmosSkillVersion | undefined,
-  versions: readonly CosmosSkillVersion[],
-): CosmosSkillVersion | undefined {
-  if (current) return current;
-  let latest: CosmosSkillVersion | undefined;
-  for (const v of versions) {
-    if (!latest || v.number > latest.number) latest = v;
-  }
-  return latest;
-}
-
-function summarizeEvent(ev: CosmosCloudEvent, maxPayloadChars: number) {
-  return {
-    eventId: cleanId(ev.eventId) ?? "",
-    source: cleanMetadata(ev.source) ?? "",
-    eventType: cleanMetadata(ev.eventType) ?? "",
-    ...(ev.receivedAt !== undefined ? { receivedAt: cleanMetadata(ev.receivedAt) ?? "" } : {}),
-    ...(ev.tenantId !== undefined ? { tenantId: cleanId(ev.tenantId) ?? "" } : {}),
-    ...(ev.userId !== undefined ? { userId: cleanId(ev.userId) ?? "" } : {}),
-    payload: formatUntrustedEventPayload(ev.payloadJson, maxPayloadChars),
-  };
 }
 
 async function fetchPoolDaemonsBounded(
@@ -652,115 +557,6 @@ function registerListExpertVersionsTool<TSchema, TObject extends TSchema>(
       );
     },
   });
-}
-
-function renderSkillDetailPayload(
-  detail: CosmosSkillDetail,
-  includeFiles: boolean,
-  maxCharsPerFile: number,
-  totalBudget: number,
-) {
-  const activeVersion = pickSkillVersion(detail.current, detail.versions);
-  const skillSummary = summarizeSkillForAutomation(
-    detail.skill,
-    Math.max(0, Math.floor(totalBudget / 2)),
-  );
-  const activeChangeNote =
-    activeVersion?.changeNote !== undefined ? clipNeutralized(activeVersion.changeNote) : undefined;
-  const baseOverhead = JSON.stringify({
-    untrusted: true,
-    untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
-    skill: skillSummary,
-    ...(activeVersion
-      ? {
-          currentVersion: {
-            number: activeVersion.number,
-            state: activeVersion.state,
-            ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
-            checks: [],
-            checksTruncated: true,
-            checksOmittedCount: activeVersion.checks.length,
-            fileCount: activeVersion.fileCount,
-          },
-        }
-      : {}),
-    versions: [],
-    versionsTruncated: true,
-    versionsOmittedCount: detail.versions.length,
-    ...(includeFiles ? { filesText: "" } : {}),
-  }).length;
-  const sharedBudget = Math.max(0, totalBudget - baseOverhead);
-  const collectedChecks = activeVersion
-    ? collectWithinBudget(
-        activeVersion.checks,
-        Math.max(
-          0,
-          Math.floor(sharedBudget / (includeFiles || detail.versions.length > 0 ? 2 : 1)),
-        ),
-        (c) => ({
-          name: cleanMetadata(c.name) ?? "",
-          status: cleanMetadata(c.status) ?? "",
-          ...(c.message !== undefined ? { message: clipNeutralized(c.message) } : {}),
-        }),
-      )
-    : undefined;
-  const remainingAfterChecks = Math.max(
-    0,
-    sharedBudget - (collectedChecks ? JSON.stringify(collectedChecks.items).length : 0),
-  );
-  const collectedVersions = collectWithinBudget(
-    detail.versions,
-    Math.max(0, Math.floor(remainingAfterChecks / (includeFiles ? 2 : 1))),
-    (v) => ({
-      number: v.number,
-      state: v.state,
-      ...(v.changeNote !== undefined ? { changeNote: clipNeutralized(v.changeNote) } : {}),
-      fileCount: v.fileCount,
-    }),
-  );
-  const remainingForFiles = Math.max(
-    0,
-    remainingAfterChecks - JSON.stringify(collectedVersions.items).length,
-  );
-  let filesText: string | undefined;
-  if (includeFiles) {
-    let filesBudget = remainingForFiles;
-    filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], {
-      maxCharsPerFile,
-      maxTotalChars: filesBudget,
-    });
-    // Shrink raw file budget when JSON escaping expands filesText past remainingForFiles.
-    while (filesBudget > 0 && JSON.stringify(filesText).length > remainingForFiles) {
-      filesBudget = Math.floor(filesBudget / 2);
-      filesText = formatUntrustedSkillFiles(activeVersion?.files ?? [], {
-        maxCharsPerFile,
-        maxTotalChars: filesBudget,
-      });
-    }
-  }
-  return {
-    untrustedContentLabel: UNTRUSTED_SKILL_HEADER,
-    skill: skillSummary,
-    ...(activeVersion && collectedChecks
-      ? {
-          currentVersion: {
-            number: activeVersion.number,
-            state: activeVersion.state,
-            ...(activeChangeNote !== undefined ? { changeNote: activeChangeNote } : {}),
-            checks: collectedChecks.items,
-            ...(collectedChecks.truncated
-              ? { checksTruncated: true, checksOmittedCount: collectedChecks.omittedCount }
-              : {}),
-            fileCount: activeVersion.fileCount,
-          },
-        }
-      : {}),
-    versions: collectedVersions.items,
-    ...(collectedVersions.truncated
-      ? { versionsTruncated: true, versionsOmittedCount: collectedVersions.omittedCount }
-      : {}),
-    ...(filesText !== undefined ? { filesText } : {}),
-  };
 }
 
 function registerSkillReadTools<TSchema, TObject extends TSchema>(

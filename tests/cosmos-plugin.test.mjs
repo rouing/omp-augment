@@ -4459,12 +4459,13 @@ test("package.json#omp, marketplace manifest & provider-only manifest: both feat
   assert.equal(pkg.omp.features.cosmos.default, true);
   assert.deepEqual(pkg.omp.features.provider.extensions, ["./provider/index.ts"]);
   assert.deepEqual(pkg.omp.features.cosmos.extensions, ["./cosmos/index.ts"]);
-  assert.equal(Object.keys(pkg.omp.settings).length, 14);
+  assert.equal(Object.keys(pkg.omp.settings).length, 15);
   assert.deepEqual(
     Object.keys(pkg.omp.settings).sort(),
     Object.keys(COSMOS_SETTINGS_SCHEMA).sort(),
   );
   assert.equal(pkg.omp.settings.hubShortcut.default, "alt+shift+a");
+  assert.equal(pkg.omp.settings.enableCosmosProtocol.default, true);
   assert.equal(pkg.omp.settings.enableDestructiveSessionTools.default, false);
   assert.equal(pkg.omp.settings.enableDestructiveAdminTools.default, false);
   assert.equal(pkg.omp.settings.enableInfraNetworkTools.default, false);
