@@ -849,26 +849,8 @@ test("protocol-owner: single-flight waiter cancellation, failed-entry eviction, 
     undefined,
   );
 
-  // Case 5: shouldCache: false skips storing empty directory probes.
-  const currentSnap = await fx.owner.prepareRemoteCall();
-  const probe = await fx.owner.renderedCache.getOrLoad(
-    "cosmos://sessions",
-    async () => ({ isDirectory: true, content: "" }),
-    currentSnap,
-    undefined,
-    { shouldCache: (val) => !val.isDirectory || val.content.length > 0 },
-  );
-  assert.deepEqual(probe, { isDirectory: true, content: "" });
-  assert.equal(
-    fx.owner.renderedCache.get(
-      "cosmos://sessions",
-      currentSnap.sessionEpoch,
-      currentSnap.authGeneration,
-    ),
-    undefined,
-  );
-
   // Case 6: LRU caps & TTL expiry.
+  const currentSnap = await fx.owner.prepareRemoteCall();
   for (let i = 0; i < MAX_PROTOCOL_INDEX_CACHE_ENTRIES + 5; i++) {
     fx.owner.indexCache.set(`idx-${i}`, i, currentSnap.sessionEpoch, currentSnap.authGeneration);
   }
@@ -1710,4 +1692,28 @@ test("N15: releasing one slot twice admits only one waiter", { timeout: 2_000 },
   releases[0]();
   await flushMicrotasks();
   assert.equal(admitted, 1);
+});
+
+test("single-flight: a cancelled load that settles late keeps the load that replaced it", async () => {
+  const fx = createOwnerFixture();
+  await fx.binding.attach();
+  const snap = await fx.owner.prepareRemoteCall();
+  const loads = [];
+  const load = (signal) => {
+    const deferred = createDeferred();
+    loads.push({ signal, deferred });
+    return deferred.promise;
+  };
+  const cancelled = new AbortController();
+  const first = fx.owner.indexCache.getOrLoad("scope", load, snap, cancelled.signal);
+  cancelled.abort();
+  await assert.rejects(first, { name: "AbortError" });
+
+  const second = fx.owner.indexCache.getOrLoad("scope", load, snap);
+  loads[0].deferred.reject(new Error("late"));
+  await flushMicrotasks();
+  const third = fx.owner.indexCache.getOrLoad("scope", load, snap);
+  assert.equal(loads.length, 2);
+  loads[1].deferred.resolve("fresh");
+  assert.deepEqual(await Promise.all([second, third]), ["fresh", "fresh"]);
 });

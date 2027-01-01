@@ -59,7 +59,6 @@ export interface CosmosProtocolScopedCache<T = unknown> {
     loader: (signal: AbortSignal, expired: T | undefined) => Promise<T>,
     snapshot: Pick<CosmosProtocolAuthSnapshot, "sessionEpoch" | "authGeneration" | "signal">,
     callerSignal?: AbortSignal,
-    options?: { readonly shouldCache?: (value: T) => boolean },
   ): Promise<T>;
   clear(): void;
   size(): number;
@@ -373,7 +372,6 @@ function createScopedCache<T>(params: {
     fullKey: string,
     loader: (signal: AbortSignal, expired: T | undefined) => Promise<T>,
     snapshot: Pick<CosmosProtocolAuthSnapshot, "sessionEpoch" | "authGeneration" | "signal">,
-    shouldCache?: (value: T) => boolean,
   ): InFlightEntry<T> => {
     const controller = new AbortController();
     const sharedSignal = AbortSignal.any([snapshot.signal, controller.signal]);
@@ -394,8 +392,7 @@ function createScopedCache<T>(params: {
           !controller.signal.aborted &&
           !snapshot.signal.aborted &&
           snapshot.sessionEpoch === params.getEpoch() &&
-          snapshot.authGeneration === params.getAuthGen() &&
-          (!shouldCache || shouldCache(value));
+          snapshot.authGeneration === params.getAuthGen();
         if (canStore) setFresh(fullKey, value);
         return value;
       },
@@ -416,7 +413,6 @@ function createScopedCache<T>(params: {
     loader,
     snapshot,
     callerSignal,
-    options,
   ) => {
     const isInvalidated = (): boolean =>
       snapshot.signal.aborted ||
@@ -429,8 +425,7 @@ function createScopedCache<T>(params: {
     const cached = getFresh(fullKey);
     if (cached !== undefined) return Promise.resolve(cached);
 
-    const entry =
-      inFlight.get(fullKey) ?? startShared(fullKey, loader, snapshot, options?.shouldCache);
+    const entry = inFlight.get(fullKey) ?? startShared(fullKey, loader, snapshot);
     entry.waiters += 1;
 
     const { promise, resolve, reject } = Promise.withResolvers<T>();
