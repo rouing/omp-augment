@@ -94,8 +94,6 @@ export interface CosmosProtocolOwner {
   prepareRemoteCall(signal?: AbortSignal): Promise<CosmosProtocolAuthSnapshot>;
   /** Enforces 4 concurrent slots and 200 attempts per rolling 60 s window; resolves to an idempotent release fn. */
   acquireAttempt(signal?: AbortSignal): Promise<() => void>;
-  /** Current session epoch from the injected getter. */
-  getSessionEpoch(): number;
   /** Monotonic auth generation bumped whenever credentials, lifecycle, or epoch invalidate `current`. */
   getAuthGeneration(): number;
   /** Current lifecycle abort signal. */
@@ -803,7 +801,6 @@ export function createCosmosProtocolOwner(
     isCompletionAllowed,
     prepareRemoteCall,
     acquireAttempt,
-    getSessionEpoch,
     getAuthGeneration: () => authGeneration,
     getLifecycleSignal: () => lifecycleController.signal,
     isDisposed: () => disposed,

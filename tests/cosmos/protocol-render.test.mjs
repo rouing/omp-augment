@@ -485,7 +485,13 @@ function makeDomainRoutes(text) {
       const id = body?.ref?.base_image_id ?? "img-del";
       return {
         summary: { id, kind: "base_image", display_name: text("keep-imgd") },
-        base_image: { image_id: id, display_name: text("keep-imgd") },
+        details: {
+          base_image: {
+            image_id: id,
+            display_name: text("keep-imgd"),
+            tags: { note: text("keep-imgtag") },
+          },
+        },
       };
     },
     "/cloud-environments/base-images/builds/list": () => ({
@@ -499,7 +505,14 @@ function makeDomainRoutes(text) {
       ],
     }),
     "/cloud-environments/base-images/versions/list": () => ({
-      versions: [{ resource_version: 2, modified_by: text("keep-iv"), change_type: "UPDATE" }],
+      versions: [
+        {
+          resource_version: 2,
+          modified_by: text("keep-iv"),
+          change_type: "UPDATE",
+          config: { display_name: "iv", tags: { note: text("keep-ivtag") } },
+        },
+      ],
     }),
     "/cloud-environments/pools/daemons/list": () => ({
       daemons: [{ vm_id: "vm-1", name: text("keep-dmn"), slots_total: 4 }],
@@ -584,8 +597,10 @@ const DOMAIN_CHECKS = [
   ["cosmos://integrations", /keep-int/],
   ["cosmos://envs?space=sp-1", /keep-img/],
   ["cosmos://envs/img-del", /keep-imgd/],
+  ["cosmos://envs/img-del", /keep-imgtag/],
   ["cosmos://envs/img-1/builds", /keep-bld/],
   ["cosmos://envs/img-1/versions", /keep-iv/],
+  ["cosmos://envs/img-1/versions", /keep-ivtag/],
   ["cosmos://envs/pool-1/daemons", /keep-dmn/],
   ["cosmos://networks", /keep-net/],
   ["cosmos://networks/net-1", /keep-net1/],
@@ -1087,4 +1102,29 @@ test("B-3: query options forward to request bodies and network activity key pred
   );
   assert.match(netDoc.content, /meta-tok-1/);
   assert.equal(netDoc.content.includes("setup.example"), false);
+});
+
+test("session documents disclose omitted messages and report no page-sized messageCount", async () => {
+  const notice = "[some messages omitted to fit size/message cap]";
+  for (const [flags, partial] of [
+    [{ has_next: true }, true],
+    [{ has_newer: true }, true],
+    [{ has_next: false, has_newer: false }, false],
+  ]) {
+    const { ctx } = await createRenderFixture({
+      "/cloud-agents/agents/get": () => ({
+        agent: { agent_id: "ag-1", agent_name: "A", status: "IDLE" },
+      }),
+      "/cloud-agents/agents/get-messages": () => ({
+        messages: [{ id: "m1", role: "assistant", content: [{ type: "text", text: "hi" }] }],
+        ...flags,
+      }),
+    });
+    for (const uri of ["cosmos://sessions/ag-1", "cosmos://sessions/ag-1/transcript"]) {
+      const doc = await renderCosmosTarget(parseCosmosProtocolHref(uri), ctx);
+      const label = `${uri} ${JSON.stringify(flags)}`;
+      assert.equal(doc.content.includes(notice), partial, label);
+      assert.equal(doc.content.includes("messageCount"), false, label);
+    }
+  }
 });

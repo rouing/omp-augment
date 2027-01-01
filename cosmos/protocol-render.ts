@@ -1129,13 +1129,10 @@ async function renderSessionDetailTargets(
       const msgs = scrubRemote(rawMsgs);
       const transcript = formatSessionTranscript(msgs.messages, {
         maxCharsPerBlock: ctx.settings.transcriptMaxCharsPerBlock,
+        forceTotalTruncated: msgs.hasNext || msgs.hasNewer,
       }).formatted;
       const summary = JSON.stringify(
-        redactCosmosSecretObject(
-          summarizeSession(agent, msgs.messages.length),
-          MAX_REDACT_DEPTH,
-          isRedactedOutputKey,
-        ),
+        redactCosmosSecretObject(summarizeSession(agent), MAX_REDACT_DEPTH, isRedactedOutputKey),
         null,
         2,
       );
@@ -1154,6 +1151,7 @@ async function renderSessionDetailTargets(
       );
       const formatted = formatSessionTranscript(msgs.messages, {
         maxCharsPerBlock: ctx.settings.transcriptMaxCharsPerBlock,
+        forceTotalTruncated: msgs.hasNext || msgs.hasNewer,
       }).formatted;
       return { content: formatted, contentType: "text/plain", isDirectory: false };
     }

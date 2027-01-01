@@ -92,7 +92,7 @@ export const DEFAULT_COSMOS_SETTINGS: Readonly<CosmosSettings> = Object.freeze({
   transcriptMaxCharsPerBlock: COSMOS_SETTINGS_SCHEMA.transcriptMaxCharsPerBlock.default,
 });
 
-/** Privilege opt-in settings that project overrides may disable (`false`) but never enable (`true`). */
+/** Settings that project overrides may disable (`false`) but never enable (`true`). */
 export const GLOBAL_ONLY_ENABLE_SETTINGS: ReadonlySet<keyof CosmosSettings> = new Set([
   "enableResidentLifecycleTools",
   "enableDestructiveSessionTools",
