@@ -223,7 +223,7 @@ test("cosmos/guards: exhaustive COSMOS_TOOL_TIERS parity, v2 tier sets, and regi
 test("cosmos/guards: P1-5 third-party cosmos_* tools pass through untouched", async () => {
   const thirdParty = ["cosmos_db_query", "cosmos_future_unknown_tool"];
   const mock = makeMockPi(["bash", "read", ...thirdParty, "cosmos_list_spaces"]);
-  augmentCosmosExtension(mock.pi);
+  await augmentCosmosExtension(mock.pi);
 
   const toolCallHooks = mock.state.hooks.get("tool_call") ?? [];
   assert.equal(toolCallHooks.length, 1, "tool_call hook must be registered exactly once");
@@ -1775,7 +1775,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
     writeJson(lockPath, { settings: { "omp-augment": allOptIns } });
 
     const extOnMock = makeMockPi(["read", "bash"]);
-    augmentCosmosExtension(extOnMock.pi);
+    await augmentCosmosExtension(extOnMock.pi);
     const onHooks = extOnMock.state.hooks.get("tool_call") ?? [];
     assert.equal(
       onHooks.length,
@@ -1809,7 +1809,7 @@ test("wave7/7.3: exhaustive 23-mutating-tool 3-layer gating matrix and 10 opt-in
     const allOptInsOff = Object.fromEntries(Object.keys(allOptIns).map((k) => [k, false]));
     writeJson(lockPath, { settings: { "omp-augment": allOptInsOff } });
     const extOffMock = makeMockPi(["read", "bash"]);
-    augmentCosmosExtension(extOffMock.pi);
+    await augmentCosmosExtension(extOffMock.pi);
     const offHooks = extOffMock.state.hooks.get("tool_call") ?? [];
     assert.equal(
       offHooks.length,

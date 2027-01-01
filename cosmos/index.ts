@@ -6,16 +6,26 @@
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { resolveAugmentCredentials } from "../shared/auth.ts";
+import type { AugmentCredentials } from "../shared/auth.ts";
+import { createCosmosTransport } from "./client.ts";
+import type { CosmosTransport } from "./client-core.ts";
 import { reconstructAttachmentState } from "./format.ts";
 import {
   isInteractiveTuiMainSession,
   syncCosmosActiveTools,
   type CosmosExtensionContextLike,
 } from "./guards.ts";
+import { createCosmosProtocolOwner } from "./protocol-owner.ts";
+import type {
+  CosmosProtocolOwner,
+  CosmosProtocolTransportFactoryOptions,
+} from "./protocol-owner.ts";
+import { createInternalUrlRouterBinding } from "./protocol-router-adapter.ts";
+import { CosmosProtocolHandler } from "./protocol.ts";
 import { loadCosmosSettings, type CosmosSettingSource, type CosmosSettings } from "./settings.ts";
 import { CosmosSubagentTracker } from "./subagent.ts";
 import { AttachedTurnLock } from "./turn-lock.ts";
-import type { CosmosTransport } from "./client-core.ts";
 import { createCosmosToolCallGuard, registerCosmosTools } from "./tools.ts";
 import type { CosmosAttachmentEntry } from "./types.ts";
 import {
@@ -51,11 +61,82 @@ export interface CosmosExtensionRuntimeOverrides {
     settings: CosmosSettings,
   ) => Promise<CosmosTransport>;
   checkAuth?: (ctx: CosmosExtensionContextLike) => Promise<boolean>;
+  protocolRouterLoader?: () => Promise<unknown>;
+  resolveCredentials?: () => Promise<AugmentCredentials>;
+  createProtocolTransport?: (options: CosmosProtocolTransportFactoryOptions) => CosmosTransport;
+}
+
+interface CosmosProtocolWiringParams {
+  readonly sessionId: string;
+  readonly overrides: CosmosExtensionRuntimeOverrides;
+  readonly ownListSessionsDefinition: object;
+  readonly getOwnerContext: () => CosmosCommandContextLike | undefined;
+  readonly getSessionEpoch: () => number;
+  readonly loadSettings: (ctx?: CosmosExtensionContextLike) => { settings: CosmosSettings };
+}
+
+function attachCosmosProtocol(params: CosmosProtocolWiringParams): {
+  owner: CosmosProtocolOwner;
+  protocolReady: Promise<void>;
+} {
+  const {
+    sessionId,
+    overrides,
+    ownListSessionsDefinition,
+    getOwnerContext,
+    getSessionEpoch,
+    loadSettings,
+  } = params;
+  const binding = createInternalUrlRouterBinding({
+    loader: overrides.protocolRouterLoader,
+    staticDocs: {
+      promptDoc: (host) => protocolHandler.promptDoc(host),
+      promptReference: () => protocolHandler.promptReference(),
+    },
+  });
+  const resolveCredentials = (): Promise<AugmentCredentials> =>
+    overrides.resolveCredentials
+      ? overrides.resolveCredentials()
+      : resolveAugmentCredentials(getOwnerContext()?.modelRegistry);
+  const createTransport =
+    overrides.createProtocolTransport ??
+    (({ credentials, acquireAttempt }: CosmosProtocolTransportFactoryOptions): CosmosTransport =>
+      createCosmosTransport({
+        credentials,
+        requestTimeoutMs: loadSettings(getOwnerContext()).settings.requestTimeoutMs,
+        sessionId,
+        acquireAttempt,
+      }));
+  const owner = createCosmosProtocolOwner({
+    binding,
+    getOwnerContext,
+    getSessionEpoch,
+    loadSettings,
+    ownListSessionsDefinition,
+    resolveCredentials,
+    createTransport,
+    handlers: {
+      resolve: (url, context) => protocolHandler.resolve(url, context),
+      readDirectory: (url, context) => protocolHandler.readDirectory(url, context),
+      complete: (query, context) => protocolHandler.complete(query, context),
+    },
+  });
+  const protocolHandler: CosmosProtocolHandler = new CosmosProtocolHandler({
+    owner,
+    loadSettings: (context) => loadSettings(context ? { cwd: context.cwd } : undefined),
+  });
+  // protocolReady must never reject; attach() resolves degraded state on any router error.
+  const protocolReady = binding.attach().then(
+    () => undefined,
+    () => undefined,
+  );
+  return { owner, protocolReady };
 }
 
 /**
  * Creates isolated per-instance Cosmos runtime wiring on `pi` (tools, `/cosmos` command,
- * lifecycle hooks, turn lock, and attachment state) and returns lifecycle inspection/rotation handles.
+ * `cosmos://` protocol handler, lifecycle hooks, turn lock, and attachment state) and returns
+ * lifecycle inspection/rotation handles plus never-rejecting `protocolReady`.
  */
 export function createCosmosExtensionRuntime(
   pi: ExtensionAPI,
@@ -63,10 +144,10 @@ export function createCosmosExtensionRuntime(
 ): {
   getLifecycleSignal: () => AbortSignal;
   getAttachment: () => CosmosAttachmentState | null;
-  abortAndRotateLifecycle: (reason?: string) => void;
+  abortAndRotateLifecycle: () => void;
+  protocolReady: Promise<void>;
 } {
   const sessionId = overrides.sessionId ?? randomUUID();
-  let lifecycleController = new AbortController();
   let attachedSession: CosmosAttachmentState | null = null;
   let selectedSpaceId: string | undefined;
   let lastCtx: CosmosCommandContextLike | undefined;
@@ -97,9 +178,8 @@ export function createCosmosExtensionRuntime(
     ctx?.ui?.setStatus?.("cosmos", text);
   };
 
-  const abortAndRotateLifecycle = (reason?: string): void => {
-    lifecycleController.abort(reason);
-    lifecycleController = new AbortController();
+  const abortAndRotateLifecycle = (): void => {
+    protocolOwner.rotateLifecycle();
   };
 
   const rehydrateFromBranch = (
@@ -132,12 +212,12 @@ export function createCosmosExtensionRuntime(
     void subagentTracker.closeAll();
     turnLock.abortCurrent(reason);
     turnLock.clearQueuedPrompt();
-    abortAndRotateLifecycle(reason);
     attachedSession = null;
     ctx.ui?.setStatus?.("cosmos", undefined);
     syncAttachedComposerCue(ctx, null, composerCueState);
     lastCtx = ctx;
     ownerCtx = ctx;
+    protocolOwner.refreshLease(ctx, { transition: true });
     const settings = loadSettingsWithSources(ctx).settings;
     rehydrateFromBranch(ctx, settings);
     await syncActive(ctx, settings);
@@ -166,7 +246,7 @@ export function createCosmosExtensionRuntime(
     syncOmpSessionName(pi, attachedSession);
   };
 
-  const getLifecycleSignal = (): AbortSignal => lifecycleController.signal;
+  const getLifecycleSignal = (): AbortSignal => protocolOwner.getLifecycleSignal();
   const getOwnerContext = (): CosmosCommandContextLike | undefined => ownerCtx;
   const getSessionEpoch = (): number => sessionEpoch;
   const getSelectedSpaceId = (): string | undefined => selectedSpaceId;
@@ -174,7 +254,7 @@ export function createCosmosExtensionRuntime(
     selectedSpaceId = spaceId;
   };
 
-  registerCosmosTools(pi, {
+  const ownListSessionsDefinition = registerCosmosTools(pi, {
     sessionId,
     loadSettings: loadSettingsWithSources,
     transportFactory: overrides.transportFactory,
@@ -189,6 +269,15 @@ export function createCosmosExtensionRuntime(
     subagentTracker,
     turnLock,
   });
+  const protocol = attachCosmosProtocol({
+    sessionId,
+    overrides,
+    ownListSessionsDefinition,
+    getOwnerContext,
+    getSessionEpoch,
+    loadSettings: loadSettingsWithSources,
+  });
+  const protocolOwner: CosmosProtocolOwner = protocol.owner;
 
   const uiRuntime: CosmosUiRuntime = {
     sessionId,
@@ -212,7 +301,12 @@ export function createCosmosExtensionRuntime(
   const inputHandler = createCosmosInputHandler(pi, uiRuntime);
 
   pi.registerComposerShape?.(createCosmosAttachedComposerShape(() => attachedSession));
-  pi.registerLinkScheme?.(COSMOS_LINK_SCHEME);
+  try {
+    pi.registerLinkScheme?.(COSMOS_LINK_SCHEME);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(`omp-augment: unable to register ${COSMOS_LINK_SCHEME}: link scheme (${detail})`);
+  }
   pi.on("link_activate", createCosmosLinkActivateHandler(createCosmosLinkInspectors(uiRuntime)));
   const registeredShortcut = registerCosmosHubShortcut(
     pi,
@@ -262,6 +356,7 @@ export function createCosmosExtensionRuntime(
   pi.on("before_agent_start", async (_ev, ctx) => {
     lastCtx = ctx;
     ownerCtx = ctx;
+    protocolOwner.refreshLease(ctx);
     const settings = loadSettingsWithSources(ctx).settings;
     syncFooterStatus(ctx, settings);
     syncAttachedComposerCue(ctx, attachedSession, composerCueState);
@@ -282,7 +377,7 @@ export function createCosmosExtensionRuntime(
     void subagentTracker.closeAll();
     turnLock.abortCurrent("session_shutdown");
     turnLock.clearQueuedPrompt();
-    lifecycleController.abort("session_shutdown");
+    protocolOwner.disposeOwner();
     attachedSession = null;
     selectedSpaceId = undefined;
     syncAttachedComposerCue(ctx ?? lastCtx, null, composerCueState);
@@ -294,11 +389,12 @@ export function createCosmosExtensionRuntime(
     getLifecycleSignal,
     getAttachment: () => attachedSession,
     abortAndRotateLifecycle,
+    protocolReady: protocol.protocolReady,
   };
 }
 
 /** Registers the `"Augment Cosmos"` extension on `pi` with default runtime bindings. */
-export default function augmentCosmosExtension(pi: ExtensionAPI): void {
+export default async function augmentCosmosExtension(pi: ExtensionAPI): Promise<void> {
   pi.setLabel("Augment Cosmos");
-  createCosmosExtensionRuntime(pi);
+  await createCosmosExtensionRuntime(pi).protocolReady;
 }

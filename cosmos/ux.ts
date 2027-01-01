@@ -21,6 +21,9 @@ import {
   type CosmosExtensionContextLike,
   type CosmosExtensionUiLike,
 } from "./guards.ts";
+import { CosmosProtocolError } from "./protocol-contract.ts";
+import { parseCosmosProtocolHref } from "./protocol-uri.ts";
+import type { CosmosProtocolTarget } from "./protocol-uri.ts";
 import type { CosmosSettings } from "./settings.ts";
 import { COSMOS_AGENT_STATUSES } from "./types.ts";
 import { MAX_VFS_PATH_CHARS } from "./types/vfs-kb.ts";
@@ -40,6 +43,7 @@ export const COSMOS_LINK_SCHEME = "cosmos";
 const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
 const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
 const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+const COSMOS_PROTOCOL_PREFIX_RE = /^cosmos:\/\//i;
 const COSMOS_LINK_RE = /^cosmos:([a-z]+)\/([A-Za-z0-9._:@-]{1,128})$/;
 const COSMOS_VFS_LINK_RE = /^cosmos:vfs\/(user|org|space)\/([A-Za-z0-9._:@-]{1,128})\/([^\s]+)$/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
@@ -387,13 +391,40 @@ function isValidVfsLinkPath(decodedPath: string): boolean {
   return true;
 }
 
+function parseCosmosProtocolLink(rawUrl: string): CosmosParsedLink | null {
+  if (rawUrl.includes("?")) return null;
+  let target: CosmosProtocolTarget;
+  try {
+    target = parseCosmosProtocolHref(rawUrl);
+  } catch (err) {
+    if (err instanceof CosmosProtocolError) return null;
+    throw err;
+  }
+  if (target.kind === "vfs_path") {
+    return {
+      kind: "vfs",
+      scope: target.scope.filesystemId,
+      ...(target.scope.filesystemId === "space" ? { spaceId: target.scope.spaceId } : {}),
+      path: target.path,
+    };
+  }
+  if (!("id" in target)) return null;
+  const kind = COSMOS_ID_LINK_KINDS.find((candidate) => candidate === target.kind);
+  return kind ? { kind, id: target.id } : null;
+}
+
 /**
- * Parses and validates a `cosmos:<kind>/<id>` or `cosmos:vfs/<scope>/<spaceId|->/<encodedPath>` URL.
- * Rejects control/single-line disallowed chars, path traversal segments, drive prefixes, and malformed percent-encoding.
+ * Parses and validates a `cosmos:<kind>/<id>`, `cosmos:vfs/<scope>/<spaceId|->/<encodedPath>`,
+ * or single-resource `cosmos://` URL.
+ * Rejects control/single-line disallowed chars, path traversal segments, drive prefixes,
+ * malformed percent-encoding, collections, index documents, sub-resources, and queries.
  */
 export function parseCosmosLinkUrl(rawUrl: string): CosmosParsedLink | null {
   if (typeof rawUrl !== "string" || SINGLE_LINE_DISALLOWED_RE.test(rawUrl)) {
     return null;
+  }
+  if (COSMOS_PROTOCOL_PREFIX_RE.test(rawUrl)) {
+    return parseCosmosProtocolLink(rawUrl);
   }
   const idMatch = COSMOS_LINK_RE.exec(rawUrl);
   if (idMatch) {

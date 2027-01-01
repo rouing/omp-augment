@@ -281,7 +281,7 @@ export interface CosmosToolsRuntime extends CosmosSpaceFilterState {
   getAttachment?: () => { agentId: string | null; agentName?: string } | null;
   onAttachment?: (entry: CosmosAttachmentEntry) => void;
   getLifecycleSignal: () => AbortSignal;
-  abortAndRotateLifecycle?: (reason?: string) => void;
+  abortAndRotateLifecycle?: () => void;
   getOwnerContext?: () => CosmosStartAgentContextLike | undefined;
   getSessionEpoch?: () => number;
   subagentTracker?: CosmosSubagentTracker;

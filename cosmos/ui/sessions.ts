@@ -2581,7 +2581,7 @@ function detachSessionImpl(
 ): void {
   turnLock.abortCurrent("detach");
   turnLock.clearQueuedPrompt();
-  deps.runtime.abortAndRotateLifecycle("detach");
+  deps.runtime.abortAndRotateLifecycle();
   const detachEntry: CosmosAttachmentEntry = {
     version: 1,
     action: "detach",

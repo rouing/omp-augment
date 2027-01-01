@@ -128,7 +128,7 @@ export interface CosmosOpsToolsDeps<TSchema = unknown, TObject extends TSchema =
   finishCreatedSession: (input: FinishCreatedSessionInput) => Promise<CosmosToolResult>;
   getAttachment: () => { agentId: string | null; agentName?: string } | null;
   onAttachment: ((entry: CosmosAttachmentEntry) => void) | undefined;
-  abortAndRotateLifecycle?: (reason?: string) => void;
+  abortAndRotateLifecycle?: () => void;
 }
 
 interface SummarizedEnvironmentEntry extends SummarizedEnvironment {
@@ -457,7 +457,7 @@ function registerArchiveDeleteSessionTools<TSchema, TObject extends TSchema>(
       let detached = false;
       let detachError: string | undefined;
       if (deps.getAttachment()?.agentId === result.agentId) {
-        deps.abortAndRotateLifecycle?.("cosmos_delete_session");
+        deps.abortAndRotateLifecycle?.();
         const detachRes = syncAttachmentWithFallback(
           pi,
           { version: 1, action: "detach", agentId: null, updatedAt: new Date().toISOString() },

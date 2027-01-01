@@ -2728,7 +2728,7 @@ test("cosmos/tools: edge cases (throwing empty appendEntry, wait:false, lifecycl
 
 test("cosmos/index: mock-host registers label, v2 tool subset metadata, /cosmos command, 8 hooks ONCE, getBranch only, lifecycle aborts", async () => {
   const mock = makeMockPi(["read"]);
-  augmentCosmosExtension(mock.pi);
+  await augmentCosmosExtension(mock.pi);
   assert.equal(mock.state.label, "Augment Cosmos");
   const expectedV2ReadTools = [
     "cosmos_list_spaces",
@@ -4424,7 +4424,7 @@ test("cosmos/ui: live attached input handler queues, restores to editor, guards 
   failBaseline = false;
 
   // Abort clears lock so a follow-up turn after rotate succeeds.
-  rt.abortAndRotateLifecycle("detach");
+  rt.abortAndRotateLifecycle();
   const afterAbort = inputHandler(
     { type: "input", text: "after rotate", source: "interactive" },
     ctx,
@@ -6205,7 +6205,7 @@ test("cosmos/wave2 reviews: persistence-throw fallback for cosmos_delete_session
     agentName: "Old",
     updatedAt: "t0",
   };
-  const abortReasons = [];
+  let rotateCount = 0;
   const fake = makeFakeTransport({
     "/cloud-agents/agents/get": () => ({
       agent: toWireAgent(makeAgent({ agentId: AGENT_ID, agentName: "Old" })),
@@ -6231,8 +6231,8 @@ test("cosmos/wave2 reviews: persistence-throw fallback for cosmos_delete_session
         }
         attached = entry.agentId ? entry : null;
       },
-      abortAndRotateLifecycle: (reason) => {
-        abortReasons.push(reason);
+      abortAndRotateLifecycle: () => {
+        rotateCount += 1;
       },
     }),
   );
@@ -6265,7 +6265,7 @@ test("cosmos/wave2 reviews: persistence-throw fallback for cosmos_delete_session
   assert.equal(delRes.details.detached, true);
   assert.match(delRes.details.detachError, /disk full/);
   assert.equal(attached, null);
-  assert.deepEqual(abortReasons, ["cosmos_delete_session"]);
+  assert.equal(rotateCount, 1);
 });
 
 test("cosmos/wave2 reviews: pickExecutionTarget stays in loop when listPoolDaemons throws", async () => {

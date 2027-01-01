@@ -256,7 +256,7 @@ export interface CosmosUiRuntime {
   getSelectedSpaceId?: () => string | undefined;
   setSelectedSpaceId?: (spaceId: string | undefined) => void;
   getLifecycleSignal: () => AbortSignal;
-  abortAndRotateLifecycle: (reason?: string) => void;
+  abortAndRotateLifecycle: () => void;
   getOwnerContext: () => CosmosCommandContextLike | undefined;
   getSessionEpoch: () => number;
   subagentTracker?: CosmosSubagentTracker;
