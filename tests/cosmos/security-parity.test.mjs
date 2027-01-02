@@ -3761,7 +3761,7 @@ test("wave8/2.3: end-to-end inspector parity for VFS, workflow parser-to-inspect
   assert.ok(envCard.includes(UNTRUSTED_ENVIRONMENT_LABEL));
   assert.ok(
     envCard.includes(
-      "Tags: pat=[REDACTED], pat#2=[REDACTED], [REDACTED_SECRET], [REDACTED_SECRET], env=prod",
+      "Tags: pat=[REDACTED], pat#2=[REDACTED], signing_secret=[REDACTED], api_key=[REDACTED], env=prod",
     ),
     `envCard unexpected tags line:\n${envCard}`,
   );

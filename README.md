@@ -335,17 +335,38 @@ The plugin separates four distinct safety layers:
 
 **What structured redaction guarantees:**
 
-- Linear-time (`O(N)`), 5-stage pipeline (Stages 0–4) in `cosmos/redaction.ts` (zero runtime imports, re-exported via `cosmos/client-core.ts`): Stage 0 normalizes ANSI, control, invisible, and unpaired-surrogate boundaries; Stage 1 scrubs PEM blocks and clamped URL userinfo; Stage 2 redacts strict RFC 8259 JSON spans while keeping valid JSON valid; Stage 3 scrubs plain-text KV/YAML/header/Bearer/JWT assignments with a coarse fail-closed fallback on broken or malformed JSON; Stage 4 classifies keys and redacts object trees with prototype-safe key normalization (`redactCosmosSecretObject`).
-- Uses a unified secret-word list (`SECRET_WORD_SPECS`, covering header aliases and names such as `HTTP_AUTHORIZATION`, `cookie`, and `cookies`). Redacts sibling `name`/`key` + `value` JSON pairs when the sibling names a secret key.
-- Handles repeated JSON-stringification wrapper depth (up to `MAX_JSON_WRAP_DEPTH` = `6` via `JSON.parse`/`JSON.stringify`), single-quoted literals, and YAML block scalars, sequences, nested mappings, tags, and anchors. Preserves trailing safe fields and sibling keys for balanced containers up to nesting depth `64`; unclosed, mismatched, or deeper (`> 64`) containers fail closed through end of input.
-- Redacts HTTP auth headers (including prefixed headers, folded continuations, and invisible-split header names), URL userinfo (`https://token@host`, `scheme://user:pass@host`, with `git@` SSH exempted), unquoted `=` secret values including `,`, `;`, `]`, or `}` tails (including inside JSON string errors), complete and truncated PEM blocks, Bearer tokens, and recognized standalone JWTs (three dot-separated base64url segments of at least 11, 8, and 4 characters at a token boundary, with the first segment starting with `eyJ` and counting that prefix).
+- Linear-time (`O(N)`) pipeline in `cosmos/redaction.ts` (zero runtime imports, re-exported via `cosmos/client-core.ts`). It normalizes terminal escapes, control chars, invisible/format chars (`\p{Cf}`, default-ignorable, `U+2028`/`U+2029`), and lone UTF-16 surrogates, using a `\0` boundary placeholder and a second pass so removed chars cannot glue tokens together. It then scrubs all PEM blocks (including public certificates, complete or unclosed), URL userinfo before `@` (exempting `git@`, and hiding unclosed authorities when `truncatedTail: true`), standalone JWTs (including non-`eyJ` second segments and EOF-clipped tails when `truncatedTail: true`), known key formats (including after `\n`, `\r`, `\t`, `\u000a`, or `%0a`), labelled values, and `Bearer` values (keeping key names visible, e.g. `api_key=[REDACTED_SECRET]`).
+- **Six rules for labelled values:**
+  1. **Clean quote or bracket pair:** hide only that value when it is followed by `,`, `;`, `)`, `}`, `]`, or end of text. Works at any JSON escape depth.
+  2. **Anything else:** hide the whole line, plus every deeper-indented line below it. If that line opens another quote or bracket, hide until it closes.
+  3. **Unquoted headers:** always hide the whole line (including prefixed headers such as `X-Forwarded-Authorization` and `HTTP_AUTHORIZATION=`).
+  4. **Markers never end a value:** markers emitted during the run are held as internal placeholders. A marker already in the text is left alone only when it is the complete value.
+  5. **`name`/`value` pairs:** if the text names a secret anywhere, hide every `value` field (and all quoted `value` fields when `truncatedTail: true`).
+  6. **Plain-text keys must end in a secret word:** ordinary paths, code, counts, and types (`tokenCount = ...`, `tokens_used=87`, `password: string`) stay visible.
+- **Known key formats scrubbed:** GitHub classic/OAuth/App/refresh (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`) and fine-grained PAT (`github_pat_`), GitLab PAT/runner/deploy/feed/feature/SCIM/OAuth/agent/mail/CI/legacy (`glpat-`, `glrt-`, `gldt-`, etc., `GR1348941`), OpenAI (`sk-proj-`/`sk-svcacct-`/`sk-admin-` and legacy `T3BlbkFJ`), Anthropic (`sk-ant-api03-`/`admin01-`/`oat01-`), AWS access key IDs (`AKIA`/`ASIA`/`ABIA`/`ACCA`/`A3T*`), Google API keys (`AIza`) and OAuth secrets (`GOCSPX-`), Slack (`xox*`, `xoxe.xox[bp]-`, `xapp-`), Stripe (`sk_`/`rk_` with `live`/`test`/`prod`), npm (`npm_`), PyPI (`pypi-AgEIcHlwaS5vcmc`), HuggingFace (`hf_`), SendGrid (`SG.`), Supabase (`sbp_`), DigitalOcean (`do[opr]_v1_`), Age private keys (`AGE-SECRET-KEY-1`), DoorKing (`dks_`/`dkm_`/`dkg_`/`dkr_`), and standalone JWTs (`eyJ...`). Benign IDs (`sk-1`, `sk-new`, `sk-existing-99`, `cosmos://skills/<id>`, UUIDs, git SHAs, `toolu_`/`call_`) pass through untouched.
+- **Idempotency:** emitted markers (`[REDACTED]`, `[REDACTED_SECRET]`, `[REDACTED_HEADER]`, `[REDACTED_JWT]`) do not re-trigger redaction rules (`scrubSecretStrings(scrubSecretStrings(x)) === scrubSecretStrings(x)`).
 
-**Explicit non-goals and accepted over-redaction:**
+**Explicit non-goals, known gaps, and accepted over-redaction:**
 
-- Not caught by design: bare unstructured secret values under non-secret keys (`note: myRandomString123`), colon-delimited unquoted values (`key: a,b`) and `Bearer` values with trailing `,`, `;`, `]`, or `}` (`token=Bearer a,b`) stop at the delimiter (keeping the trailing segment), later words of unquoted multi-word values, bare values under plural keys (`tokens`/`secrets`), text outside an assignment that is itself an empty key (`X_token=`), standalone 5-part JWEs with no `Bearer` or secret key (when the first three segments match the standalone JWT rule, the last two segments remain; otherwise they may remain untouched), comment text after an empty key (`password:\n# text\nstatus: ok`), same-line comment followed by a next-line value (`password: # c\nX`), and header values starting with `]` or `}`.
-- Input edge cases not normalized: rare multi-assignment glued-input residue (unbalanced quotes pairing across adjacent assignments or multi-line redactions re-indenting later keys; a second pass never reveals previously hidden secrets), dropped line-break or invisible characters that glue text into a new key or Bearer introducer (so a second pass may redact more, never less, e.g. `x\rtoken:\r,X` followed by an indented line), `\u0022`/`\u0072`-escaped JSON, serialized `\n` between a key and separator, diff-prefixed YAML (`+  password: |`), text consumed by a valid escape sequence (`\x1b[token=X`, `\x1bBearer X`), arbitrary encoded values under non-secret keys, binary payloads, and XML element bodies.
-- Accepted over-redaction: `bearer of ...` or wrapped-Bearer next word (`type: bearer\nstatus: ok`), and indented lines following a YAML-position secret.
-- Mitigation for unlabeled echoes: secret-bearing HTTP endpoints suppress error bodies via `SUPPRESS_ERROR_BODY_PREFIXES`, `sanitizeErrorSnippet` scrubs the active `accessToken` literally, and webhook setup scrubs known secrets whole-field.
+- **Prefix-less secrets under non-secret keys:** AWS Secret Access Keys, generic 32/40/64-char hex/base64 tokens, and bare passwords under harmless keys are not caught.
+- **Glued tokens:** a token glued directly to a plain letter or digit without a token boundary or escape sequence (e.g., `abcghp_...`) is intentionally missed.
+- **Accepted over-redaction:** everything after an unquoted secret on the same line (e.g. `token=abc user=joe` loses `user=joe`), harmless `value` fields in a text that also names a secret (such as `PATH` next to `API_TOKEN`), all quoted `value` fields in clipped text, all PEM blocks including public certificates, the first word after a `Bearer` line inside a JSON string, and JSON strings nested more than 8 levels deep that contain escapes.
+- **Known gaps** (v3.2.0 leaks these too unless noted):
+  - `--password S`, `password is S`, `-u user:S`
+  - `<password>S</password>`
+  - `["Authorization","Basic S"]` and `setHeader("X-Api-Key","S")`
+  - `pwd=` and `pass=`
+  - `API_KEY_PROD=` and similar suffixes in plain text
+  - a raw `/` in a URL password (v3.2.0 hid some of these)
+  - `\u0022`-escaped JSON keys
+  - `\u`-escaped letters inside a key (v3.2.0 hid these)
+  - quotes inside a Bearer value (v3.2.0 hid these)
+  - `password::S`, `password://S`, `password=none,S`, `password: null` followed by an indented value, and a comment between a key and its value (v3.2.0 hid these)
+  - a quoted key with escaped quotes that does not end in a secret word, such as `"password \"prod\""` (v3.2.0 hid these)
+  - a `- key: a` list item whose value continues on the next line at the key's own indent (v3.2.0 hid some of these)
+  - a plain number under a plural name such as `tokens[0]`, which is treated as a count (v3.2.0 hid some of these)
+  - escaped tabs or colour codes outside a double-quoted JSON string, such as `{'msg': 'api_key\t=\tS'}`
+- **Mitigation for unlabeled echoes:** secret-bearing HTTP endpoints suppress error bodies via `SUPPRESS_ERROR_BODY_PREFIXES`, `sanitizeErrorSnippet` scrubs the active `accessToken` literally, and webhook setup scrubs known secrets whole-field.
 
 ## Troubleshooting
 
@@ -364,7 +385,7 @@ npm run typecheck      # TypeScript 7 strict typecheck across all .ts entry poin
 npm run lint           # Type-aware ESLint 10 (--max-warnings=0)
 npm run format:check   # Prettier 3 formatting check
 npm test               # Full unit, integration, security-parity, and architecture suite
-npm run test:redaction # Uncontended structured redaction, 100k+ unique seeded fuzz, and scaling suite
+npm run test:redaction # Structured redaction, key formats, framing, and scaling suite
 BUN_BE_BUN=1 omp ./tests/host/protocol-router-contract.mjs # Bun host contract gate for InternalUrlRouter
 ```
 
