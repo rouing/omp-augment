@@ -1,6 +1,6 @@
 # omp-augment
 
-Unified Oh My Pi (`omp`) plugin for Augment Code (`v3.2.0`). It bundles two default-enabled features that share credential resolution in `shared/auth.ts`:
+Unified Oh My Pi (`omp`) plugin for Augment Code (`v3.3.0`). It bundles two default-enabled features that share credential resolution in `shared/auth.ts`:
 
 - `provider` (`./provider/index.ts`): direct-HTTP Augment Code chat and streaming model provider (`omp login augment`, dynamic models, `/chat-stream`).
 - `cosmos` (`./cosmos/index.ts`): modular Cosmos v3 integration covering Sessions, VFS, Knowledge Base, Experts, Residents, Automation (Workflows, Webhooks, Integrations, Skills, Triggers, Events), Environments, Tunnels, Private Networks, Organization (Spaces, Projects, Groups), native `agent://` subagents, 46 tiered LLM tools, a read-only `cosmos://` internal URL protocol, 11 read-only `cosmos:` deep links, and approval-gated image/file uploads.
@@ -408,4 +408,4 @@ omp plugin marketplace update omp-augment
 omp plugin upgrade omp-augment@omp-augment
 ```
 
-_Last reviewed: 2026-12-31_
+_Last reviewed: 2027-01-02_
